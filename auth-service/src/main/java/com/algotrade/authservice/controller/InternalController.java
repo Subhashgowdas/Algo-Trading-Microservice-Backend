@@ -14,9 +14,9 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.algotrade.authservice.model.BrokerCredential;
-import com.algotrade.authservice.model.EntityStatus;
-import com.algotrade.authservice.model.User;
+import com.algotrade.authservice.entiry.BrokerCredential;
+import com.algotrade.authservice.entiry.EntityStatus;
+import com.algotrade.authservice.entiry.User;
 import com.algotrade.authservice.repository.BrokerCredentialRepository;
 import com.algotrade.authservice.repository.UserRepository;
 
@@ -36,7 +36,7 @@ public class InternalController {
 	@GetMapping("/broker-credentials/{brokerName}")
 	public ResponseEntity<Map<String, Map<String, Object>>> getBrokerCredentials(
 			@PathVariable String brokerName,
-			@RequestHeader("X-User-Email") String email) {
+			@RequestHeader("userEmail") String email) {
 
 		// Look for an existing credential record
 		BrokerCredential credential = brokerCredentialRepository
@@ -55,12 +55,12 @@ public class InternalController {
 	 *
 	 * Headers required:
 	 *   Authorization: Bearer <service-token>
-	 *   X-User-Email: user@example.com
+	 *   userEmail: user@example.com
 	 */
 	@PostMapping("/broker-credentials/{brokerName}")
 	public ResponseEntity<Map<String, String>> saveBrokerCredentials(
 			@PathVariable String brokerName,
-			@RequestHeader("X-User-Email") String email,
+			@RequestHeader("userEmail") String email,
 			@RequestBody Map<String, String> request) {
 
 		// Find the user by email

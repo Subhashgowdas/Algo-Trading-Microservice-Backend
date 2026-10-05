@@ -1,3 +1,10 @@
+CREATE DATABASE algotrade_auth_db
+    WITH 
+    ENCODING = 'UTF8'
+    LC_COLLATE = 'en_US.UTF-8'
+    LC_CTYPE = 'en_US.UTF-8'
+    TEMPLATE = template0;
+
 -- user Table ----------------------
 
 CREATE TABLE IF NOT EXISTS users (
@@ -30,7 +37,7 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens(fk_user_id);
 CREATE INDEX idx_refresh_tokens_expiry ON refresh_tokens(expiry_date);
 
-
+-- broker_credentials table ---------------------
 
 CREATE TABLE IF NOT EXISTS broker_credentials (
     id BIGSERIAL PRIMARY KEY,
@@ -45,10 +52,46 @@ CREATE TABLE IF NOT EXISTS broker_credentials (
 	CONSTRAINT chk_broker_status CHECK (status IN ('ACTV', 'ICTV', 'DELE', 'BLOCKED'))
 );
 
-
 -- Index for fast lookup by user + status
 CREATE INDEX idx_broker_user_status ON broker_credentials(fk_user_id, status);
 
+-- email_templates Table -----------------------
+
+
+CREATE TABLE email_templates (
+    id BIGSERIAL PRIMARY KEY,
+    code VARCHAR(100) NOT NULL UNIQUE,
+    subject VARCHAR(255) NOT NULL,
+    body TEXT NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'ACTV'
+	);
+
+-- Insert default templates
+INSERT INTO email_templates (code, subject, body, status) VALUES
+('REG_OTP', 'Your Login OTP',
+'<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head><title>OTP</title></head>
+<body>
+  <h2>Your One-Time Password</h2>
+  <p>Use the following OTP to complete your registration:</p>
+  <h1 th:text="${otp}">123456</h1>
+  <p>This code expires in <span th:text="${expiryMinutes}">5</span> minutes.</p>
+</body>
+</html>', 'ACTV');
+
+INSERT INTO email_templates (code, subject, body, status) VALUES
+('RESET_PWD', 'Password Reset Token',
+'<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head><title>Reset Password</title></head>
+<body>
+  <h2>Password Reset Request</h2>
+  <p>Use the following token to reset your password:</p>
+  <h1 th:text="${token}">654321</h1>
+  <p>This token expires in <span th:text="${expiryMinutes}">15</span> minutes.</p>
+</body>
+</html>', 'ACTV');
 
 
 

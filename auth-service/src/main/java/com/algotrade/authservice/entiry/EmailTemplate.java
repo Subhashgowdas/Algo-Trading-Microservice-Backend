@@ -1,4 +1,4 @@
-package com.algotrade.authservice.model;
+package com.algotrade.authservice.entiry;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

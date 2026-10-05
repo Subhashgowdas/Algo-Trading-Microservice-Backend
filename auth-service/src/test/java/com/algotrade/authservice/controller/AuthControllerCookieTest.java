@@ -25,8 +25,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import com.algotrade.authservice.auth.config.JwtProperties;
 import com.algotrade.authservice.dto.LoginRequest;
-import com.algotrade.authservice.model.RefreshToken;
-import com.algotrade.authservice.model.User;
+import com.algotrade.authservice.entiry.RefreshToken;
+import com.algotrade.authservice.entiry.User;
 import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.service.jwt.JwtService;
 import com.algotrade.authservice.service.otp.OtpService;

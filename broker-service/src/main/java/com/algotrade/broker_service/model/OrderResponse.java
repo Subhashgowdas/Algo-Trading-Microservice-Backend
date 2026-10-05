@@ -1,19 +1,34 @@
 package com.algotrade.broker_service.model;
 
+import lombok.Builder;
+import lombok.extern.jackson.Jacksonized;
+
+@Builder
+@Jacksonized
 public record OrderResponse(
-		String orderId,				// broker assigned internal order ID
-		String exchangeOrderId,		// exchange-assigned order ID (null if rejected by broker)
-		String correlationId,		// custom tag/unique ID sent in the request to map responses
-		String parentOrderId,		// links child orders in multi-leg setups (Bracket/Cover orders)
-		String status,				// "OPEN", "COMPLETE", "PART_TRADED", "REJECTED", "CANCELLED"
-		int filledQuantity,			// quantity successfully executed
-		int pendingQuantity,		// remaining quantity waiting to be filled
-		double averagePrice,		// average execution price of filled quantity
 
-		String errorCode,			// programmatic error code (e.g., "RMS_MARGIN_EXCEEDED")
-		String message,				// human-readable rejection reason or broker note
+		String orderId,               // Broker-assigned parent order ID
 
-		long orderTimestamp,		// epoch millis when broker received the API request
-		long exchangeTimestamp		// epoch millis when exchange registered the order
+		String exchangeOrderId,       // Exchange-assigned order ID. Null until assigned
+
+		String correlationId,         // Echoed from OrderRequest.tag
+
+		String parentOrderId,         // For CO/BO child orders. Null for standalone
+
+		String status,                // See class Javadoc for valid values
+
+		int filledQuantity,           // Quantity successfully executed (0 if none)
+
+		int pendingQuantity,          // Remaining quantity waiting to be filled
+
+		Double averagePrice,          // Average execution price. Null if nothing filled yet
+
+		String errorCode,             // Canonical ErrorCode name. Null on success
+
+		String message,               // Human-readable rejection reason or broker note
+
+		long orderTimestamp,          // Epoch millis when broker received the API request
+
+		Long exchangeTimestamp        // Epoch millis when exchange registered. Null if not yet
 
 		) {}

@@ -1,4 +1,4 @@
-package com.algotrade.authservice.model;
+package com.algotrade.broker_service.entiry;
 
 import java.time.LocalDateTime;
 
