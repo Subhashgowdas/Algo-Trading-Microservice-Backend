@@ -7,8 +7,8 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import com.algotrade.authservice.model.RefreshToken;
-import com.algotrade.authservice.model.User;
+import com.algotrade.authservice.entiry.RefreshToken;
+import com.algotrade.authservice.entiry.User;
 
 public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long>{
 	

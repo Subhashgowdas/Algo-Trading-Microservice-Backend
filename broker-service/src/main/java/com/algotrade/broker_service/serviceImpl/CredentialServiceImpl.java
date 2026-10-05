@@ -36,25 +36,16 @@ import com.algotrade.common.cache.CacheService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 
-/**
- * Enterprise Production-Grade Credential Service.
- * 
- * Architecture:
- * - Local Memory Cache: Caffeine Cache with automated TinyLFU eviction & 5-minute TTL.
- * - Remote Distributed Cache: Redis Cache (via CacheService) - 15-minute cross-instance persistence.
- * - Source of Truth: Auth-Service internal REST API.
- */
 @Service
 public class CredentialServiceImpl implements CredentialService{
 
 	private static final Logger log = LoggerFactory.getLogger(CredentialServiceImpl.class);
 
 	private static final String CACHE_KEY_PREFIX = "brokerCreds:";
-	private static final long LOCAL_CACHE_TTL_MINUTES = 15;
+
 	private static final long REDIS_CACHE_TTL_SECONDS = 60 * 60;
-	private static final int LOCAL_CACHE_MAX_CAPACITY = 500;
+
 	private static final long CLOCK_SKEW_BUFFER_MS = 30000L;
 
 	private final RestTemplate restTemplate;
@@ -65,9 +56,7 @@ public class CredentialServiceImpl implements CredentialService{
 	private final ObjectMapper objectMapper;
 	private final CacheService redisCacheService;
 	private final BrokerAdapterFactory brokerAdapterFactory;
-
-	// High-performance, thread-safe Caffeine L1 in-memory cache
-	private final Cache<String, BrokerCredentials> inMemoryCache;
+	private final Cache<String,BrokerCredentials> brokerCredentialL1Cache;
 
 	public CredentialServiceImpl(
 			@Value("${app.internal.auth-service-base-url}") String authServiceBaseUrl,
@@ -77,7 +66,8 @@ public class CredentialServiceImpl implements CredentialService{
 			BrokerAdapterFactory brokerAdapterFactory,
 			RestTemplateBuilder restTemplateBuilder,
 			ObjectMapper objectMapper,
-			CacheService redisCacheService) {
+			CacheService redisCacheService,
+			Cache<String,BrokerCredentials> brokerCredentialL1Cache) {
 
 		this.authServiceBaseUrl = Objects.requireNonNull(authServiceBaseUrl, "authServiceBaseUrl must not be null");
 		this.serviceToken = Objects.requireNonNull(serviceToken, "serviceToken must not be null");
@@ -86,6 +76,7 @@ public class CredentialServiceImpl implements CredentialService{
 		this.objectMapper = objectMapper;
 		this.redisCacheService = redisCacheService;
 		this.brokerAdapterFactory = brokerAdapterFactory;
+		this.brokerCredentialL1Cache = brokerCredentialL1Cache;
 
 		// Configure resilient REST client with strict timeouts to prevent thread starvation
 		this.restTemplate = restTemplateBuilder
@@ -103,12 +94,6 @@ public class CredentialServiceImpl implements CredentialService{
 					}
 				})
 				.build();
-
-		// Initialize Caffeine Cache with size and time-based eviction policies
-		this.inMemoryCache = Caffeine.newBuilder()
-				.expireAfterWrite(LOCAL_CACHE_TTL_MINUTES, TimeUnit.MINUTES)
-				.maximumSize(LOCAL_CACHE_MAX_CAPACITY)
-				.build();
 	}
 
 	// ---------------------------------------------------------------
@@ -122,52 +107,52 @@ public class CredentialServiceImpl implements CredentialService{
 	@Override
 	public BrokerCredentials getCredentials(String email, String brokerName) {
 
-				String cacheKey = buildCacheKey(email, brokerName);
-		
-				// 1. Local Memory Cache Read
-				BrokerCredentials credentials = inMemoryCache.getIfPresent(cacheKey);
-		
-				if (credentials == null) {
-					log.info("Local cache miss for key: {}. Checking Redis...", cacheKey);
-		
-					// 2. Remote Distributed Cache Read (Redis path)
-					try {
-						String encryptedJsonPayload = (String) redisCacheService.get(cacheKey).orElse(null);
-						if (encryptedJsonPayload != null) {
-							credentials = deserializeAndDecryptCredentials(encryptedJsonPayload);
-							log.info("Credentials cache hit (Remote Redis) for key: {}", cacheKey);
-						}
-					} catch (Exception e) {
-						log.error("Redis access failed for cache key {}. Continuing to auth-service fallback.", cacheKey, e);
-					}
-		
-					// 3. Downstream Auth-Service Fetch (Source of Truth)
-					if (credentials == null) {
-						log.info("Redis cache miss/failure for key: {}. Fetching from Auth Service...", cacheKey);
-						credentials = fetchCredentialsFromAuthService(email, brokerName);
-		
-						// Populate Redis only if we just fetched from Auth Service
-						if (credentials != null) {
-							try {
-								String encryptedJsonPayload = serializeAndEncryptCredentials(credentials);
-								redisCacheService.set(cacheKey, encryptedJsonPayload, REDIS_CACHE_TTL_SECONDS, TimeUnit.SECONDS);
-							} catch (Exception e) {
-								log.error("Failed to write credentials to Remote Redis cache for key: {}", cacheKey, e);
-							}
-						}
-					}
-		
-					// 4. Populate Local Cache (Applies if fetched from Redis OR Auth Service)
-					if (credentials != null) {
-						inMemoryCache.put(cacheKey, credentials);
-						log.info("Populated local cache for key: {}", cacheKey);
-					}
-		
-				} else {
-					log.info("Credentials cache hit (Local Memory) for key: {}", cacheKey);
-				}
+		String cacheKey = buildCacheKey(email, brokerName);
 
-//		BrokerCredentials credentials = fetchCredentialsFromAuthService(email, brokerName);
+		// 1. Local Memory Cache Read
+		BrokerCredentials credentials = brokerCredentialL1Cache.getIfPresent(cacheKey);
+
+		if (credentials == null) {
+			log.info("Local cache miss for key: {}. Checking Redis...", cacheKey);
+
+			// 2. Remote Distributed Cache Read (Redis path)
+			try {
+				String encryptedJsonPayload = (String) redisCacheService.get(cacheKey).orElse(null);
+				if (encryptedJsonPayload != null) {
+					credentials = deserializeAndDecryptCredentials(encryptedJsonPayload);
+					log.info("Credentials cache hit (Remote Redis) for key: {}", cacheKey);
+				}
+			} catch (Exception e) {
+				log.error("Redis access failed for cache key {}. Continuing to auth-service fallback.", cacheKey, e);
+			}
+
+			// 3. Downstream Auth-Service Fetch (Source of Truth)
+			if (credentials == null) {
+				log.info("Redis cache miss/failure for key: {}. Fetching from Auth Service...", cacheKey);
+				credentials = fetchCredentialsFromAuthService(email, brokerName);
+
+				// Populate Redis only if we just fetched from Auth Service
+				if (credentials != null) {
+					try {
+						String encryptedJsonPayload = serializeAndEncryptCredentials(credentials);
+						redisCacheService.set(cacheKey, encryptedJsonPayload, REDIS_CACHE_TTL_SECONDS, TimeUnit.SECONDS);
+					} catch (Exception e) {
+						log.error("Failed to write credentials to Remote Redis cache for key: {}", cacheKey, e);
+					}
+				}
+			}
+
+			// 4. Populate Local Cache (Applies if fetched from Redis OR Auth Service)
+			if (credentials != null) {
+				brokerCredentialL1Cache.put(cacheKey, credentials);
+				log.info("Populated local cache for key: {}", cacheKey);
+			}
+
+		} else {
+			log.info("Credentials cache hit (Local Memory) for key: {}", cacheKey);
+		}
+
+		//		BrokerCredentials credentials = fetchCredentialsFromAuthService(email, brokerName);
 
 		return credentials;
 	}
@@ -177,7 +162,7 @@ public class CredentialServiceImpl implements CredentialService{
 	 * to generate the authorization URL and mask the API secret.
 	 */
 	public BrokerCredentialResponse createCredentialResponse(BrokerCredentials credentials) {
-		
+
 		long currentTime = System.currentTimeMillis();
 
 		if (credentials == null) {
@@ -189,9 +174,9 @@ public class CredentialServiceImpl implements CredentialService{
 		String authUrl = adapter.getAuthorizationUrl(credentials.apiKey(), credentials.redirectUrl());
 
 		boolean hasToken = credentials.accessToken() != null && !credentials.accessToken().isBlank()
-		        && credentials.accessTokenExpiry() != null && credentials.accessTokenExpiry() > (currentTime + CLOCK_SKEW_BUFFER_MS);
-		
-		return new BrokerCredentialResponse(hasToken, authUrl);
+				&& credentials.accessTokenExpiry() != null && credentials.accessTokenExpiry() > (currentTime + CLOCK_SKEW_BUFFER_MS);
+
+				return new BrokerCredentialResponse(hasToken, authUrl);
 	}
 
 	/**
@@ -254,7 +239,7 @@ public class CredentialServiceImpl implements CredentialService{
 	@Override
 	public void evictCredentialsCache(String email, String brokerName) {
 		String cacheKey = buildCacheKey(email, brokerName);
-		inMemoryCache.invalidate(cacheKey);
+		brokerCredentialL1Cache.invalidate(cacheKey);
 		try {
 			redisCacheService.delete(cacheKey);
 		} catch (Exception e) {
@@ -335,7 +320,7 @@ public class CredentialServiceImpl implements CredentialService{
 		HttpHeaders headers = new HttpHeaders();
 		headers.setContentType(MediaType.APPLICATION_JSON);
 		headers.setBearerAuth(serviceToken);
-		headers.set("X-User-Email", userEmail);
+		headers.set("userEmail", userEmail);
 
 		HttpEntity<Object> httpEntity = new HttpEntity<>(requestBody, headers);
 

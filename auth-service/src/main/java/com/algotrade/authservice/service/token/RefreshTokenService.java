@@ -11,8 +11,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.algotrade.authservice.auth.config.JwtProperties;
-import com.algotrade.authservice.model.RefreshToken;
-import com.algotrade.authservice.model.User;
+import com.algotrade.authservice.entiry.RefreshToken;
+import com.algotrade.authservice.entiry.User;
 import com.algotrade.authservice.repository.RefreshTokenRepository;
 import com.algotrade.authservice.service.jwt.JwtService;
 

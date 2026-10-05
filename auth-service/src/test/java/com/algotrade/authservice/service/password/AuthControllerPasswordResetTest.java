@@ -21,7 +21,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.algotrade.authservice.controller.AuthController;
 import com.algotrade.authservice.dto.ForgotPasswordRequest;
 import com.algotrade.authservice.dto.ResetPasswordRequest;
-import com.algotrade.authservice.model.User;
+import com.algotrade.authservice.entiry.User;
 import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.token.RefreshTokenService;

@@ -6,8 +6,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import com.algotrade.authservice.model.EntityStatus;
-import com.algotrade.authservice.model.User;
+import com.algotrade.authservice.entiry.EntityStatus;
+import com.algotrade.authservice.entiry.User;
 
 public interface UserRepository extends JpaRepository<User, Long>{
 	

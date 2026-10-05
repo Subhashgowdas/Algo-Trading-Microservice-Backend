@@ -1,46 +1,99 @@
 package com.algotrade.broker_service.model;
 
-/** 
- * Broker-agnostic real-time quote snapshot. 
+import java.util.List;
+
+import lombok.Builder;
+import lombok.extern.jackson.Jacksonized;
+
+/**
+ * Canonical real-time quote snapshot.
+ *
+ * Rule: Required fields use primitives. Optional fields use boxed types
+ * (Long/Double/Integer) so Jackson can omit them when null.
+ *
+ * Snapshot semantics: values reflect the state at exchangeTimestamp.
+ * Null fields mean "broker did not return this field".
+ *
+ * Field availability varies by broker. Zerodha returns comprehensive
+ * quote data including depth and OI; Upstox V3 adds year_high, year_low,
+ * and prev_oi; Dhan returns depth and circuit limits; Fyers returns
+ * a simplified view with bid/ask but no full depth; Angel One returns
+ * limited fields. Unavailable fields are null.
+ *
+ * Response-side model — no Bean Validation applies.
  */
-public record Quote(	
+@Builder
+@Jacksonized
+public record Quote(
 
-		String symbol,					// e.g., "GOOGLE"
-		String exchange,				// "NSE", "BSE", "NFO", "MCX"
-		String instrumentToken,			// Broker's numerical ID (crucial for mapping and websockets)
+		String symbol,                // Trading symbol (e.g., "RELIANCE")
 
-		// Price and Volume
-		double lastTradedPrice,			// Last traded price
-		int lastTradedQuantity,			// Quantity of the last actual trade
-		long volume,					// Total traded volume for the day
-		double averagePrice,			// Volume Weighted Average Price (VWAP / ATP)
+		String exchange,              // Canonical exchange (e.g., "NSE")
 
-		// Market Depth (Top of the book vs Overall)
-		double bid,						// Best buy price
-		double ask,						// Best sell price
-		int bidVolume,					// Pending buy quantity at the best bid
-		int askVolume,					// Pending sell quantity at the best ask
-		int totalBuyQuantity,			// Total buy quantity pending across the entire order book
-		int totalSellQuantity,			// Total sell quantity pending across the entire order book
+		String instrumentToken,       // Broker's internal instrument ID. Null if not returned
 
-		// OHLC
-		double open,					
-		double high,
-		double low,
-		double close,					// Previous day's close
+		// ─── Price & Volume ─────────────────────────────────────────
+		double lastTradedPrice,       // Last traded price (always returned)
 
-		// Price Changes and Exchange Limits
-		double change,					// Absolute price change from previous close
-		double changePercent,			// Percentage price change
-		double lowerCircuitLimit,		// Maximum allowed downward price movement
-		double upperCircuitLimit,		// Maximum allowed upward price movement
+		Long lastTradedQuantity,      // Quantity of the last trade. Null if not returned
 
-		// Derivatives (F&O) Data
-		double openInterest,			// Total number of outstanding F&O contracts
+		Long volume,                  // Total traded volume today. Null if not returned
 
-		// Timestamps
-		long lastTradeTime,				// Epoch millis of the last actual trade
-		long exchangeTimestamp			// Epoch millis of the overall quote snapshot
+		Double averagePrice,          // VWAP / ATP for the day. Null if not returned
 
+		// ─── Top of Book ────────────────────────────────────────────
+		Double bid,                   // Best buy price. Null if not returned
+
+		Double ask,                   // Best sell price. Null if not returned
+
+		Integer bidQuantity,          // Pending quantity at best bid. Null if not returned
+
+		Integer askQuantity,          // Pending quantity at best ask. Null if not returned
+
+		Long totalBuyQuantity,        // Total buy quantity across entire order book. Null if not returned
+
+		Long totalSellQuantity,       // Total sell quantity across entire order book. Null if not returned
+
+		// ─── Market Depth ───────────────────────────────────────────
+		List<QuoteDepthLevel> bids,   // Top bid levels (best first). Null if not returned
+
+		List<QuoteDepthLevel> asks,   // Top ask levels (best first). Null if not returned
+
+		// ─── OHLC ───────────────────────────────────────────────────
+		Double open,                  // Session open price. Null if not returned
+
+		Double high,                  // Session high. Null if not returned
+
+		Double low,                   // Session low. Null if not returned
+
+		Double close,                 // Previous session close. Null if not returned
+
+		// ─── Changes & Limits ───────────────────────────────────────
+		Double netChange,             // Absolute price change from previous close. Null if not returned
+
+		Double changePercent,         // Percentage change from previous close. Null if not returned
+
+		Double lowerCircuitLimit,     // Lower circuit boundary. Null if not applicable
+
+		Double upperCircuitLimit,     // Upper circuit boundary. Null if not applicable
+
+		// ─── Extended Range ─────────────────────────────────────────
+		Double yearHigh,              // 52-week high. Null if not returned
+
+		Double yearLow,               // 52-week low. Null if not returned
+
+		// ─── Derivatives (Strictly Discrete Long values) ────────────
+		Long openInterest,            // Outstanding OI (contracts/shares). Null for non-derivatives
+
+		Long oiDayHigh,               // Highest OI for the day. Null if not returned
+
+		Long oiDayLow,                // Lowest OI for the day. Null if not returned
+
+		Long previousOi,              // OI from previous session. Null if not returned
+
+		// ─── Timestamps ─────────────────────────────────────────────
+		Long lastTradeTime,           // Epoch millis of the last trade. Null if not returned
+
+		Long exchangeTimestamp        // Epoch millis of this snapshot. Null if not returned
 
 		) {}

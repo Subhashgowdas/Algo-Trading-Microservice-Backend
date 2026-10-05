@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.algotrade.authservice.dto.UserProfileResponse;
-import com.algotrade.authservice.model.User;
+import com.algotrade.authservice.entiry.User;
 import com.algotrade.authservice.repository.UserRepository;
 
 @RestController
