@@ -7,8 +7,8 @@ import org.thymeleaf.context.Context;
 import org.thymeleaf.spring6.SpringTemplateEngine;
 import org.thymeleaf.templateresolver.StringTemplateResolver;
 
-import com.algotrade.authservice.model.EmailTemplate;
-import com.algotrade.authservice.model.EntityStatus;
+import com.algotrade.authservice.entiry.EmailTemplate;
+import com.algotrade.authservice.entiry.EntityStatus;
 import com.algotrade.authservice.repository.EmailTemplateRepository;
 
 @Service

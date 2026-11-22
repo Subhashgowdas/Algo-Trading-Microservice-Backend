@@ -1,33 +1,51 @@
 package com.algotrade.broker_service.model;
 
-import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-/** 
- * Broker account profile. 
- * Represents the user's trading account details, active segments, and compliance statuses.
+import lombok.Builder;
+import lombok.extern.jackson.Jacksonized;
+
+/**
+ * Canonical user profile captured from a broker's profile endpoint after OAuth.
+ *
+ * Rule: Required fields use primitives. Optional fields use boxed types
+ * (Boolean) so Jackson can omit them when null and adapters can distinguish
+ * "broker did not return this" from a legitimate false.
+ *
+ * Capability fields use Set<String> for O(1) membership checks on the hot path.
+ *
+ * Sensitivity: PII (PAN, Aadhaar, bank details, DOB, KYC, address) is NOT
+ * modelled as typed fields. Such data, when returned by a broker, is preserved
+ * only inside rawProfile for audit and future needs. Typed fields are limited
+ * to capability and identity data used for trading decisions and UI.
+ *
+ * Response-side model — constructed by adapters from broker responses.
  */
-
+@Builder
+@Jacksonized
 public record BrokerProfile(
 
-		String clientId,					// Unique Client Code (UCC)
-		String brokerName,					// "ZERODHA", "DHAN", "UPSTOX"
-		String name,						// User's registered name
-		String email,						// User's registered email
-		String phone,						// User's registered phone number
-		String userType,					// "individual", "retail"
+		// ─── Identity & Display ─────────────────────────────────────
+		String brokerUserId,                 // Broker-issued client ID / UCC (e.g., "AB1234")
+		String userName,                     // Registered full name
+		String userShortName,                // Short display name. Null if broker does not return
+		String email,                        // Registered email
+		String userType,                     // "individual", "investor", "HUF". Null if not returned
+		String avatarUrl,                    // Profile picture URL. Null if not returned
+		Boolean isActive,                    // Broker-side account active flag. Null if not returned
 
-		// Trading Capabilities
-		List<String> enableExchanges,		// ["NSE", "BSE", "NFO", "MCX"]
-		List<String> enableProducts,		// ["CNC", "MIS", "NRML"]
-		List<String> enableOrderTypes,		//["MARKET", "LIMIT", "SL", "SL-M"]
+		// ─── Trading Capabilities ───────────────────────────────────
+		Set<String> enabledExchanges,        // Canonical exchanges: {"NSE", "BSE", "NFO", ...}
+		Set<String> enabledProducts,         // Canonical products: {"CNC", "MIS", "NRML", ...}
+		Set<String> enabledOrderTypes,       // Canonical order types: {"MARKET", "LIMIT", ...}
 
-		// Compliance and Authorization Flags
-		boolean paoOrDdpiStatus,			// Power of Attorney / DDPI status (true if enabled)
-		boolean isMtfEnabled,				// Margin Trading Facility consent status
+		// ─── Compliance & Feature Flags ─────────────────────────────
+		Boolean poaEnabled,                  // Upstox-specific. Null if broker does not expose
+		Boolean ddpiEnabled,                 // Upstox-specific. Null if broker does not expose
+		Boolean mtfEnabled,                  // Derived: MTF in enabledProducts. Null if unknown
 
-		// API and Network Security (SEBI Algo Requirements)
-		String primaryStaticIp,				// Registered primary static IP for order routing
-		String secondaryStaticIp,			// Registered secondary/fallback static IP
-		boolean isDataApiActive				// Status of live market data subscription
+		// ─── Full Raw Response (audit & future migration) ───────────
+		Map<String, Object> rawProfile       // Preserves every field the broker returned
 
 		) {}

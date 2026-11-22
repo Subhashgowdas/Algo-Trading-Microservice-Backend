@@ -5,8 +5,8 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
-import com.algotrade.authservice.model.BrokerCredential;
-import com.algotrade.authservice.model.EntityStatus;
+import com.algotrade.authservice.entiry.BrokerCredential;
+import com.algotrade.authservice.entiry.EntityStatus;
 
 @Repository
 public interface BrokerCredentialRepository extends JpaRepository<BrokerCredential, Long> {
