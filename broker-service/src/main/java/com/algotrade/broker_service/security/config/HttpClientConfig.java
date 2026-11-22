@@ -14,38 +14,41 @@ import org.springframework.web.client.RestClient;
 
 @Configuration
 public class HttpClientConfig {
-	
-	@Bean
-    public RestClient restClient(RestClient.Builder builder) {
-        // You can add your ultra-low latency Apache HttpClient customizer here
-        return builder.build();
-    }
 
-	public RestClient optimizedRestClient() {
+	@Bean
+	public RestClient brokerRestClient() {
+		// 1. TCP-level tuning for low latency
 		SocketConfig socketConfig = SocketConfig.custom()
 				.setTcpNoDelay(true)
 				.setSoTimeout(Timeout.ofSeconds(3))
 				.build();
 
-		PoolingHttpClientConnectionManager connectionManager = new PoolingHttpClientConnectionManager();
+		// 2. Connection pool to prevent socket starvation
+		PoolingHttpClientConnectionManager connectionManager =
+				new PoolingHttpClientConnectionManager();
 		connectionManager.setDefaultSocketConfig(socketConfig);
 		connectionManager.setMaxTotal(300);
 		connectionManager.setDefaultMaxPerRoute(150);
 
+		// 3. Strict timeouts so threads never block indefinitely
 		RequestConfig requestConfig = RequestConfig.custom()
 				.setConnectionRequestTimeout(Timeout.ofMilliseconds(500))
 				.setResponseTimeout(Timeout.ofSeconds(5))
 				.build();
 
+		// 4. Assemble the Apache HttpClient
 		CloseableHttpClient httpClient = HttpClients.custom()
 				.setConnectionManager(connectionManager)
 				.setDefaultRequestConfig(requestConfig)
 				.setKeepAliveStrategy((response, context) -> TimeValue.ofSeconds(30))
 				.build();
 
+		// 5. Wrap in Spring's RestClient
+		HttpComponentsClientHttpRequestFactory factory =
+				new HttpComponentsClientHttpRequestFactory(httpClient);
+
 		return RestClient.builder()
-				.requestFactory(new HttpComponentsClientHttpRequestFactory(httpClient))
+				.requestFactory(factory)
 				.build();
 	}
-
 }

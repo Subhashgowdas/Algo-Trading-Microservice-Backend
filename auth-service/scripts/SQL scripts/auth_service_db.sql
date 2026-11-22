@@ -7,7 +7,7 @@ CREATE DATABASE algotrade_auth_db
 
 -- user Table ----------------------
 
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE IF NOT EXISTS algotrade_auth_db.public.users (
     id BIGSERIAL PRIMARY KEY,
     email VARCHAR(300) NOT NULL UNIQUE,
     password VARCHAR(500) NOT NULL,
@@ -19,11 +19,11 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 -- Index on status for filtering active users
-CREATE INDEX idx_users_status ON users(status);
+CREATE INDEX idx_users_status ON algotrade_auth_db.public.users(status);
 
 -- refresh_tokens Table ---------------
 
-CREATE TABLE IF NOT EXISTS refresh_tokens (
+CREATE TABLE IF NOT EXISTS algotrade_auth_db.public.refresh_tokens (
     id BIGSERIAL PRIMARY KEY,
     token_hash VARCHAR(500) NOT NULL UNIQUE,
     fk_user_id BIGINT NOT NULL,
@@ -34,12 +34,12 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 );
 
 -- Indexes
-CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens(fk_user_id);
-CREATE INDEX idx_refresh_tokens_expiry ON refresh_tokens(expiry_date);
+CREATE INDEX idx_refresh_tokens_user_id ON algotrade_auth_db.public.refresh_tokens(fk_user_id);
+CREATE INDEX idx_refresh_tokens_expiry ON algotrade_auth_db.public.refresh_tokens(expiry_date);
 
 -- broker_credentials table ---------------------
 
-CREATE TABLE IF NOT EXISTS broker_credentials (
+CREATE TABLE IF NOT EXISTS algotrade_auth_db.public.broker_credentials (
     id BIGSERIAL PRIMARY KEY,
     fk_user_id BIGINT NOT NULL,
     broker_name VARCHAR(50) NOT NULL,
@@ -53,12 +53,12 @@ CREATE TABLE IF NOT EXISTS broker_credentials (
 );
 
 -- Index for fast lookup by user + status
-CREATE INDEX idx_broker_user_status ON broker_credentials(fk_user_id, status);
+CREATE INDEX idx_broker_user_status ON algotrade_auth_db.public.broker_credentials(fk_user_id, status);
 
 -- email_templates Table -----------------------
 
 
-CREATE TABLE email_templates (
+CREATE TABLE algotrade_auth_db.public.email_templates (
     id BIGSERIAL PRIMARY KEY,
     code VARCHAR(100) NOT NULL UNIQUE,
     subject VARCHAR(255) NOT NULL,
@@ -67,7 +67,7 @@ CREATE TABLE email_templates (
 	);
 
 -- Insert default templates
-INSERT INTO email_templates (code, subject, body, status) VALUES
+INSERT INTO algotrade_auth_db.public.email_templates (code, subject, body, status) VALUES
 ('REG_OTP', 'Your Login OTP',
 '<!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
@@ -80,7 +80,7 @@ INSERT INTO email_templates (code, subject, body, status) VALUES
 </body>
 </html>', 'ACTV');
 
-INSERT INTO email_templates (code, subject, body, status) VALUES
+INSERT INTO algotrade_auth_db.public.email_templates (code, subject, body, status) VALUES
 ('RESET_PWD', 'Password Reset Token',
 '<!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">

@@ -11,14 +11,14 @@ import com.algotrade.authservice.service.otp.OtpGenerator;
 
 @Component
 @Profile("generate-service-token")
-public class ServiceTokenGenerator implements CommandLineRunner {
+public class BrokerServiceTokenGenerator implements CommandLineRunner {
 
-    private static final Logger log = LoggerFactory.getLogger(ServiceTokenGenerator.class);
+    private static final Logger log = LoggerFactory.getLogger(BrokerServiceTokenGenerator.class);
 
     private final JwtService jwtService;
     private final OtpGenerator otpGenerator;
 
-    public ServiceTokenGenerator(JwtService jwtService,
+    public BrokerServiceTokenGenerator(JwtService jwtService,
                                  OtpGenerator otpGenerator) {
         this.jwtService = jwtService;
         this.otpGenerator = otpGenerator;
