@@ -1,7 +1,5 @@
 package com.algotrade.broker_service.serviceImpl;
 
-import java.io.IOException;
-import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
@@ -9,19 +7,15 @@ import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.web.client.RestTemplateBuilder;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.DefaultResponseErrorHandler;
-import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
 import com.algotrade.broker_service.dto.BrokerCredentialResponse;
@@ -33,9 +27,10 @@ import com.algotrade.broker_service.model.BrokerCredentials;
 import com.algotrade.broker_service.security.util.AesGcmEncryptionUtil;
 import com.algotrade.broker_service.service.CredentialService;
 import com.algotrade.common.cache.CacheService;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
+
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class CredentialServiceImpl implements CredentialService{
@@ -48,7 +43,7 @@ public class CredentialServiceImpl implements CredentialService{
 
 	private static final long CLOCK_SKEW_BUFFER_MS = 30000L;
 
-	private final RestTemplate restTemplate;
+	private final RestClient restClient;
 	private final String authServiceBaseUrl;
 	private final String serviceToken;
 	private final String redirectBaseUrl;
@@ -64,7 +59,7 @@ public class CredentialServiceImpl implements CredentialService{
 			@Value("${app.encryption.secret-key}") String encryptionKeyBase64,
 			@Value("${app.brokerOauth.redirect-base-url}") String redirectBaseUrl,
 			BrokerAdapterFactory brokerAdapterFactory,
-			RestTemplateBuilder restTemplateBuilder,
+			@Qualifier("brokerRestClient") RestClient restClient,
 			ObjectMapper objectMapper,
 			CacheService redisCacheService,
 			Cache<String,BrokerCredentials> brokerCredentialL1Cache) {
@@ -79,21 +74,21 @@ public class CredentialServiceImpl implements CredentialService{
 		this.brokerCredentialL1Cache = brokerCredentialL1Cache;
 
 		// Configure resilient REST client with strict timeouts to prevent thread starvation
-		this.restTemplate = restTemplateBuilder
-				.connectTimeout(Duration.ofSeconds(3))
-				.readTimeout(Duration.ofSeconds(5))
-				.errorHandler(new DefaultResponseErrorHandler() {
-					@Override
-					public void handleError(ClientHttpResponse response) throws IOException {
-						// Ignore 404s so we don't generate expensive stack traces
-						if (response.getStatusCode().value() == 404) {
-							return;
-						}
-						// Throw exceptions for 500s, 401s, etc.
-						super.handleError(response);
-					}
-				})
-				.build();
+		this.restClient = restClient;
+		//				.connectTimeout(Duration.ofSeconds(3))
+		//				.readTimeout(Duration.ofSeconds(5))
+		//				.errorHandler(new DefaultResponseErrorHandler() {
+		//					@Override
+		//					public void handleError(ClientHttpResponse response) throws IOException {
+		//						// Ignore 404s so we don't generate expensive stack traces
+		//						if (response.getStatusCode().value() == 404) {
+		//							return;
+		//						}
+		//						// Throw exceptions for 500s, 401s, etc.
+		//						super.handleError(response);
+		//					}
+		//				})
+		//				.build();
 	}
 
 	// ---------------------------------------------------------------
@@ -163,11 +158,11 @@ public class CredentialServiceImpl implements CredentialService{
 	 */
 	public BrokerCredentialResponse createCredentialResponse(BrokerCredentials credentials) {
 
-		long currentTime = System.currentTimeMillis();
-
 		if (credentials == null) {
 			return null;
 		}
+
+		long currentTime = System.currentTimeMillis();
 
 		BrokerAdapter adapter = brokerAdapterFactory.getAdapter(credentials.brokerName());
 
@@ -187,10 +182,12 @@ public class CredentialServiceImpl implements CredentialService{
 		String normalizedEmail = normalizeEmail(email);
 		String normalizedBroker = normalizeBrokerName(brokerName);
 
+		String redirectUrl = prepareOuthRedirectUrl(brokerName);
+
 		Map<String, String> requestBody = Map.of(
 				"apiKey", encryptFieldValue(apiKey),
 				"apiSecret", encryptFieldValue(apiSecret),
-				"redirectUrl", encryptFieldValue(prepareOuthRedirectUrl(brokerName) != null ? prepareOuthRedirectUrl(brokerName) : "")
+				"redirectUrl", encryptFieldValue(redirectUrl != null ? redirectUrl : "")
 				);
 
 		String endpointUrl = authServiceBaseUrl + "/api/internal/broker-credentials/" + normalizedBroker;
@@ -297,7 +294,6 @@ public class CredentialServiceImpl implements CredentialService{
 			accessToken = decryptFieldValue(String.valueOf(encryptedDataMap.get("accessToken")));
 		}
 
-
 		Long accessTokenExpiry = null;
 		if (encryptedDataMap.containsKey("accessTokenExpiry") && encryptedDataMap.get("accessTokenExpiry") != null) {
 			accessTokenExpiry = Long.parseLong(decryptFieldValue(String.valueOf(encryptedDataMap.get("accessTokenExpiry"))));
@@ -317,28 +313,34 @@ public class CredentialServiceImpl implements CredentialService{
 	}
 
 	private <T> T executeAuthServiceRequest(String endpointUrl, HttpMethod httpMethod, Object requestBody, String userEmail, Class<T> responseType) {
-		HttpHeaders headers = new HttpHeaders();
-		headers.setContentType(MediaType.APPLICATION_JSON);
-		headers.setBearerAuth(serviceToken);
-		headers.set("userEmail", userEmail);
-
-		HttpEntity<Object> httpEntity = new HttpEntity<>(requestBody, headers);
 
 		try {
-			ResponseEntity<T> response = restTemplate.exchange(endpointUrl, httpMethod, httpEntity, responseType);
+			RestClient.RequestBodySpec spec = restClient.method(httpMethod)
+					.uri(endpointUrl)
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceToken)
+					.header("userEmail", userEmail)
+					.contentType(MediaType.APPLICATION_JSON);
 
-			if (response.getStatusCode().value() == 404) {
-				log.info("Broker Credentials Not found for {}", endpointUrl);
-				return null; 
+			if (requestBody != null) {
+				spec = spec.body(requestBody);
 			}
 
-			return response.getBody();
-		} catch (HttpStatusCodeException e) {
-			log.error("Auth-service call failed with status: {} - {}", e.getStatusCode(), e.getResponseBodyAsString());
-			throw new BrokerException(ErrorCode.BROKER_UNAVAILABLE, "Auth-service returned error code: " + e.getStatusCode());
+			return spec.retrieve().body(responseType);
+
+		} catch (HttpClientErrorException e) {
+			if (e.getStatusCode().value() == 404) {
+				log.info("Broker credentials not found at {}", endpointUrl);
+				return null;
+			}
+			log.error("Auth-service call failed with status: {} - {}",
+					e.getStatusCode(), e.getResponseBodyAsString());
+			throw new BrokerException(ErrorCode.BROKER_UNAVAILABLE,
+					"Auth-service returned error code: " + e.getStatusCode());
+
 		} catch (RestClientException e) {
-			log.error("Network error during auth-service communication at endpoint: {}", endpointUrl, e);
-			throw new BrokerException(ErrorCode.BROKER_UNAVAILABLE, "Auth-service is unreachable");
+			log.error("Network error during auth-service call to {}", endpointUrl, e);
+			throw new BrokerException(ErrorCode.BROKER_UNAVAILABLE,
+					"Auth-service is unreachable");
 		}
 	}
 

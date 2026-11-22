@@ -1,4 +1,4 @@
-package com.algotrade.broker_service.brokerAdapterImpl;
+package com.algotrade.broker_service.UnsupportedBrokerAdapterImpl;
 
 import java.util.List;
 

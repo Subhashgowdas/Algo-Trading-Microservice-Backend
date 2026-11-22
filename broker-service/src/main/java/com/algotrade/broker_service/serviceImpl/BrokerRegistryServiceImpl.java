@@ -16,11 +16,11 @@ import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.repository.BrokerMetadataRepository;
 import com.algotrade.broker_service.service.BrokerRegistryService;
 import com.algotrade.common.cache.CacheService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 @RequiredArgsConstructor

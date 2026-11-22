@@ -1,6 +1,6 @@
 package com.algotrade.broker_service.dto;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 public record BrokerMetaDataConfig(
 	    String brokerCode,

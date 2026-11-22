@@ -9,8 +9,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import com.algotrade.broker_service.UnsupportedBrokerAdapterImpl.UnsupportedBrokerAdapter;
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
-import com.algotrade.broker_service.brokerAdapterImpl.UnsupportedBrokerAdapter;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 
