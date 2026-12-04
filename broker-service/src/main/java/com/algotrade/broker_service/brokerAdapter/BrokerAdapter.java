@@ -1,14 +1,24 @@
 package com.algotrade.broker_service.brokerAdapter;
 
 import java.util.List;
+import java.util.Map;
 
 import com.algotrade.broker_service.dto.BrokerTokenResponse;
 import com.algotrade.broker_service.exception.BrokerException;
+import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.model.BrokerCredentials;
 import com.algotrade.broker_service.model.BrokerProfile;
+import com.algotrade.broker_service.model.CancelOrderRequest;
+import com.algotrade.broker_service.model.ConvertPositionRequest;
 import com.algotrade.broker_service.model.Funds;
+import com.algotrade.broker_service.model.GttCancelRequest;
+import com.algotrade.broker_service.model.GttOrderModifyRequest;
+import com.algotrade.broker_service.model.GttOrderRequest;
+import com.algotrade.broker_service.model.GttOrderResponse;
 import com.algotrade.broker_service.model.Holding;
 import com.algotrade.broker_service.model.Instrument;
+import com.algotrade.broker_service.model.ModifyOrderRequest;
+import com.algotrade.broker_service.model.OrderHistoryItem;
 import com.algotrade.broker_service.model.OrderRequest;
 import com.algotrade.broker_service.model.OrderResponse;
 import com.algotrade.broker_service.model.Position;
@@ -16,130 +26,216 @@ import com.algotrade.broker_service.model.Quote;
 import com.algotrade.broker_service.model.Trade;
 
 /**
- * Enterprise grade interface that every broker integration must implement.
- * <p>
- * Each method corresponds to a trading operation.
- * The adapter is stateless – credentials are supplied per‑call and never stored.
+ * Enterprise-grade contract that every broker integration (Zerodha, Upstox,
+ * Dhan, Fyers, Angel One, etc.) must implement.
+ *
+ * Design invariants:
+ *  - Strictly stateless: decrypted {@link BrokerCredentials} are passed per call
+ *    and never cached or stored inside adapter instances.
+ *  - Canonical models only: all inputs and outputs use platform-canonical records.
+ *  - Canonical errors only: unsupported operations throw {@link BrokerException}
+ *    with {@link ErrorCode#UNSUPPORTED_OPERATION} (HTTP 501, never trips circuit breakers).
  */
-
 public interface BrokerAdapter {
 
+	// ───────────────────────────────────────────────────────────────
+	// Identity & OAuth Session Lifecycle
+	// ───────────────────────────────────────────────────────────────
+
 	/**
-	 * @return standardised broker name
+	 * @return standardized uppercase broker code (e.g., "ZERODHA", "UPSTOX", "DHAN")
 	 */
 	String getBrokerName();
 
+	/**
+	 * Build the broker's OAuth login/consent URL for the user.
+	 */
 	String getAuthorizationUrl(String apiKey, String redirectUri);
 
-	BrokerTokenResponse exchangeRequestToken(String requestToken,
+	/**
+	 * Exchange the OAuth callback request token/code for a daily access token.
+	 */
+	BrokerTokenResponse exchangeRequestToken(
+			String requestToken,
 			String apiKey,
 			String apiSecret,
-			String redirectUri) throws BrokerException;
-
-	// ---------- Core Order Operations ----------
+			String redirectUri);
 
 	/**
-	 * Place a new order.
+	 * Invalidate the active broker session/access token on the broker side.
+	 */
+	default void logout(BrokerCredentials credentials) {
+		throw unsupported("session logout");
+	}
+
+	// ───────────────────────────────────────────────────────────────
+	// Core Order Operations
+	// ───────────────────────────────────────────────────────────────
+
+	/**
+	 * Place a single standard order (REGULAR, AMO, CO, ICEBERG, AUCTION).
 	 */
 	OrderResponse placeOrder(OrderRequest request, BrokerCredentials credentials);
 
 	/**
-	 * Cancel an existing order.
+	 * Place an auto-sliced order for quantities exceeding exchange freeze limits.
+	 * Returns one {@link OrderResponse} per slice (successful and failed slices may coexist).
 	 */
-	OrderResponse cancelOrder(String orderId,  BrokerCredentials credentials);
-
-	/**
-	 * Modify an open order.
-	 */
-	default OrderResponse modifyOrder(String orderId, OrderRequest request,  BrokerCredentials credentials) {
-		throw new UnsupportedOperationException(getBrokerName() + " does not support order modification");
-	}
-
-	// ---------- Advanced Order Operations (GTT / Forever) ----------
-
-	/**
-	 * Place a Good-Till-Triggered (GTT) or Forever order.
-	 */
-	default OrderResponse placeGTTOrder(OrderRequest request,  BrokerCredentials credentials) {
-		throw new UnsupportedOperationException(getBrokerName() + "does not support GTT placement");
+	default List<OrderResponse> placeAutoSliceOrder(OrderRequest request, BrokerCredentials credentials) {
+		throw unsupported("auto-slice order placement");
 	}
 
 	/**
-	 * Cancel an active GTT order.
+	 * Modify an open/pending order.
 	 */
-	default OrderResponse cancelGTTOrder(String gttId,  BrokerCredentials credentials) {
-		throw new UnsupportedOperationException(getBrokerName() + "does not support GTT cancelletion");
-	}
-
-	// ---------- Position / Holding / Funds ----------
-
-	/**
-	 * Retrieve current day positions (open + closed).
-	 */
-	List<Position> getPositions( BrokerCredentials credentials);
-
-	/**
-	 * Convert an open position's product type (e.g., from Intraday/MIS to Delivery/CNC).
-	 */
-	default boolean convertPosition(String symbol,String exchange, String transactionType,String oldProduct,String newProduct, int quantity,BrokerCredentials credentials) {
-		throw new UnsupportedOperationException(getBrokerName() + "does not support position conversion");
+	default OrderResponse modifyOrder(ModifyOrderRequest request, BrokerCredentials credentials) {
+		throw unsupported("order modification");
 	}
 
 	/**
-	 * Retrieve long term delivery holdings.
+	 * Cancel an open/pending order (supports CO/BO child legs via parentOrderId).
 	 */
-	List<Holding> getHoldings( BrokerCredentials credentials);
+	OrderResponse cancelOrder(CancelOrderRequest request, BrokerCredentials credentials);
+
+	// ───────────────────────────────────────────────────────────────
+	// Order Book, Lifecycle History & Executed Trades
+	// ───────────────────────────────────────────────────────────────
 
 	/**
-	 * Retrieve account fund & margin details.
+	 * Retrieve all orders (open, pending, executed, rejected, cancelled) for the current day.
+	 * Essential for reconciling uncertain/timed-out orders via {@code tag}.
 	 */
-	Funds getFunds( BrokerCredentials credentials);
-
-	// ---------- Trade & Order History ----------
-
-	/**
-	 * Retrieve all executed trades for the current day.
-	 */
-	List<Trade> getTrades( BrokerCredentials credentials);
+	List<OrderHistoryItem> getOrders(BrokerCredentials credentials);
 
 	/**
-	 * Retrieve the history/lifecycle of a specific order by its broker ID.
+	 * Retrieve the state-transition lifecycle history of a specific order by its broker ID.
 	 */
-	default List<OrderResponse> getOrderHistory(String orderId,  BrokerCredentials credentials){
-		throw new UnsupportedOperationException(getBrokerName() + "does not support individual order history retrieval");
+	default List<OrderHistoryItem> getOrderHistory(String orderId, BrokerCredentials credentials) {
+		throw unsupported("individual order history retrieval");
 	}
 
-
-	// ---------- Market Data & Instruments ----------
-
 	/**
-	 * Get a snapshot quote for a single symbol.
+	 * Retrieve all executed trades (fills) for the current day.
 	 */
-	Quote getQuote(String symbol,  BrokerCredentials credentials);
+	List<Trade> getTrades(BrokerCredentials credentials);
 
 	/**
-	 * Get the list of all tradable instruments (master contract list).
+	 * Retrieve all executed trades (fills) generated by a specific order ID.
+	 */
+	default List<Trade> getOrderTrades(String orderId, BrokerCredentials credentials) {
+		throw unsupported("per-order trade retrieval");
+	}
+
+	// ───────────────────────────────────────────────────────────────
+	// Advanced Conditional Orders (GTT / Forever)
+	// ───────────────────────────────────────────────────────────────
+
+	/**
+	 * Place a Good-Till-Triggered (GTT) or Forever order (SINGLE or OCO).
+	 */
+	default GttOrderResponse placeGttOrder(GttOrderRequest request, BrokerCredentials credentials) {
+		throw unsupported("GTT order placement");
+	}
+
+	/**
+	 * Modify (full replacement) an active GTT order.
+	 */
+	default GttOrderResponse modifyGttOrder(GttOrderModifyRequest request, BrokerCredentials credentials) {
+		throw unsupported("GTT order modification");
+	}
+
+	/**
+	 * Cancel/delete an active GTT order.
+	 */
+	default GttOrderResponse cancelGttOrder(GttCancelRequest request, BrokerCredentials credentials) {
+		throw unsupported("GTT order cancellation");
+	}
+
+	/**
+	 * Retrieve all active/historical GTT triggers for the account.
+	 */
+	default List<GttOrderResponse> getGttOrders(BrokerCredentials credentials) {
+		throw unsupported("GTT order list retrieval");
+	}
+
+	/**
+	 * Retrieve a single GTT trigger by its broker-assigned trigger ID.
+	 */
+	default GttOrderResponse getGttOrder(String gttId, BrokerCredentials credentials) {
+		throw unsupported("single GTT retrieval");
+	}
+
+	// ───────────────────────────────────────────────────────────────
+	// Portfolio: Positions, Holdings & Funds
+	// ───────────────────────────────────────────────────────────────
+
+	/**
+	 * Retrieve current net positions (open and closed for the day).
+	 */
+	List<Position> getPositions(BrokerCredentials credentials);
+
+	/**
+	 * Convert an open position's product type (e.g., MIS -> CNC or MIS -> NRML).
+	 */
+	default boolean convertPosition(ConvertPositionRequest request, BrokerCredentials credentials) {
+		throw unsupported("position conversion");
+	}
+
+	/**
+	 * Retrieve long-term Demat delivery holdings.
+	 */
+	List<Holding> getHoldings(BrokerCredentials credentials);
+
+	/**
+	 * Retrieve account fund & margin details per SEBI segment (EQUITY, COMMODITY).
+	 * Brokers with flat/aggregated ledgers return a single-element list with {@code segment = null}.
+	 */
+	List<Funds> getFunds(BrokerCredentials credentials);
+
+	// ───────────────────────────────────────────────────────────────
+	// Market Data, Instruments & Account Profile
+	// ───────────────────────────────────────────────────────────────
+
+	/**
+	 * Get a real-time quote snapshot for a single instrument (canonical exchange + trading symbol).
+	 */
+	Quote getQuote(String exchange, String symbol, BrokerCredentials credentials);
+
+	/**
+	 * Get real-time quote snapshots in batch. Keys are canonical "EXCHANGE:SYMBOL" strings
+	 * (e.g., "NSE:RELIANCE", "NFO:NIFTY24MAY22000CE").
+	 */
+	default Map<String, Quote> getQuotes(List<String> exchangeSymbols, BrokerCredentials credentials) {
+		throw unsupported("batch quote retrieval");
+	}
+
+	/**
+	 * Retrieve the full master contract list of tradable instruments across all exchanges.
+	 * Should be invoked via scheduled daily sync (bulkDataRestClient), not per-order.
 	 */
 	List<Instrument> getInstruments(BrokerCredentials credentials);
 
 	/**
-	 * Retrieve the broker account profile (client ID, enabled segments, IP whitelisting statuses).
+	 * Retrieve the master contract list filtered to a single canonical exchange (e.g., "NSE", "NFO").
+	 */
+	default List<Instrument> getInstruments(String exchange, BrokerCredentials credentials) {
+		throw unsupported("exchange-filtered instrument retrieval");
+	}
+
+	/**
+	 * Retrieve the broker account profile (client ID, enabled exchanges, products, order types).
 	 */
 	BrokerProfile getProfile(BrokerCredentials credentials);
 
-	/**
-	 * Get historical OHLC candle data for backtesting or indicator initialization.
-	 */
-	//	default List<Candel> getHistoricalData(String symbol, String exchange, String interval, long fromTimestamp, long toTimestamp,  BrokerCredentials credentials){
-	//		throw new UnsupportedOperationException(getBrokerName() + "does not support historical data retrieval");
-	//	}
-	//
+	// ───────────────────────────────────────────────────────────────
+	// Private Helper
+	// ───────────────────────────────────────────────────────────────
 
-	/**
-	 * Get real-time Option Chain data (Greeks, IV, OI) for a specific underlying asset.
-	 */
-	//	default OptionChain getOptionChain(String symbol, String expiry, BrokerCredentials credentials) {
-	//		throw new UnsupportedOperationException(getBrokerName() + "does not support Option Chain retrieval");
-	//	}
-
+	private BrokerException unsupported(String operation) {
+		return BrokerException.builder(
+				ErrorCode.UNSUPPORTED_OPERATION,
+				getBrokerName() + " does not support " + operation)
+				.brokerCode(getBrokerName())
+				.build();
+	}
 }

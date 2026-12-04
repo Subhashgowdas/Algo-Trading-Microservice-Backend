@@ -7,8 +7,8 @@ CREATE DATABASE algotrade_broker_db
 
 ------------------------------------
 
-CREATE TABLE broker_metadata (
-    broker_id              BIGSERIAL PRIMARY KEY,
+CREATE TABLE algotrade_broker_db.public.broker_metadata (
+    broker_id       BIGSERIAL PRIMARY KEY,
     broker_code     VARCHAR(50) UNIQUE NOT NULL,
     display_name    VARCHAR(100) NOT NULL,
 
@@ -21,22 +21,27 @@ CREATE TABLE broker_metadata (
     field_rules     JSONB NOT NULL,
     rate_limits     JSONB NOT NULL,
 
-    -- Columns managed by your BaseEntity
+    -- Columns managed by BaseEntity
     status          VARCHAR(20) NOT NULL DEFAULT 'ACTV',
     created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    -- Enforce uppercase to prevent bugs
-    CONSTRAINT chk_broker_code_upper 
+    -- Enforce uppercase broker_code to prevent lookup mismatches
+    CONSTRAINT chk_broker_code_upper
         CHECK (broker_code = UPPER(broker_code))
 );
 
-CREATE INDEX idx_broker_metadata_code   ON broker_metadata(broker_code);
-CREATE INDEX idx_broker_metadata_status ON broker_metadata(status);
+-- Supports startup warm-up: findByStatus('ACTV')
+CREATE INDEX idx_broker_metadata_status      ON broker_metadata(status);
+-- Supports cache-miss lookup: findByBrokerCodeAndStatus(code, 'ACTV')
+CREATE INDEX idx_broker_metadata_code_status ON broker_metadata(broker_code, status);
 
----------seed Data for "broker_metadata" table ---------------
 
-INSERT INTO broker_metadata (
+-- =====================================================================
+-- Seed Data: ZERODHA (Kite Connect v3)
+-- =====================================================================
+
+INSERT INTO algotrade_broker_db.public.broker_metadata (
     broker_code,
     display_name,
     status,
@@ -54,7 +59,7 @@ INSERT INTO broker_metadata (
     'https://api.kite.trade',
     'https://kite.zerodha.com/connect/login',
 
-    -- ENDPOINTS
+    -- ENDPOINTS (omitted rateBucket defaults to GENERAL; omitted pool defaults to HOT)
     $json$
     {
         "auth": {
@@ -65,25 +70,33 @@ INSERT INTO broker_metadata (
             "margins_segment": { "method": "GET",    "path": "/user/margins/{segment}" }
         },
         "orders": {
-            "place":           { "method": "POST",   "path": "/orders/{variety}" },
-            "modify":          { "method": "PUT",    "path": "/orders/{variety}/{order_id}" },
-            "cancel":          { "method": "DELETE", "path": "/orders/{variety}/{order_id}" },
+            "place":           { "method": "POST",   "path": "/orders/{variety}",             "rateBucket": "ORDER" },
+            "modify":          { "method": "PUT",    "path": "/orders/{variety}/{order_id}",  "rateBucket": "ORDER" },
+            "cancel":          { "method": "DELETE", "path": "/orders/{variety}/{order_id}",  "rateBucket": "ORDER" },
             "order_book":      { "method": "GET",    "path": "/orders" },
             "history":         { "method": "GET",    "path": "/orders/{order_id}" },
             "trades_all":      { "method": "GET",    "path": "/trades" },
             "trades_by_order": { "method": "GET",    "path": "/orders/{order_id}/trades" }
         },
         "portfolio": {
-            "holdings":          { "method": "GET", "path": "/portfolio/holdings" },
-            "positions":         { "method": "GET", "path": "/portfolio/positions" },
-            "convert_position":  { "method": "PUT", "path": "/portfolio/positions" }
+            "holdings":         { "method": "GET", "path": "/portfolio/holdings" },
+            "positions":        { "method": "GET", "path": "/portfolio/positions" },
+            "convert_position": { "method": "PUT", "path": "/portfolio/positions" }
         },
         "gtt": {
-            "place":      { "method": "POST",   "path": "/gtt/triggers" },
+            "place":      { "method": "POST",   "path": "/gtt/triggers",      "rateBucket": "ORDER" },
             "list":       { "method": "GET",    "path": "/gtt/triggers" },
             "get_single": { "method": "GET",    "path": "/gtt/triggers/{id}" },
-            "modify":     { "method": "PUT",    "path": "/gtt/triggers/{id}" },
-            "delete":     { "method": "DELETE", "path": "/gtt/triggers/{id}" }
+            "modify":     { "method": "PUT",    "path": "/gtt/triggers/{id}", "rateBucket": "ORDER" },
+            "delete":     { "method": "DELETE", "path": "/gtt/triggers/{id}", "rateBucket": "ORDER" }
+        },
+        "market_data": {
+            "quote":                { "method": "GET", "path": "/quote",                                            "rateBucket": "QUOTE" },
+            "ohlc":                 { "method": "GET", "path": "/quote/ohlc",                                       "rateBucket": "QUOTE" },
+            "ltp":                  { "method": "GET", "path": "/quote/ltp",                                        "rateBucket": "QUOTE" },
+            "instruments_all":      { "method": "GET", "path": "/instruments",                                      "pool": "BULK" },
+            "instruments_exchange": { "method": "GET", "path": "/instruments/{exchange}",                           "pool": "BULK" },
+            "historical":           { "method": "GET", "path": "/instruments/historical/{instrument_token}/{interval}", "rateBucket": "HISTORICAL", "pool": "BULK" }
         }
     }
     $json$::jsonb,
@@ -102,10 +115,18 @@ INSERT INTO broker_metadata (
             "maxCustomValue": 100,
             "defaultPercentage": 2.0
         },
+        "autoSlice": {
+            "supported": true,
+            "maxSlices": 10
+        },
         "mtf": {
             "allowedExchanges": ["NSE", "BSE"]
         },
-        "autoSlice": true,
+        "marketDataLimits": {
+            "maxQuoteInstruments": 500,
+            "maxOhlcInstruments": 1000,
+            "maxLtpInstruments": 1000
+        },
         "auctionSupport": true,
         "gttSupport": true,
         "amoSupport": true,
@@ -113,12 +134,38 @@ INSERT INTO broker_metadata (
     }
     $json$::jsonb,
 
-    -- DICTIONARY
+    -- DICTIONARY (Canonical -> Zerodha Kite v3)
     $json$
     {
         "exchanges": {
-            "NSE": "NSE", "BSE": "BSE", "NFO": "NFO",
-            "BFO": "BFO", "CDS": "CDS", "MCX": "MCX"
+            "NSE": "NSE",
+            "BSE": "BSE",
+            "NFO": "NFO",
+            "BFO": "BFO",
+            "CDS": "CDS",
+            "BCD": "BCD",
+            "MCX": "MCX"
+        },
+        "exchangeSegments": {
+            "NSE": "EQUITY",
+            "BSE": "EQUITY",
+            "NFO": "FNO",
+            "BFO": "FNO",
+            "CDS": "CDS",
+            "BCD": "CDS",
+            "MCX": "MCX"
+        },
+        "segments": {
+            "EQUITY": "equity",
+            "COMMODITY": "commodity"
+        },
+        "transactionTypes": {
+            "BUY": "BUY",
+            "SELL": "SELL"
+        },
+        "positionTypes": {
+            "DAY": "day",
+            "OVERNIGHT": "overnight"
         },
         "products": {
             "CNC":  "CNC",
@@ -143,6 +190,10 @@ INSERT INTO broker_metadata (
             "DAY": "DAY",
             "IOC": "IOC",
             "TTL": "TTL"
+        },
+        "gttTypes": {
+            "SINGLE": "single",
+            "OCO":    "two-leg"
         }
     }
     $json$::jsonb,
@@ -154,41 +205,37 @@ INSERT INTO broker_metadata (
             "MARKET": {
                 "requiresPrice": false,
                 "requiresTriggerPrice": false,
-                "requiresMarketProtection": true,
+                "supportsMarketProtection": true,
                 "priceMustBeZero": true
             },
             "LIMIT": {
                 "requiresPrice": true,
                 "requiresTriggerPrice": false,
-                "requiresMarketProtection": false,
+                "supportsMarketProtection": false,
                 "priceMustBeZero": false
             },
             "SL": {
                 "requiresPrice": true,
                 "requiresTriggerPrice": true,
-                "requiresMarketProtection": false,
+                "supportsMarketProtection": false,
                 "priceMustBeZero": false
             },
             "SL_M": {
                 "requiresPrice": false,
                 "requiresTriggerPrice": true,
-                "requiresMarketProtection": true,
+                "supportsMarketProtection": true,
                 "priceMustBeZero": true
             }
         },
         "varieties": {
             "REGULAR": {},
-            "AMO": {
-                "excludedWith": ["CO", "ICEBERG"]
-            },
+            "AMO": {},
             "CO": {
                 "requiredFields": ["triggerPrice"],
-                "allowedProducts": ["MIS"],
-                "excludedWith": ["AMO", "ICEBERG"]
+                "allowedProducts": ["MIS"]
             },
             "ICEBERG": {
-                "requiredFields": ["icebergLegs", "icebergQuantity"],
-                "excludedWith": ["AMO", "CO"]
+                "requiredFields": ["icebergLegs", "icebergQuantity"]
             },
             "AUCTION": {
                 "requiredFields": ["auctionNumber"]
@@ -198,15 +245,16 @@ INSERT INTO broker_metadata (
             "CNC":  { "allowedSegments": ["EQUITY"] },
             "NRML": { "allowedSegments": ["FNO", "MCX", "CDS"] },
             "MIS":  { "allowedSegments": ["EQUITY", "FNO", "MCX", "CDS"] },
-            "MTF":  {
-                "allowedSegments": ["EQUITY"],
-                "allowedTransactionTypes": ["BUY"]
-            }
+            "MTF":  { "allowedSegments": ["EQUITY"] }
         },
         "validities": {
             "DAY": {},
             "IOC": {},
             "TTL": { "requiresValidityTtl": true }
+        },
+        "gttTypes": {
+            "SINGLE": { "legCount": 1 },
+            "OCO":    { "legCount": 2 }
         }
     }
     $json$::jsonb,
@@ -216,7 +264,11 @@ INSERT INTO broker_metadata (
     {
         "ordersPerSecond": 10,
         "ordersPerMinute": 400,
-        "historicalRequestsPerSecond": 3
+        "ordersPerDay": 5000,
+        "maxModificationsPerOrder": 25,
+        "quoteRequestsPerSecond": 1,
+        "historicalRequestsPerSecond": 3,
+        "generalRequestsPerSecond": 10
     }
     $json$::jsonb
 );
