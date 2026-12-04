@@ -1,8 +1,10 @@
 package com.algotrade.broker_service.serviceImpl;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -25,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
+public class BrokerRegistryServiceImpl implements BrokerRegistryService {
 
 	private static final String REDIS_KEY_PREFIX = "broker:metadata:";
 	private static final long REDIS_TTL_DAYS = 7;
@@ -35,6 +37,7 @@ public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
 	private final Cache<String, BrokerMetaDataConfig> brokerL1Cache;
 	private final ObjectMapper objectMapper;
 
+	private final ReentrantLock refreshLock = new ReentrantLock();
 
 	@Override
 	@EventListener(ApplicationReadyEvent.class)
@@ -43,8 +46,7 @@ public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
 		try {
 			refreshAllBrokers();
 		} catch (Exception ex) {
-			log.warn("Startup cache warm-up failed. Application will fall back to on-demand lookups. Cause: {}",
-					ex.getMessage());
+			log.error("Startup cache warm-up failed. Application will fall back to on-demand lookups.", ex);
 		}
 	}
 
@@ -52,67 +54,75 @@ public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
 	 * Reads all active brokers from DB and primes both Caffeine L1 and Redis L2.
 	 */
 	@Override
-	public synchronized void refreshAllBrokers() {
-		List<BrokerMetadata> activeBrokers = repository.findByStatus(EntityStatus.ACTV);
+	public void refreshAllBrokers() {
+		refreshLock.lock();
+		try {
+			List<BrokerMetadata> activeBrokers = repository.findByStatus(EntityStatus.ACTV);
 
-		for (BrokerMetadata entity : activeBrokers) {
-			BrokerMetaDataConfig config = mapToConfig(entity);
-			String code = config.brokerCode().toUpperCase();
-			brokerL1Cache.put(code, config);
-			cacheSet(buildRedisKey(code), config, REDIS_TTL_DAYS, TimeUnit.DAYS);
+			int redisSuccessCount = 0;
+			for (BrokerMetadata entity : activeBrokers) {
+				BrokerMetaDataConfig config = mapToConfig(entity);
+				String code = config.brokerCode();
+				brokerL1Cache.put(code, config);
+				if (cacheSet(buildRedisKey(code), config, REDIS_TTL_DAYS, TimeUnit.DAYS)) {
+					redisSuccessCount++;
+				}
+			}
+
+			log.info("Primed {} active broker configurations into L1 cache ({} synced to Redis L2).",
+					activeBrokers.size(), redisSuccessCount);
+		} finally {
+			refreshLock.unlock();
 		}
-
-		log.info("Primed {} active broker configurations into L1/L2 caches.", activeBrokers.size());
 	}
 
 	@Override
 	public BrokerMetaDataConfig getBroker(String brokerCode) {
+		String normalizedCode = normalizeBrokerCode(brokerCode);
 
-		if (brokerCode == null || brokerCode.isBlank()) {
-			throw new BrokerException(ErrorCode.BROKER_NOT_FOUND, "Broker code must not be null or blank");
-		}
-
-		String normalizedCode = brokerCode.trim().toUpperCase();
-
+		// 1. L1 Caffeine cache lookup
 		BrokerMetaDataConfig l1Value = brokerL1Cache.getIfPresent(normalizedCode);
 		if (l1Value != null) {
 			return l1Value;
 		}
 
+		// 2. L2 Redis cache lookup
 		String redisKey = buildRedisKey(normalizedCode);
 		Optional<Object> rawRedisValue = cacheGet(redisKey);
-
 		if (rawRedisValue.isPresent()) {
-			BrokerMetaDataConfig l2Value = convertToBrokerMetadata(rawRedisValue.get());
+			BrokerMetaDataConfig l2Value = deserializeFromRedis(rawRedisValue.get(), redisKey);
 			if (l2Value != null) {
 				brokerL1Cache.put(normalizedCode, l2Value);
 				return l2Value;
 			}
+			// Self-heal corrupted or stale Redis entry
+			cacheDelete(redisKey);
 		}
 
+		// 3. DB fallback (source of truth)
 		log.warn("Cache miss (L1 and L2) for broker: {}. Querying database...", normalizedCode);
 		BrokerMetadata dbMetadata = repository.findByBrokerCodeAndStatus(normalizedCode, EntityStatus.ACTV)
 				.orElseThrow(() -> new BrokerException(
 						ErrorCode.BROKER_NOT_FOUND,
 						"Broker not supported or inactive: " + normalizedCode
-						));
+				));
 
 		BrokerMetaDataConfig config = mapToConfig(dbMetadata);
-
 		brokerL1Cache.put(normalizedCode, config);
-		cacheSet(redisKey, dbMetadata, REDIS_TTL_DAYS, TimeUnit.DAYS);
+		cacheSet(redisKey, config, REDIS_TTL_DAYS, TimeUnit.DAYS);
 		return config;
 	}
 
 	/**
 	 * Evicts a broker from both local memory (L1) and shared Redis (L2).
 	 */
-
 	@Override
 	public void evictBroker(String brokerCode) {
-		if (brokerCode == null || brokerCode.isBlank()) return;
+		if (brokerCode == null || brokerCode.isBlank()) {
+			return;
+		}
 
-		String normalizedCode = brokerCode.trim().toUpperCase();
+		String normalizedCode = brokerCode.trim().toUpperCase(Locale.ROOT);
 		brokerL1Cache.invalidate(normalizedCode);
 		cacheDelete(buildRedisKey(normalizedCode));
 		log.info("Evicted broker {} from L1 and L2 caches.", normalizedCode);
@@ -121,23 +131,34 @@ public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
 	/**
 	 * Refreshes a single broker across all tiers after an administrative update.
 	 */
-
 	@Override
 	public void refreshBroker(String brokerCode) {
+		if (brokerCode == null || brokerCode.isBlank()) {
+			return;
+		}
 
-		if (brokerCode == null || brokerCode.isBlank()) return;
-		String normalizedCode = brokerCode.trim().toUpperCase();
-
+		String normalizedCode = brokerCode.trim().toUpperCase(Locale.ROOT);
 		repository.findByBrokerCodeAndStatus(normalizedCode, EntityStatus.ACTV)
-		.ifPresentOrElse(
-				entity -> {
-					BrokerMetaDataConfig config = mapToConfig(entity);
-					brokerL1Cache.put(normalizedCode, config);
-					cacheSet(buildRedisKey(normalizedCode), config, REDIS_TTL_DAYS, TimeUnit.DAYS);
-					log.info("Refreshed broker {} across L1 and L2 caches.", normalizedCode);
-				},
-				() -> evictBroker(normalizedCode)
+				.ifPresentOrElse(
+						entity -> {
+							BrokerMetaDataConfig config = mapToConfig(entity);
+							brokerL1Cache.put(normalizedCode, config);
+							cacheSet(buildRedisKey(normalizedCode), config, REDIS_TTL_DAYS, TimeUnit.DAYS);
+							log.info("Refreshed broker {} across L1 and L2 caches.", normalizedCode);
+						},
+						() -> evictBroker(normalizedCode)
 				);
+	}
+
+	// ---------------------------------------------------------------
+	// Private Helpers
+	// ---------------------------------------------------------------
+
+	private String normalizeBrokerCode(String brokerCode) {
+		if (brokerCode == null || brokerCode.isBlank()) {
+			throw new BrokerException(ErrorCode.BROKER_NOT_FOUND, "Broker code must not be null or blank");
+		}
+		return brokerCode.trim().toUpperCase(Locale.ROOT);
 	}
 
 	private BrokerMetaDataConfig mapToConfig(BrokerMetadata entity) {
@@ -150,23 +171,30 @@ public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
 				entity.getDictionary(),
 				entity.getFieldRules(),
 				entity.getRateLimits()
-				);
+		);
 	}
 
 	private Optional<Object> cacheGet(String key) {
 		try {
 			return redisCacheService.get(key);
 		} catch (Exception ex) {
-			log.warn("Redis GET failed for key {}. Degraded to database fallback. Error: {}", key, ex.getMessage());
+			log.error("Redis GET failed for key {}. Falling back to database.", key, ex);
 			return Optional.empty();
 		}
 	}
 
-	private void cacheSet(String key, Object value, long ttl, TimeUnit unit) {
+	/**
+	 * Serializes BrokerMetaDataConfig to a JSON String before storing in Redis so
+	 * Jackson 3 JsonNode fields and Java records never fail Redis value serialization.
+	 */
+	private boolean cacheSet(String key, BrokerMetaDataConfig config, long ttl, TimeUnit unit) {
 		try {
-			redisCacheService.set(key, value, ttl, unit);
+			String jsonPayload = objectMapper.writeValueAsString(config);
+			redisCacheService.set(key, jsonPayload, ttl, unit);
+			return true;
 		} catch (Exception ex) {
-			log.warn("Redis SET failed for key {}. Value remains in L1 and DB. Error: {}", key, ex.getMessage());
+			log.error("Redis SET failed for key {}. Value remains in L1 and DB.", key, ex);
+			return false;
 		}
 	}
 
@@ -174,7 +202,7 @@ public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
 		try {
 			redisCacheService.delete(key);
 		} catch (Exception ex) {
-			log.warn("Redis DELETE failed for key {}. Error: {}", key, ex.getMessage());
+			log.error("Redis DELETE failed for key {}.", key, ex);
 		}
 	}
 
@@ -182,14 +210,17 @@ public class BrokerRegistryServiceImpl implements  BrokerRegistryService{
 		return REDIS_KEY_PREFIX + normalizedBrokerCode;
 	}
 
-	private BrokerMetaDataConfig convertToBrokerMetadata(Object raw) {
-		if (raw instanceof BrokerMetaDataConfig metadata) {
-			return metadata;
-		}
+	private BrokerMetaDataConfig deserializeFromRedis(Object raw, String redisKey) {
 		try {
+			if (raw instanceof String json) {
+				return objectMapper.readValue(json, BrokerMetaDataConfig.class);
+			}
+			if (raw instanceof BrokerMetaDataConfig metadata) {
+				return metadata;
+			}
 			return objectMapper.convertValue(raw, BrokerMetaDataConfig.class);
-		} catch (IllegalArgumentException ex) {
-			log.error("Failed to deserialize Redis value to BrokerMetadata: {}", ex.getMessage());
+		} catch (Exception ex) {
+			log.error("Failed to deserialize Redis value for key {} to BrokerMetaDataConfig.", redisKey, ex);
 			return null;
 		}
 	}

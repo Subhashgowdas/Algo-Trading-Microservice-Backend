@@ -4,13 +4,13 @@ import java.util.List;
 
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
 import com.algotrade.broker_service.dto.BrokerTokenResponse;
-import com.algotrade.broker_service.exception.BrokerException;
-import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.model.BrokerCredentials;
 import com.algotrade.broker_service.model.BrokerProfile;
+import com.algotrade.broker_service.model.CancelOrderRequest;
 import com.algotrade.broker_service.model.Funds;
 import com.algotrade.broker_service.model.Holding;
 import com.algotrade.broker_service.model.Instrument;
+import com.algotrade.broker_service.model.OrderHistoryItem;
 import com.algotrade.broker_service.model.OrderRequest;
 import com.algotrade.broker_service.model.OrderResponse;
 import com.algotrade.broker_service.model.Position;
@@ -36,9 +36,11 @@ public class UnsupportedBrokerAdapter implements BrokerAdapter{
 	}
 
 	@Override
-    public BrokerTokenResponse exchangeRequestToken(String requestToken, String apiKey, String apiSecret, String redirectUrl) {
-        throw new BrokerException(ErrorCode.BROKER_UNAVAILABLE, "Broker integration is currently under development.");
-    }
+	public BrokerTokenResponse exchangeRequestToken(String requestToken, String apiKey, String apiSecret,
+			String redirectUri) {
+		// TODO Auto-generated method stub
+		return null;
+	}
 
 	@Override
 	public OrderResponse placeOrder(OrderRequest request, BrokerCredentials credentials) {
@@ -47,7 +49,19 @@ public class UnsupportedBrokerAdapter implements BrokerAdapter{
 	}
 
 	@Override
-	public OrderResponse cancelOrder(String orderId, BrokerCredentials credentials) {
+	public OrderResponse cancelOrder(CancelOrderRequest request, BrokerCredentials credentials) {
+		// TODO Auto-generated method stub
+		return null;
+	}
+
+	@Override
+	public List<OrderHistoryItem> getOrders(BrokerCredentials credentials) {
+		// TODO Auto-generated method stub
+		return null;
+	}
+
+	@Override
+	public List<Trade> getTrades(BrokerCredentials credentials) {
 		// TODO Auto-generated method stub
 		return null;
 	}
@@ -65,19 +79,13 @@ public class UnsupportedBrokerAdapter implements BrokerAdapter{
 	}
 
 	@Override
-	public Funds getFunds(BrokerCredentials credentials) {
+	public List<Funds> getFunds(BrokerCredentials credentials) {
 		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
-	public List<Trade> getTrades(BrokerCredentials credentials) {
-		// TODO Auto-generated method stub
-		return null;
-	}
-
-	@Override
-	public Quote getQuote(String symbol, BrokerCredentials credentials) {
+	public Quote getQuote(String exchange, String symbol, BrokerCredentials credentials) {
 		// TODO Auto-generated method stub
 		return null;
 	}
@@ -93,5 +101,5 @@ public class UnsupportedBrokerAdapter implements BrokerAdapter{
 		// TODO Auto-generated method stub
 		return null;
 	}
-	
+
 }
