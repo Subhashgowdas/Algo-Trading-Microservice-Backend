@@ -7,10 +7,14 @@ server:
 spring:
   application:
     name: broker-service
+  config:
+    # Local development: secrets live in broker-service/.env (git-ignored, see .env.example).
+    # Real environment variables always take precedence over this file.
+    import: optional:file:.env[.properties]
   datasource:
-    url: jdbc:postgresql://localhost:5432/algotrade_broker_db
-    username: postgres
-    password: Sub@07
+    url: ${BROKER_DB_URL:jdbc:postgresql://localhost:5432/algotrade_broker_db}
+    username: ${BROKER_DB_USERNAME:postgres}
+    password: ${BROKER_DB_PASSWORD}              # required, no default
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
@@ -30,8 +34,8 @@ spring:
   # Redis – required by common-cache-infrastructure
   data:
     redis:
-      host: localhost
-      port: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
       timeout: 2000ms
 
   # Optional – if you later add JDBC / TimescaleDB
@@ -45,14 +49,13 @@ spring:
 # ============================
 app:
   jwt:
-     public-key-path: classpath:keys/public_pkcs8.pem   # same public key as auth-service
+     public-key-path: ${JWT_PUBLIC_KEY_PATH}            # required; same public key as auth-service, e.g. file:../.secrets/jwt/public_pkcs8.pem
      issuer: algotrade-auth-service               # must match the issuer in the tokens
   internal:
     auth-service-base-url: http://localhost:8081
-    service-token: ${BROKER_SERVICE_TOKEN}   # ← replace with the real token from auth-service 
-                                             # <- should Generate from BrokerServiceTokenGenerator.java , in Auth-service
+    service-token: ${BROKER_SERVICE_TOKEN}   # required; generate with auth-service profile generate-service-token
   encryption:
-    secret-key: ${ENCRYPTION_SECRET_KEY}  # openssl rand -base64 32
+    secret-key: ${ENCRYPTION_SECRET_KEY}  # required; openssl rand -base64 32. Do NOT change once credentials are stored
 
   # CORS – same as auth-service
   cors:

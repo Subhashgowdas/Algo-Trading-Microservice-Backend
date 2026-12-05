@@ -4,10 +4,14 @@ server:
 spring:
   application:
     name: auth-service
+  config:
+    # Local development: secrets live in auth-service/.env (git-ignored, see .env.example).
+    # Real environment variables always take precedence over this file.
+    import: optional:file:.env[.properties]
   datasource:
-    url: jdbc:postgresql://localhost:5432/algotrade_auth_db
-    username: postgres
-    password: Sub@07
+    url: ${AUTH_DB_URL:jdbc:postgresql://localhost:5432/algotrade_auth_db}
+    username: ${AUTH_DB_USERNAME:postgres}
+    password: ${AUTH_DB_PASSWORD}                # required, no default
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
@@ -19,13 +23,13 @@ spring:
         format_sql: false
   data:
     redis:
-      host: localhost
-      port: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
   mail:
     host: smtp.gmail.com
     port: 587
-    username: gowdass345@gmail.com   # Your Gmail address
-    password: ujivjfhflhsnhrgs      # 16-char Gmail App Password
+    username: ${MAIL_USERNAME:}                  # required when app.email.provider=smtp
+    password: ${MAIL_PASSWORD:}                  # Gmail app password; checked at startup by SmtpEmailService
     properties:
       mail:
         smtp:
@@ -34,14 +38,16 @@ spring:
             enable: true
 
 jwt:
-  private-key-path: classpath:keys/private_pkcs8.pem  # Generate private key : -- openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out private_pkcs8.pem
-  public-key-path: classpath:keys/public_pkcs8.pem    # Generate public key : -- openssl pkey -in private_pkcs8.pem -pubout -out public_pkcs8.pem
+  # Keys are never stored in the repository. Generate them with scripts/generate-jwt-keys.sh
+  # and point these at the files, e.g. file:../.secrets/jwt/private_pkcs8.pem
+  private-key-path: ${JWT_PRIVATE_KEY_PATH}    # required, no default
+  public-key-path: ${JWT_PUBLIC_KEY_PATH}      # required, no default
   access-token-ttl: 900000      # 15 minutes (milliseconds)
   refresh-token-ttl: 604800000  # 7 days
 
 app:
   email:
-    provider: smtp
+    provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; local use only)
   otp:
     ttl: 300                     # 5 seconds (for testing; change to 300 later)
     length: 6
