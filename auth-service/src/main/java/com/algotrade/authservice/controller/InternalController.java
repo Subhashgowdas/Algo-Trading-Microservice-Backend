@@ -3,6 +3,7 @@ package com.algotrade.authservice.controller;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -24,6 +25,9 @@ import com.algotrade.authservice.repository.UserRepository;
 @RequestMapping("/api/internal")
 public class InternalController {
 
+	/** Broker codes are upper-case identifiers such as ZERODHA (broker-service normalises them). */
+	private static final Pattern BROKER_NAME = Pattern.compile("^[A-Z][A-Z0-9_]{1,49}$");
+
 	private final BrokerCredentialRepository brokerCredentialRepository;
 	private final UserRepository userRepository;
 
@@ -37,6 +41,10 @@ public class InternalController {
 	public ResponseEntity<Map<String, Map<String, Object>>> getBrokerCredentials(
 			@PathVariable String brokerName,
 			@RequestHeader("userEmail") String email) {
+
+		if (!BROKER_NAME.matcher(brokerName).matches()) {
+			return ResponseEntity.badRequest().build();
+		}
 
 		// Look for an existing credential record
 		BrokerCredential credential = brokerCredentialRepository
@@ -63,9 +71,15 @@ public class InternalController {
 			@RequestHeader("userEmail") String email,
 			@RequestBody Map<String, String> request) {
 
+		if (!BROKER_NAME.matcher(brokerName).matches()) {
+			return ResponseEntity.badRequest().body(Map.of("message", "Invalid broker name"));
+		}
+
 		// Find the user by email
-		User user = userRepository.findByEmail(email)
-				.orElseThrow(() -> new RuntimeException("User not found for email: " + email));
+		User user = userRepository.findByEmail(email).orElse(null);
+		if (user == null) {
+			return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "User not found"));
+		}
 
 		// Look for an existing credential record
 		BrokerCredential credential = brokerCredentialRepository

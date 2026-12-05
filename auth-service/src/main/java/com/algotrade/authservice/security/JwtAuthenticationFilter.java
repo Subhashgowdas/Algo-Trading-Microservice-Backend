@@ -12,23 +12,32 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
-import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import com.algotrade.authservice.service.jwt.JwtService;
 
 import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
-@Component
+/**
+ * Authenticates end-user requests from a Bearer access token.
+ *
+ * <p>An invalid or missing token leaves the request unauthenticated; the authorization
+ * rules in {@link SecurityConfig} then decide whether it may proceed. Service tokens are
+ * never accepted as a user identity.
+ *
+ * <p>Deliberately not a Spring bean, so Spring Boot does not also register it as a plain
+ * servlet filter outside Spring Security.
+ */
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
 	private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
+	private static final String BEARER_PREFIX = "Bearer ";
+
 	private final JwtService jwtService;
 
 	public JwtAuthenticationFilter(JwtService jwtService) {
@@ -39,23 +48,23 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 	protected void doFilterInternal(HttpServletRequest request,
 			HttpServletResponse response,
 			FilterChain filterChain) throws ServletException, IOException {
-		// 1. Extract the Authorization header
+
 		String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-		if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+		if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
 			filterChain.doFilter(request, response);
 			return;
 		}
 
-		String token = authHeader.substring(7);
 		try {
-			// 2. Validate token and extract claims
-			Jws<Claims> claimsJws = jwtService.validateToken(token);
-			String email = claimsJws.getPayload().getSubject();
+			Claims claims = jwtService.validateToken(authHeader.substring(BEARER_PREFIX.length())).getPayload();
 
-			List<?> rawRoles = claimsJws.getPayload().get("roles", List.class);
+			if (Boolean.TRUE.equals(claims.get(JwtService.SERVICE_CLAIM, Boolean.class))) {
+				log.warn("Rejected service token used on user endpoint {}", request.getRequestURI());
+				filterChain.doFilter(request, response);
+				return;
+			}
 
-			// 3. Build Spring Security authentication object
-			List<SimpleGrantedAuthority> authorities = Optional.ofNullable(rawRoles)
+			List<SimpleGrantedAuthority> authorities = Optional.ofNullable(claims.get("roles", List.class))
 					.orElse(Collections.emptyList())
 					.stream()
 					.filter(String.class::isInstance)
@@ -63,15 +72,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 					.toList();
 
 			UsernamePasswordAuthenticationToken authentication =
-					new UsernamePasswordAuthenticationToken(email, null, authorities);
+					new UsernamePasswordAuthenticationToken(claims.getSubject(), null, authorities);
 			authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-
-			// 4. Set the security context
 			SecurityContextHolder.getContext().setAuthentication(authentication);
 
-		} catch (JwtException ex) {
+		} catch (JwtException | IllegalArgumentException ex) {
 			log.warn("Invalid JWT token: {}", ex.getMessage());
-			// Simply don't set authentication – the request will be treated as unauthenticated
 		}
 
 		filterChain.doFilter(request, response);

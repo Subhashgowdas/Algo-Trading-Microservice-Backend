@@ -33,6 +33,9 @@ public class JwtService {
 	private static final Logger log = LoggerFactory.getLogger(JwtService.class);
 	private static final String RSA_ALGORITHM = "RSA";
 
+	/** Claim that marks a service-to-service token. User access tokens never carry it. */
+	public static final String SERVICE_CLAIM = "service";
+
 	private final PrivateKey privateKey;
 	private final PublicKey publicKey;
 	private final JwtProperties jwtProperties;
@@ -122,6 +125,7 @@ public class JwtService {
 	public Jws<Claims> validateToken(String token) throws JwtException {
 		return Jwts.parser()
 				.verifyWith(publicKey)
+				.requireIssuer(jwtProperties.getIssuer())
 				.build()
 				.parseSignedClaims(token);
 	}
@@ -154,7 +158,7 @@ public class JwtService {
 		return Jwts.builder()
 				.issuer(jwtProperties.getIssuer())
 				.subject(serviceName)
-				.claim("service", true)
+				.claim(SERVICE_CLAIM, true)
 				.issuedAt(now)
 				.expiration(expiry)
 				.signWith(privateKey)

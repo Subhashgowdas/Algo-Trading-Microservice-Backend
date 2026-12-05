@@ -11,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
@@ -50,6 +51,11 @@ public class GlobalExceptionHandler {
 		body.put("error", "Validation failed");
 		body.put("fields", fieldErrors);
 		return ResponseEntity.badRequest().body(body);
+	}
+
+	@ExceptionHandler(MissingRequestHeaderException.class)
+	public ResponseEntity<Map<String, Object>> handleMissingHeader(MissingRequestHeaderException ex) {
+		return buildResponse(HttpStatus.BAD_REQUEST, "Missing required header: " + ex.getHeaderName());
 	}
 
 	@ExceptionHandler(Exception.class)

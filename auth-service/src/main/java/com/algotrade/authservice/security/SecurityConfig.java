@@ -1,10 +1,12 @@
 package com.algotrade.authservice.security;
 
 import java.util.List;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -15,41 +17,71 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import com.algotrade.authservice.service.jwt.JwtService;
+
+/**
+ * Two independent security chains:
+ * <ol>
+ *   <li>{@code /api/internal/**}: service-to-service only. Requires a service token from an
+ *       allowed service; user tokens are refused. No CORS, since browsers never call it.</li>
+ *   <li>Everything else: end-user API authenticated by access token.</li>
+ * </ol>
+ * The filters are created here rather than declared as beans so Spring Boot does not also
+ * register them as plain servlet filters.
+ */
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
 
-	private final JwtAuthenticationFilter jwtAuthenticationFilter;
-	
-	private final InternalServiceTokenFilter internalServiceTokenFilter;
+	private static final String[] PUBLIC_AUTH_ENDPOINTS = {
+			"/api/auth/login", "/api/auth/register/**", "/api/auth/refresh",
+			"/api/auth/forgot-password", "/api/auth/reset-password"
+	};
 
-	// Update constructor to include this filter
+	private final JwtService jwtService;
 
-	// Read allowed origin from properties (fallback to localhost:3000)
 	@Value("${app.cors.allowed-origins:http://localhost:3000}")
 	private String allowedOrigins;
 
-	public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter, InternalServiceTokenFilter internalServiceTokenFilter) {
-		this.jwtAuthenticationFilter = jwtAuthenticationFilter;
-		this.internalServiceTokenFilter = internalServiceTokenFilter;
+	@Value("${app.internal.allowed-services:broker-service}")
+	private Set<String> allowedServices;
+
+	public SecurityConfig(JwtService jwtService) {
+		this.jwtService = jwtService;
 	}
 
 	@Bean
-	public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+	@Order(1)
+	public SecurityFilterChain internalApiSecurityFilterChain(HttpSecurity http) throws Exception {
+		http
+		.securityMatcher("/api/internal/**")
+		.csrf(AbstractHttpConfigurer::disable)
+		.cors(AbstractHttpConfigurer::disable)
+		.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+		.authorizeHttpRequests(auth -> auth.anyRequest().hasRole("INTERNAL"))
+		.exceptionHandling(ex -> ex
+				.authenticationEntryPoint(SecurityErrorResponder.unauthorized())
+				.accessDeniedHandler(SecurityErrorResponder.forbidden()))
+		.addFilterBefore(new InternalServiceTokenFilter(jwtService, allowedServices),
+				UsernamePasswordAuthenticationFilter.class);
+
+		return http.build();
+	}
+
+	@Bean
+	@Order(2)
+	public SecurityFilterChain apiSecurityFilterChain(HttpSecurity http) throws Exception {
 		http
 		.cors(cors -> cors.configurationSource(corsConfigurationSource()))
 		.csrf(AbstractHttpConfigurer::disable)
 		.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 		.authorizeHttpRequests(auth -> auth
-				.requestMatchers("/api/auth/login", "/api/auth/register/**", "/api/auth/refresh",
-						"/api/auth/forgot-password", "/api/auth/reset-password","/api/internal/**").permitAll()
-				.requestMatchers("/api/auth/logout", "/api/auth/logout-all").authenticated()
-				.requestMatchers("/api/broker/credentials/**").authenticated()
-//				.requestMatchers("/api/internal/**").hasRole("INTERNAL") 
-				.anyRequest().authenticated()
-				)
-		.addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
-		.addFilterBefore(internalServiceTokenFilter, JwtAuthenticationFilter.class);
+				.requestMatchers(PUBLIC_AUTH_ENDPOINTS).permitAll()
+				.anyRequest().authenticated())
+		.exceptionHandling(ex -> ex
+				.authenticationEntryPoint(SecurityErrorResponder.unauthorized())
+				.accessDeniedHandler(SecurityErrorResponder.forbidden()))
+		.addFilterBefore(new JwtAuthenticationFilter(jwtService), UsernamePasswordAuthenticationFilter.class);
 
 		return http.build();
 	}
@@ -57,7 +89,6 @@ public class SecurityConfig {
 	@Bean
 	public CorsConfigurationSource corsConfigurationSource() {
 		CorsConfiguration configuration = new CorsConfiguration();
-		// Support comma-separated list in properties
 		configuration.setAllowedOrigins(List.of(allowedOrigins.split(",")));
 		configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
 		configuration.setAllowedHeaders(List.of("Authorization", "Content-Type"));
