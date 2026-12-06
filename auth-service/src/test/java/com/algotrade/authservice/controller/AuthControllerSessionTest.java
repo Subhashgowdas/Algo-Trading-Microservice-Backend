@@ -3,7 +3,6 @@ package com.algotrade.authservice.controller;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -21,12 +20,14 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -37,18 +38,19 @@ import com.algotrade.authservice.exception.TooManyRequestsException;
 import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.security.PasswordVerifier;
 import com.algotrade.authservice.security.RefreshTokenCookies;
-import com.algotrade.authservice.security.SecurityConfig;
-import com.algotrade.authservice.service.jwt.JwtService;
+import com.algotrade.authservice.security.token.AccessTokenIssuer;
 import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.password.PasswordStrengthService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
 import com.algotrade.authservice.service.token.RefreshTokenService;
+import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 
 import jakarta.servlet.http.Cookie;
 
 /** Auth review H1, H3, H4: login protection, logout that always works, Secure cookie. */
-@WebMvcTest(AuthController.class)
-@Import({SecurityConfig.class, RefreshTokenCookies.class})
+@WebMvcTest(controllers = AuthController.class, properties = "JWT_PRIVATE_KEY_PATH=file:not-used-by-this-test.pem")
+@ImportAutoConfiguration(AlgoTradeSecurityAutoConfiguration.class) // the real filter chain and error format
+@Import(RefreshTokenCookies.class)
 @EnableConfigurationProperties({JwtProperties.class, OtpProperties.class})
 class AuthControllerSessionTest {
 
@@ -61,7 +63,8 @@ class AuthControllerSessionTest {
 	@MockitoBean private PasswordEncoder passwordEncoder;
 	@MockitoBean private PasswordVerifier passwordVerifier;
 	@MockitoBean private PasswordStrengthService passwordStrengthService;
-	@MockitoBean private JwtService jwtService;
+	@MockitoBean private AccessTokenIssuer accessTokens;
+	@MockitoBean private JwtDecoder jwtDecoder; // these endpoints are public
 	@MockitoBean private RefreshTokenService refreshTokenService;
 	@MockitoBean private AbuseProtectionService abuseProtection;
 
@@ -88,7 +91,11 @@ class AuthControllerSessionTest {
 
 		mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(LOGIN_BODY))
 				.andExpect(status().isUnauthorized())
-				.andExpect(jsonPath("$.message").value("Invalid email or password"));
+				.andExpect(header().string(HttpHeaders.CONTENT_TYPE, containsString("application/problem+json")))
+				.andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"))
+				.andExpect(jsonPath("$.detail").value("Invalid email or password"))
+				.andExpect(jsonPath("$.message").value("Invalid email or password"))
+				.andExpect(jsonPath("$.requestId").isNotEmpty());
 
 		verify(passwordVerifier).matches(eq("correct horse battery"), isNull());
 		verify(abuseProtection).recordLoginFailure("owner@example.com");
@@ -101,7 +108,9 @@ class AuthControllerSessionTest {
 
 		mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(LOGIN_BODY))
 				.andExpect(status().isTooManyRequests())
-				.andExpect(header().string(HttpHeaders.RETRY_AFTER, "90"));
+				.andExpect(header().string(HttpHeaders.RETRY_AFTER, "90"))
+				.andExpect(jsonPath("$.code").value("TOO_MANY_REQUESTS"))
+				.andExpect(jsonPath("$.retryAfterSeconds").value(90));
 
 		verify(passwordVerifier, never()).matches(anyString(), any());
 	}
@@ -112,7 +121,7 @@ class AuthControllerSessionTest {
 		user.setId(7L);
 		when(userRepository.findByEmail("owner@example.com")).thenReturn(Optional.of(user));
 		when(passwordVerifier.matches("correct horse battery", "hash")).thenReturn(true);
-		when(jwtService.generateAccessToken(anyLong(), anyString(), any())).thenReturn("access");
+		when(accessTokens.issue(user)).thenReturn("access");
 		when(refreshTokenService.createRefreshToken(user)).thenReturn("refresh");
 
 		mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(LOGIN_BODY))
@@ -137,6 +146,26 @@ class AuthControllerSessionTest {
 	@Test
 	void refreshWithoutCookieReturns401() throws Exception {
 		mockMvc.perform(post("/api/auth/refresh"))
-				.andExpect(status().isUnauthorized());
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.code").value("INVALID_REFRESH_TOKEN"));
+	}
+
+	@Test
+	void logoutEverywhereNeedsAnAccessToken() throws Exception {
+		mockMvc.perform(post("/api/auth/logout-all"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+		verify(refreshTokenService, never()).revokeAllUserTokens(any());
+	}
+
+	@Test
+	void registeringTheEmailOfABlockedAccountIsAConflictNotAServerError() throws Exception {
+		when(userRepository.existsByEmailInAnyStatus("blocked@example.com")).thenReturn(true);
+
+		mockMvc.perform(post("/api/auth/register/initiate").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"email\":\"Blocked@Example.com\"}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.code").value("EMAIL_ALREADY_REGISTERED"));
+		verify(otpService, never()).sendOtp(anyString());
 	}
 }

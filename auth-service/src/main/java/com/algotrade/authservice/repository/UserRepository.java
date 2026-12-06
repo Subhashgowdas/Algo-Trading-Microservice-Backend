@@ -3,6 +3,7 @@ package com.algotrade.authservice.repository;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 
 import com.algotrade.authservice.entity.User;
 
@@ -12,4 +13,8 @@ public interface UserRepository extends JpaRepository<User, Long> {
 	Optional<User> findByEmail(String email);
 
 	boolean existsByEmail(String email);
+
+	/** Includes blocked and deleted users (native SQL bypasses the ACTIVE-only restriction). */
+	@Query(value = "SELECT EXISTS (SELECT 1 FROM users WHERE email = :email)", nativeQuery = true)
+	boolean existsByEmailInAnyStatus(String email);
 }

@@ -5,7 +5,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -21,7 +20,6 @@ import com.algotrade.authservice.entity.RefreshToken;
 import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.repository.RefreshTokenRepository;
 import com.algotrade.authservice.repository.UserRepository;
-import com.algotrade.authservice.service.jwt.JwtService;
 import com.algotrade.common.cache.CacheService;
 
 /**
@@ -41,20 +39,20 @@ public class RefreshTokenService {
 
 	private final RefreshTokenRepository refreshTokenRepository;
 	private final UserRepository userRepository;
-	private final JwtService jwtService;
+	private final RefreshTokenGenerator generator;
 	private final JwtProperties jwtProperties;
 	private final CacheService cacheService;
 	private final Duration rotationGrace;
 
 	public RefreshTokenService(RefreshTokenRepository refreshTokenRepository,
 			UserRepository userRepository,
-			JwtService jwtService,
+			RefreshTokenGenerator generator,
 			JwtProperties jwtProperties,
 			CacheService cacheService,
 			@Value("${app.auth.refresh-grace:10s}") Duration rotationGrace) {
 		this.refreshTokenRepository = refreshTokenRepository;
 		this.userRepository = userRepository;
-		this.jwtService = jwtService;
+		this.generator = generator;
 		this.jwtProperties = jwtProperties;
 		this.cacheService = cacheService;
 		this.rotationGrace = rotationGrace;
@@ -68,13 +66,12 @@ public class RefreshTokenService {
 	 */
 	@Transactional
 	public String createRefreshToken(User user) {
-		String rawToken = jwtService.generateRefreshToken();
+		String rawToken = generator.generate();
 
 		RefreshToken refreshToken = new RefreshToken();
 		refreshToken.setTokenHash(hash(rawToken));
 		refreshToken.setUser(user);
-		refreshToken.setExpiresAt(Instant.now().plus(
-				jwtProperties.getRefreshTokenLifetimeSeconds(), ChronoUnit.SECONDS));
+		refreshToken.setExpiresAt(Instant.now().plus(jwtProperties.getRefreshTokenTtl()));
 		refreshToken.setRevoked(false);
 		refreshTokenRepository.save(refreshToken);
 

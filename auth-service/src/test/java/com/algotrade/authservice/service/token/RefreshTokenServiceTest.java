@@ -21,7 +21,6 @@ import com.algotrade.authservice.entity.RefreshToken;
 import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.repository.RefreshTokenRepository;
 import com.algotrade.authservice.repository.UserRepository;
-import com.algotrade.authservice.service.jwt.JwtService;
 import com.algotrade.common.cache.CacheService;
 
 /** Auth review H2: refresh rotation, the parallel-tab grace window and reuse detection. */
@@ -33,18 +32,18 @@ class RefreshTokenServiceTest {
 
 	private final RefreshTokenRepository tokens = mock(RefreshTokenRepository.class);
 	private final UserRepository users = mock(UserRepository.class);
-	private final JwtService jwtService = mock(JwtService.class);
+	private final RefreshTokenGenerator generator = mock(RefreshTokenGenerator.class);
 	private final CacheService cache = mock(CacheService.class);
 	private RefreshTokenService service;
 	private User user;
 
 	@BeforeEach
 	void setUp() {
-		service = new RefreshTokenService(tokens, users, jwtService, new JwtProperties(), cache, Duration.ofSeconds(10));
+		service = new RefreshTokenService(tokens, users, generator, new JwtProperties(), cache, Duration.ofSeconds(10));
 		user = User.builder().email("owner@example.com").password("hash").role("ROLE_USER").build();
 		user.setId(7L);
 		when(users.findById(7L)).thenReturn(Optional.of(user));
-		when(jwtService.generateRefreshToken()).thenReturn("new-token");
+		when(generator.generate()).thenReturn("new-token");
 	}
 
 	@Test
@@ -83,7 +82,7 @@ class RefreshTokenServiceTest {
 		storedToken(false, Instant.now().minusSeconds(1));
 
 		assertThat(service.rotate(RAW)).isEmpty();
-		verify(jwtService, never()).generateRefreshToken();
+		verify(generator, never()).generate();
 	}
 
 	@Test

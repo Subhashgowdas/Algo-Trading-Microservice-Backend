@@ -35,7 +35,7 @@ public class RefreshTokenCookies {
 	public RefreshTokenCookies(@Value("${app.auth.refresh-cookie.secure:true}") boolean secure,
 			JwtProperties jwtProperties) {
 		this.secure = secure;
-		this.lifetime = Duration.ofSeconds(jwtProperties.getRefreshTokenLifetimeSeconds());
+		this.lifetime = jwtProperties.getRefreshTokenTtl();
 	}
 
 	public Optional<String> read(HttpServletRequest request) {

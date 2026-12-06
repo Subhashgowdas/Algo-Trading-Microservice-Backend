@@ -1,12 +1,10 @@
 package com.algotrade.authservice.controller;
 
-import java.util.List;
 import java.util.Map;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -22,17 +20,20 @@ import com.algotrade.authservice.dto.RegisterInitiateRequest;
 import com.algotrade.authservice.dto.ResetPasswordRequest;
 import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.exception.EmailAlreadyExistsException;
+import com.algotrade.authservice.exception.EmailNotRegisteredException;
 import com.algotrade.authservice.exception.InvalidOtpException;
 import com.algotrade.authservice.exception.InvalidRefreshTokenException;
+import com.algotrade.authservice.exception.WeakPasswordException;
 import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.security.PasswordVerifier;
 import com.algotrade.authservice.security.RefreshTokenCookies;
-import com.algotrade.authservice.service.jwt.JwtService;
+import com.algotrade.authservice.security.token.AccessTokenIssuer;
 import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.password.PasswordStrengthService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
 import com.algotrade.authservice.service.token.RefreshTokenService;
 import com.algotrade.authservice.service.token.RefreshTokenService.Rotation;
+import com.algotrade.security.AuthenticatedUser;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -49,7 +50,7 @@ public class AuthController {
 	private final PasswordEncoder passwordEncoder;
 	private final PasswordVerifier passwordVerifier;
 	private final PasswordStrengthService passwordStrengthService;
-	private final JwtService jwtService;
+	private final AccessTokenIssuer accessTokens;
 	private final RefreshTokenService refreshTokenService;
 	private final RefreshTokenCookies refreshTokenCookies;
 	private final AbuseProtectionService abuseProtection;
@@ -60,7 +61,7 @@ public class AuthController {
 			PasswordEncoder passwordEncoder,
 			PasswordVerifier passwordVerifier,
 			PasswordStrengthService passwordStrengthService,
-			JwtService jwtService,
+			AccessTokenIssuer accessTokens,
 			RefreshTokenService refreshTokenService,
 			RefreshTokenCookies refreshTokenCookies,
 			AbuseProtectionService abuseProtection,
@@ -70,7 +71,7 @@ public class AuthController {
 		this.passwordEncoder = passwordEncoder;
 		this.passwordVerifier = passwordVerifier;
 		this.passwordStrengthService = passwordStrengthService;
-		this.jwtService = jwtService;
+		this.accessTokens = accessTokens;
 		this.refreshTokenService = refreshTokenService;
 		this.refreshTokenCookies = refreshTokenCookies;
 		this.abuseProtection = abuseProtection;
@@ -83,7 +84,8 @@ public class AuthController {
 	public ResponseEntity<Map<String, Object>> initiateRegistration(@Valid @RequestBody RegisterInitiateRequest request,
 			HttpServletRequest httpRequest) {
 		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
-		if (userRepository.existsByEmail(request.email())) {
+		// Any status: a blocked or deleted account still owns its email.
+		if (userRepository.existsByEmailInAnyStatus(request.email())) {
 			throw new EmailAlreadyExistsException("Email already registered");
 		}
 		otpService.sendOtp(request.email());
@@ -101,7 +103,7 @@ public class AuthController {
 		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
 
 		if (!passwordStrengthService.isStrong(request.password())) {
-			throw new IllegalArgumentException("Password is too weak");
+			throw new WeakPasswordException();
 		}
 
 		if (!otpService.verifyOtp(request.email(), request.otp())) {
@@ -133,7 +135,7 @@ public class AuthController {
 		}
 		abuseProtection.recordLoginSuccess(request.email());
 
-		String accessToken = jwtService.generateAccessToken(user.getId(), user.getEmail(), List.of(user.getRole()));
+		String accessToken = accessTokens.issue(user);
 		refreshTokenCookies.set(response, refreshTokenService.createRefreshToken(user));
 		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
 	}
@@ -150,7 +152,7 @@ public class AuthController {
 		}
 
 		User user = rotation.user();
-		String accessToken = jwtService.generateAccessToken(user.getId(), user.getEmail(), List.of(user.getRole()));
+		String accessToken = accessTokens.issue(user);
 		refreshTokenCookies.set(response, rotation.refreshToken());
 		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
 	}
@@ -167,10 +169,9 @@ public class AuthController {
 	}
 
 	@PostMapping("/logout-all")
-	public ResponseEntity<Map<String, String>> logoutAll(HttpServletResponse response) {
-		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-		String email = (String) auth.getPrincipal();
-		userRepository.findByEmail(email).ifPresent(refreshTokenService::revokeAllUserTokens);
+	public ResponseEntity<Map<String, String>> logoutAll(@AuthenticationPrincipal AuthenticatedUser caller,
+			HttpServletResponse response) {
+		userRepository.findById(caller.userId()).ifPresent(refreshTokenService::revokeAllUserTokens);
 		refreshTokenCookies.clear(response);
 		return ResponseEntity.ok(Map.of("message", "All sessions have been revoked"));
 	}
@@ -181,11 +182,8 @@ public class AuthController {
 	public ResponseEntity<Map<String, String>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request,
 			HttpServletRequest httpRequest) {
 		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
-		boolean exists = userRepository.existsByEmail(request.email());
-
-		if (!exists) {
-			return ResponseEntity.badRequest()
-					.body(Map.of("message", "Email not registered"));
+		if (!userRepository.existsByEmail(request.email())) {
+			throw new EmailNotRegisteredException();
 		}
 
 		otpService.sendResetToken(request.email());
@@ -198,7 +196,7 @@ public class AuthController {
 		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
 
 		if (!passwordStrengthService.isStrong(request.newPassword())) {
-			throw new IllegalArgumentException("Password is too weak");
+			throw new WeakPasswordException();
 		}
 
 		if (!otpService.verifyResetToken(request.email(), request.token())) {

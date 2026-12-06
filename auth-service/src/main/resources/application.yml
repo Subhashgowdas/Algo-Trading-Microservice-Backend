@@ -37,15 +37,17 @@ spring:
           starttls:
             enable: true
 
-jwt:
-  # Keys are never stored in the repository. Generate them with scripts/generate-jwt-keys.sh
-  # and point these at the files, e.g. file:../.secrets/jwt/private_pkcs8.pem
-  private-key-path: ${JWT_PRIVATE_KEY_PATH}    # required, no default
-  public-key-path: ${JWT_PUBLIC_KEY_PATH}      # required, no default
-  access-token-ttl: 900000      # 15 minutes (milliseconds)
-  refresh-token-ttl: 604800000  # 7 days
-
 app:
+  jwt:                                         # see JwtProperties
+    # Never stored in the repository: generate with scripts/generate-jwt-keys.sh, e.g.
+    # JWT_PRIVATE_KEY_PATH=file:../.secrets/jwt/private_pkcs8.pem
+    private-key-path: ${JWT_PRIVATE_KEY_PATH}  # required; the public key is derived from it
+    # During a key rotation: the old public key(s), comma-separated, until their tokens expire
+    previous-public-key-paths: ${JWT_PREVIOUS_PUBLIC_KEY_PATHS:}
+    issuer: algotrade-auth-service
+    audiences: auth-service,broker-service     # services a user token is valid for
+    access-token-ttl: 15m
+    refresh-token-ttl: 7d
   auth:
     refresh-cookie:
       secure: ${AUTH_COOKIE_SECURE:true}       # false only for local http development
@@ -67,8 +69,26 @@ app:
     length: 6
   rate-limit:
     register-initiate: 3
-  cors:
-    allowed-origins: http://localhost:3000 		# multiple origins: "http://localhost:3000,https://myapp.com"
+
+algotrade:
+  security:                                    # algotrade-security-starter
+    jwt:
+      issuer: ${app.jwt.issuer}
+      audience: auth-service                   # auth-service checks its own tokens in memory, no jwk-set-uri
+    public-paths:                              # everything else needs an access token
+      - /api/auth/login
+      - /api/auth/register/**
+      - /api/auth/refresh
+      - /api/auth/logout                       # must work after the access token has expired
+      - /api/auth/forgot-password
+      - /api/auth/reset-password
+      - /.well-known/jwks.json                 # public keys for other services
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}   # comma-separated
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "          # X-Request-Id in every log line
 
 management:
   health:
