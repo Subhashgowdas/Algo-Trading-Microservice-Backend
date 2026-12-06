@@ -66,4 +66,5 @@ app:
       keys:
         "1": ${CREDENTIALS_ENCRYPTION_KEY}       # required; openssl rand -base64 32. Losing it makes stored credentials unreadable
   brokerOauth:
-     redirect-base-url: http://localhost:3000 # Change to https://companyName.com for prod
+    # Frontend address; a broker login returns to <this>/<BROKER>/callback (must match the broker app's redirect URL)
+    redirect-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}

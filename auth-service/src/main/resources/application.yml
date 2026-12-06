@@ -65,7 +65,7 @@ app:
   email:
     provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; local use only)
   otp:
-    ttl: 300                     # 5 seconds (for testing; change to 300 later)
+    ttl: 300                     # seconds a registration/reset code stays valid (5 minutes)
     length: 6
   rate-limit:
     register-initiate: 3
