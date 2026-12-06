@@ -7,7 +7,7 @@ spring:
   config:
     # Local development: secrets live in auth-service/.env (git-ignored, see .env.example).
     # Real environment variables always take precedence over this file.
-    import: optional:file:.env[.properties]
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
   datasource:
     url: ${AUTH_DB_URL:jdbc:postgresql://localhost:5432/algotrade_auth_db}
     username: ${AUTH_DB_USERNAME:postgres}

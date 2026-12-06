@@ -10,7 +10,7 @@ spring:
   config:
     # Local development: secrets live in broker-service/.env (git-ignored, see .env.example).
     # Real environment variables always take precedence over this file.
-    import: optional:file:.env[.properties]
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
   datasource:
     url: ${BROKER_DB_URL:jdbc:postgresql://localhost:5432/algotrade_broker_db}
     username: ${BROKER_DB_USERNAME:postgres}
@@ -62,34 +62,3 @@ app:
     allowed-origins: http://localhost:3000
   brokerOauth:
      redirect-base-url: http://localhost:3000 # Change to https://companyName.com for prod
-
-# ============================
-# Resilience4j (optional defaults)
-# ============================
-resilience4j:
-  circuitbreaker:
-    instances:
-      brokerApi:
-        failure-rate-threshold: 50
-        wait-duration-in-open-state: 30s
-        permitted-number-of-calls-in-half-open-state: 3
-        ignore-exceptions:
-          - com.algotrade.broker_service.exception.BrokerAuthenticationException
-  retry:
-    instances:
-      brokerApi:
-        max-attempts: 2
-        wait-duration: 500ms
-        ignore-exceptions:
-          - com.algotrade.broker_service.exception.BrokerAuthenticationException
-  ratelimiter:
-    instances:
-      brokerOrders:
-        limit-for-period: 10
-        limit-refresh-period: 1s
-        
-  broker:
-    zerodha:
-      name: "ZERODHA"
-      base-url : "https://api.kite.trade"
-      auth-url : "https://kite.zerodha.com"
