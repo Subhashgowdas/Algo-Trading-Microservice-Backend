@@ -27,8 +27,8 @@ import jakarta.servlet.http.HttpServletResponse;
  * Authenticates end-user requests from a Bearer access token.
  *
  * <p>An invalid or missing token leaves the request unauthenticated; the authorization
- * rules in {@link SecurityConfig} then decide whether it may proceed. Service tokens are
- * never accepted as a user identity.
+ * rules in {@link SecurityConfig} then decide whether it may proceed. Only tokens that
+ * carry a user id ({@code uid}) are accepted as a user identity.
  *
  * <p>Deliberately not a Spring bean, so Spring Boot does not also register it as a plain
  * servlet filter outside Spring Security.
@@ -58,13 +58,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 		try {
 			Claims claims = jwtService.validateToken(authHeader.substring(BEARER_PREFIX.length())).getPayload();
 
-			if (Boolean.TRUE.equals(claims.get(JwtService.SERVICE_CLAIM, Boolean.class))) {
-				log.warn("Rejected service token used on user endpoint {}", request.getRequestURI());
+			// Only user access tokens carry a numeric uid; anything else (such as a retired
+			// service token) is not a user identity.
+			if (!(claims.get(JwtService.USER_ID_CLAIM) instanceof Number)) {
+				log.warn("Rejected token without a user id on {}", request.getRequestURI());
 				filterChain.doFilter(request, response);
 				return;
 			}
 
-			List<SimpleGrantedAuthority> authorities = Optional.ofNullable(claims.get("roles", List.class))
+			List<SimpleGrantedAuthority> authorities = Optional.ofNullable(claims.get(JwtService.ROLES_CLAIM, List.class))
 					.orElse(Collections.emptyList())
 					.stream()
 					.filter(String.class::isInstance)

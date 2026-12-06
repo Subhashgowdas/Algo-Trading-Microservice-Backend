@@ -4,8 +4,8 @@
 #
 #   Usage:  ./scripts/generate-jwt-keys.sh [--force]
 #
-# Rotating the key invalidates every issued token: users must log in again and
-# the broker-service token (BROKER_SERVICE_TOKEN) must be regenerated.
+# Rotating the key invalidates every issued token: users must log in again.
+# auth-service signs with the private key; every other service verifies with the public key.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

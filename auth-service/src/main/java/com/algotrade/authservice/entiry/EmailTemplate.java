@@ -30,7 +30,7 @@ public class EmailTemplate {
     private String subject;
 
     @Column(nullable = false, columnDefinition = "TEXT")
-    private String body;               // HTML with Thymeleaf expressions
+    private String body;               // HTML with {{placeholders}} (EmailTemplateRenderer)
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)

@@ -13,19 +13,15 @@ import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.BeanInitializationException;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
-import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import jakarta.servlet.FilterChain;
@@ -34,110 +30,84 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 /**
- * Production-grade stateless JWT authentication filter.
- * Optimized for memory efficiency, thread-safety, and fail-fast startup behavior.
+ * Authenticates requests from an auth-service access token (RS256, verified with the public key).
+ * <p>
+ * Only tokens carrying a numeric {@code uid} claim identify a user; the principal is an
+ * {@link AuthenticatedUser}. Any other token (expired, wrong issuer, tampered, or a retired
+ * service token without {@code uid}) leaves the request unauthenticated, and
+ * {@link com.algotrade.broker_service.security.config.SecurityConfig} answers 401.
+ * <p>
+ * Deliberately not a Spring bean, so Spring Boot does not also register it as a plain
+ * servlet filter outside Spring Security.
  */
-@Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
-    private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
-    
-    // Extracted constants to prevent repeated memory allocation
-    private static final String RSA_ALGORITHM = "RSA";
-    private static final String BEARER_PREFIX = "Bearer ";
-    private static final int BEARER_PREFIX_LENGTH = 7;
+	private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
+	private static final String BEARER_PREFIX = "Bearer ";
 
-    private final PublicKey publicKey;
-    private final String issuer;
+	public static final String USER_ID_CLAIM = "uid";
+	public static final String ROLES_CLAIM = "roles";
 
-    public JwtAuthenticationFilter(
-            @Value("${app.jwt.public-key-path}") Resource publicKeyResource,
-            @Value("${app.jwt.issuer}") String issuer) {
+	private final PublicKey publicKey;
+	private final String issuer;
 
-        this.issuer = issuer;
+	public JwtAuthenticationFilter(PublicKey publicKey, String issuer) {
+		this.publicKey = publicKey;
+		this.issuer = issuer;
+	}
 
-        // Fail-fast initialization prevents the application from booting up in a broken state
-        try {
-            this.publicKey = loadPublicKey(publicKeyResource);
-            log.info("JWT Public Key successfully loaded into memory.");
-        } catch (Exception ex) {
-            log.error("CRITICAL: Failed to load RSA Public Key for JWT verification. Verify file path and format.", ex);
-            throw new BeanInitializationException("Failed to initialize JwtAuthenticationFilter public key", ex);
-        }
-    }
+	/** Reads an X.509 (SubjectPublicKeyInfo) RSA public key in PEM form. */
+	public static PublicKey loadPublicKey(Resource resource) {
+		try (InputStream in = resource.getInputStream()) {
+			String pem = new String(in.readAllBytes(), StandardCharsets.UTF_8)
+					.replace("-----BEGIN PUBLIC KEY-----", "")
+					.replace("-----END PUBLIC KEY-----", "")
+					.replaceAll("\\s", "");
+			return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pem)));
+		} catch (Exception ex) {
+			throw new IllegalStateException("Cannot load the JWT public key from " + resource.getDescription(), ex);
+		}
+	}
 
-    /**
-     * Safely loads the public key using try-with-resources to prevent memory leaks.
-     */
-    private PublicKey loadPublicKey(Resource resource) throws Exception {
-        try (InputStream is = resource.getInputStream()) {
-            String pemContent = new String(is.readAllBytes(), StandardCharsets.UTF_8);
-            String cleanedPem = pemContent
-                    .replace("-----BEGIN PUBLIC KEY-----", "")
-                    .replace("-----END PUBLIC KEY-----", "")
-                    .replaceAll("\\s", ""); // Safe removal of all spaces and newlines
+	@Override
+	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
+			FilterChain filterChain) throws ServletException, IOException {
 
-            byte[] keyBytes = Base64.getDecoder().decode(cleanedPem);
-            X509EncodedKeySpec spec = new X509EncodedKeySpec(keyBytes);
-            return KeyFactory.getInstance(RSA_ALGORITHM).generatePublic(spec);
-        }
-    }
+		String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+		if (authHeader != null && authHeader.startsWith(BEARER_PREFIX)) {
+			authenticate(authHeader.substring(BEARER_PREFIX.length()).trim(), request);
+		}
+		filterChain.doFilter(request, response);
+	}
 
-    @Override
-    protected void doFilterInternal(HttpServletRequest request,
-                                    HttpServletResponse response,
-                                    FilterChain filterChain) throws ServletException, IOException {
+	private void authenticate(String token, HttpServletRequest request) {
+		try {
+			Claims claims = Jwts.parser()
+					.verifyWith(publicKey)
+					.requireIssuer(issuer)
+					.build()
+					.parseSignedClaims(token)
+					.getPayload();
 
-        // 1. Extract the Authorization header safely
-        String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+			if (!(claims.get(USER_ID_CLAIM) instanceof Number uid) || uid.longValue() <= 0) {
+				log.warn("Rejected token without a user id on {}", request.getRequestURI());
+				return;
+			}
 
-        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
-            filterChain.doFilter(request, response);
-            return;
-        }
+			List<SimpleGrantedAuthority> authorities = Optional.ofNullable(claims.get(ROLES_CLAIM, List.class))
+					.orElse(Collections.emptyList())
+					.stream()
+					.filter(String.class::isInstance)
+					.map(role -> new SimpleGrantedAuthority((String) role))
+					.toList();
 
-        // 2. Extract the raw token string safely
-        String token = authHeader.substring(BEARER_PREFIX_LENGTH).trim();
+			var principal = new AuthenticatedUser(uid.longValue(), claims.getSubject());
+			var authentication = UsernamePasswordAuthenticationToken.authenticated(principal, null, authorities);
+			authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+			SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        try {
-            // 3. Cryptographically validate the token (signature, issuer, expiration)
-            Jws<Claims> claimsJws = Jwts.parser()
-                    .verifyWith(publicKey)
-                    .requireIssuer(issuer)
-                    .build()
-                    .parseSignedClaims(token);
-
-            Claims claims = claimsJws.getPayload();
-
-            // 4. Extract the user's identity
-            String email = claims.getSubject();
-            
-            // 5. DEFENSIVE EXTRACTION: This directly fixes the NullPointerException
-            List<?> rawRoles = claims.get("roles", List.class);
-            
-            List<SimpleGrantedAuthority> authorities = Optional.ofNullable(rawRoles)
-                    .orElse(Collections.emptyList())
-                    .stream()
-                    .filter(String.class::isInstance) // Prevents ClassCastExceptions from malicious payloads
-                    .map(role -> new SimpleGrantedAuthority((String) role))
-                    .toList();
-
-            // 6. Build the authentication context
-            UsernamePasswordAuthenticationToken authentication =
-                    new UsernamePasswordAuthenticationToken(email, null, authorities);
-            
-            // Attach web details (IP, session context) to the authentication object (Best Practice)
-            authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-
-            // 7. Set the authentication in the security context
-            SecurityContextHolder.getContext().setAuthentication(authentication);
-
-        } catch (JwtException ex) {
-            // Token validation failed. Log warning and keep security context empty.
-            log.warn("Invalid JWT token presented: {}", ex.getMessage());
-        }
-
-        // 8. Proceed down the filter chain
-        filterChain.doFilter(request, response);
-    }
+		} catch (JwtException | IllegalArgumentException ex) {
+			log.warn("Invalid access token on {}: {}", request.getRequestURI(), ex.getMessage());
+		}
+	}
 }

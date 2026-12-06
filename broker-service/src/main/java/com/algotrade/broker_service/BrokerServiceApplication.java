@@ -3,14 +3,13 @@ package com.algotrade.broker_service;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
-import org.springframework.context.annotation.ComponentScan;
 
-@SpringBootApplication
-@ConfigurationPropertiesScan
-@ComponentScan(basePackages = {
+// scanBasePackages (not a separate @ComponentScan) keeps @WebMvcTest slices working.
+@SpringBootApplication(scanBasePackages = {
 		"com.algotrade.broker_service",
 		"com.algotrade.common"
 })
+@ConfigurationPropertiesScan
 public class BrokerServiceApplication {
 
 	public static void main(String[] args) {

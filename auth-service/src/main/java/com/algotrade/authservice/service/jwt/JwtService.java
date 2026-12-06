@@ -11,7 +11,6 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Date;
-import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,8 +32,11 @@ public class JwtService {
 	private static final Logger log = LoggerFactory.getLogger(JwtService.class);
 	private static final String RSA_ALGORITHM = "RSA";
 
-	/** Claim that marks a service-to-service token. User access tokens never carry it. */
-	public static final String SERVICE_CLAIM = "service";
+	/** Claim carrying the user's numeric id. Services identify users by it, never by email. */
+	public static final String USER_ID_CLAIM = "uid";
+
+	/** Claim carrying the user's roles. */
+	public static final String ROLES_CLAIM = "roles";
 
 	private final PrivateKey privateKey;
 	private final PublicKey publicKey;
@@ -89,20 +91,21 @@ public class JwtService {
 	}
 
 	/**
-	 * Generate a signed JWT access token for the given user details.
+	 * Generate a signed access token. {@code sub} is the email (auth-service's own lookups);
+	 * {@code uid} is the stable user id that other services key their data by.
 	 */
-
-	public String generateAccessToken(String email, Collection<String> roles) {
+	public String generateAccessToken(long userId, String email, Collection<String> roles) {
 		Date now = new Date();
 		Date expiry = new Date(now.getTime() + (jwtProperties.getAccessTokenExpirationSeconds() * 1000L));
 
 		return Jwts.builder()
 				.issuer(jwtProperties.getIssuer())
 				.subject(email)
-				.claim("roles", roles)
+				.claim(USER_ID_CLAIM, userId)
+				.claim(ROLES_CLAIM, roles)
 				.issuedAt(now)
 				.expiration(expiry)
-				.signWith(privateKey) // JJWT automatically applies RS256 based on the PrivateKey type
+				.signWith(privateKey) // RS256, from the RSA private key
 				.compact();
 	}
 
@@ -129,52 +132,4 @@ public class JwtService {
 				.build()
 				.parseSignedClaims(token);
 	}
-
-	/**
-	 * Extract the email from a valid access token.
-	 */
-
-	public String getEmailFromToken(String token) {
-		return validateToken(token).getPayload().getSubject();
-	}
-
-	/**
-	 * Extract roles from a valid access token.
-	 */
-
-	@SuppressWarnings("unchecked")
-	public List<String> getRolesFromToken(String token) {
-		Claims claims = validateToken(token).getPayload();
-		return claims.get("roles", List.class);
-	}
-
-	public String generateServiceToken(String serviceName) {
-		Date now = new Date();
-		// Extract magic numbers into readable variables. 
-		// L ensures long multiplication to prevent integer overflow.
-		long tenYearsInMillis = 3650L * 24 * 60 * 60 * 1000; 
-		Date expiry = new Date(now.getTime() + tenYearsInMillis);
-
-		return Jwts.builder()
-				.issuer(jwtProperties.getIssuer())
-				.subject(serviceName)
-				.claim(SERVICE_CLAIM, true)
-				.issuedAt(now)
-				.expiration(expiry)
-				.signWith(privateKey)
-				.compact();
-	}
 }
-
-
-
-
-
-
-
-
-
-
-
-
-

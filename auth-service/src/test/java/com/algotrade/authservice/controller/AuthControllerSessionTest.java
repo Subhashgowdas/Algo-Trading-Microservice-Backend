@@ -3,6 +3,7 @@ package com.algotrade.authservice.controller;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -108,9 +109,10 @@ class AuthControllerSessionTest {
 	@Test
 	void successfulLoginSetsASecureHttpOnlyCookie() throws Exception {
 		User user = User.builder().email("owner@example.com").password("hash").role("ROLE_USER").build();
+		user.setId(7L);
 		when(userRepository.findByEmail("owner@example.com")).thenReturn(Optional.of(user));
 		when(passwordVerifier.matches("correct horse battery", "hash")).thenReturn(true);
-		when(jwtService.generateAccessToken(anyString(), any())).thenReturn("access");
+		when(jwtService.generateAccessToken(anyLong(), anyString(), any())).thenReturn("access");
 		when(refreshTokenService.createRefreshToken(user)).thenReturn("refresh");
 
 		mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(LOGIN_BODY))

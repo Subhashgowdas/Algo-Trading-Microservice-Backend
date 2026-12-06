@@ -51,7 +51,7 @@ import com.algotrade.broker_service.model.Position;
 import com.algotrade.broker_service.model.Quote;
 import com.algotrade.broker_service.model.QuoteDepthLevel;
 import com.algotrade.broker_service.model.Trade;
-import com.algotrade.broker_service.security.util.AesGcmEncryptionUtil;
+import com.algotrade.broker_service.security.util.Hashes;
 import com.algotrade.broker_service.service.BrokerRegistryService;
 import com.algotrade.broker_service.zerodhaBrokerAdapterImpl.ZerodhaConstants.ErrorType;
 import com.algotrade.broker_service.zerodhaBrokerAdapterImpl.ZerodhaConstants.Field;
@@ -113,7 +113,7 @@ public class ZerodhaAdapter extends AbstractBrokerAdapter {
 			String apiSecret,
 			String redirectUri) {
 
-		String checksum = AesGcmEncryptionUtil.sha256Hex(apiKey + requestToken + apiSecret);
+		String checksum = Hashes.sha256Hex(apiKey + requestToken + apiSecret);
 
 		MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
 		body.add(Param.API_KEY, apiKey);

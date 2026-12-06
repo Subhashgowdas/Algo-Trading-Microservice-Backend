@@ -134,7 +134,7 @@ public class AuthController {
 		}
 		abuseProtection.recordLoginSuccess(request.email());
 
-		String accessToken = jwtService.generateAccessToken(user.getEmail(), List.of(user.getRole()));
+		String accessToken = jwtService.generateAccessToken(user.getId(), user.getEmail(), List.of(user.getRole()));
 		refreshTokenCookies.set(response, refreshTokenService.createRefreshToken(user));
 		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
 	}
@@ -151,7 +151,7 @@ public class AuthController {
 		}
 
 		User user = rotation.user();
-		String accessToken = jwtService.generateAccessToken(user.getEmail(), List.of(user.getRole()));
+		String accessToken = jwtService.generateAccessToken(user.getId(), user.getEmail(), List.of(user.getRole()));
 		refreshTokenCookies.set(response, rotation.refreshToken());
 		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
 	}

@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -117,6 +118,14 @@ public class BrokerExceptionHandler {
 
 	@ExceptionHandler(Exception.class)
 	public ResponseEntity<ApiErrorResponse> handleUnexpectedException(Exception ex) {
+		// Spring MVC's own errors (unknown route, wrong method, unsupported media type, missing
+		// parameter) carry their HTTP status; they are client errors, not server faults.
+		if (ex instanceof ErrorResponse errorResponse && errorResponse.getStatusCode().is4xxClientError()) {
+			HttpStatus status = HttpStatus.valueOf(errorResponse.getStatusCode().value());
+			return ResponseEntity.status(status).body(new ApiErrorResponse(System.currentTimeMillis(), status.value(),
+					status == HttpStatus.NOT_FOUND ? ErrorCode.NOT_FOUND.name() : ErrorCode.VALIDATION_ERROR.name(),
+					ErrorCode.VALIDATION_ERROR.getCategory().name(), null, null, status.getReasonPhrase(), null));
+		}
 		log.error("Unhandled exception in broker-service", ex);
 		ApiErrorResponse body = new ApiErrorResponse(
 				System.currentTimeMillis(),

@@ -13,7 +13,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 @Configuration
 public class CaffeineCacheConfig {
 
-	private static final long BROKER_CREDENTIAL_TTL_MINUTES = 30;
+	private static final long BROKER_CREDENTIAL_TTL_MINUTES = 5; // short: other instances see changes within this time
 	private static final int BROKER_CREDENTIAL_MAX_CAPACITY = 100;
 	private static final long BROKER_META_DATA_TTL_MINUTES = 300;
 	private static final int BROKER_META_DATA_MAX_CAPACITY = 100;

@@ -6,7 +6,6 @@ import java.util.Objects;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
@@ -32,6 +31,7 @@ import com.algotrade.broker_service.model.Position;
 import com.algotrade.broker_service.model.Quote;
 import com.algotrade.broker_service.model.Trade;
 import com.algotrade.broker_service.service.BrokerExecutionContext;
+import com.algotrade.broker_service.service.CredentialService;
 import com.algotrade.broker_service.service.BrokerService;
 
 /**
@@ -40,7 +40,7 @@ import com.algotrade.broker_service.service.BrokerService;
  * Responsibilities:
  *  - Resolves user identity from {@link BrokerExecutionContext} (Java 25 ScopedValue)
  *    or Spring {@link SecurityContextHolder} (HTTP JWT).
- *  - Performs pre-flight session validation via {@link CredentialServiceImpl#getActiveCredentials}
+ *  - Performs pre-flight session validation via {@link CredentialService#getActiveCredentials}
  *    so expired 6:00 AM tokens fail fast before hitting any broker.
  *  - Resolves the target {@link BrokerAdapter} in O(1) via {@link BrokerAdapterFactory}.
  *
@@ -53,11 +53,11 @@ public class BrokerServiceImpl implements BrokerService {
 
 	private static final Logger log = LoggerFactory.getLogger(BrokerServiceImpl.class);
 
-	private final CredentialServiceImpl credentialService;
+	private final CredentialService credentialService;
 	private final BrokerAdapterFactory adapterFactory;
 
 	public BrokerServiceImpl(
-			CredentialServiceImpl credentialService,
+			CredentialService credentialService,
 			BrokerAdapterFactory adapterFactory) {
 		this.credentialService = Objects.requireNonNull(credentialService, "credentialService must not be null");
 		this.adapterFactory = Objects.requireNonNull(adapterFactory, "adapterFactory must not be null");
@@ -69,13 +69,13 @@ public class BrokerServiceImpl implements BrokerService {
 
 	@Override
 	public void logout(String brokerName) {
-		String email = resolveCurrentUserEmail();
+		long userId = BrokerExecutionContext.currentUserId();
 		BrokerAdapter adapter = adapterFactory.getAdapter(brokerName);
-		BrokerCredentials credentials = credentialService.getActiveCredentials(email, brokerName);
+		BrokerCredentials credentials = credentialService.getActiveCredentials(userId, adapter.getBrokerName());
 
 		adapter.logout(credentials);
-		credentialService.evictCredentialsCache(email, brokerName);
-		log.info("Logged out broker session and evicted cache for broker={}", adapter.getBrokerName());
+		credentialService.clearSession(userId, adapter.getBrokerName());
+		log.info("Logged out broker session for broker={}", adapter.getBrokerName());
 	}
 
 	// ───────────────────────────────────────────────────────────────
@@ -252,27 +252,9 @@ public class BrokerServiceImpl implements BrokerService {
 	private record ResolvedCall(BrokerAdapter adapter, BrokerCredentials credentials) {}
 
 	private ResolvedCall resolve(String brokerName) {
-		String email = resolveCurrentUserEmail();
+		long userId = BrokerExecutionContext.currentUserId();
 		BrokerAdapter adapter = adapterFactory.getAdapter(brokerName);
-		BrokerCredentials credentials = credentialService.getActiveCredentials(email, adapter.getBrokerName());
+		BrokerCredentials credentials = credentialService.getActiveCredentials(userId, adapter.getBrokerName());
 		return new ResolvedCall(adapter, credentials);
-	}
-
-	/**
-	 * Resolves the caller's email: checks Java 25 ScopedValue {@link BrokerExecutionContext}
-	 * first (for async/strategy workers), then falls back to Spring Security JWT context.
-	 */
-	private String resolveCurrentUserEmail() {
-		String scopedEmail = BrokerExecutionContext.currentUserEmailOrNull();
-		if (scopedEmail != null) {
-			return scopedEmail;
-		}
-		var authentication = SecurityContextHolder.getContext().getAuthentication();
-		if (authentication == null
-				|| !authentication.isAuthenticated()
-				|| "anonymousUser".equals(authentication.getPrincipal())) {
-			throw new BrokerException(ErrorCode.AUTHENTICATION_FAILED, "No authenticated user found");
-		}
-		return authentication.getName();
 	}
 }

@@ -67,5 +67,12 @@ app:
     length: 6
   rate-limit:
     register-initiate: 3
-  cros:
+  cors:
     allowed-origins: http://localhost:3000 		# multiple origins: "http://localhost:3000,https://myapp.com"
+
+management:
+  health:
+    mail:
+      # Off: it logs in to SMTP on every health probe, and an email outage must not take
+      # auth-service out of the load balancer. Email failures surface as send errors instead.
+      enabled: false

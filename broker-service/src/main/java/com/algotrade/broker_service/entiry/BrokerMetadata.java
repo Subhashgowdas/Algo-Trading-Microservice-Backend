@@ -75,6 +75,12 @@ public class BrokerMetadata extends BaseEntity {
 	@Column(name = "rate_limits", columnDefinition = "jsonb", nullable = false)
 	private JsonNode rateLimits;
 
+	/** Credential form for this broker: [{name, label, secret, required, maxLength}]. */
+	@NotNull
+	@JdbcTypeCode(SqlTypes.JSON)
+	@Column(name = "credential_fields", columnDefinition = "jsonb", nullable = false)
+	private JsonNode credentialFields;
+
 	@PrePersist
 	@PreUpdate
 	private void normalizeBrokerCode() {
