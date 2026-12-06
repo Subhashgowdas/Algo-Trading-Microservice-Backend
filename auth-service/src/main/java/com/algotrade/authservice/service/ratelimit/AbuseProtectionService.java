@@ -1,12 +1,12 @@
 package com.algotrade.authservice.service.ratelimit;
 
-import java.util.Locale;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
+import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.authservice.auth.config.AbuseProtectionProperties;
 import com.algotrade.authservice.exception.TooManyRequestsException;
 import com.algotrade.authservice.service.ratelimit.RateLimiter.Decision;
@@ -87,6 +87,6 @@ public class AbuseProtectionService {
 
 	/** Rate-limit keys ignore case and surrounding spaces, so "A@x.com" can't dodge a limit on "a@x.com". */
 	static String normalize(String email) {
-		return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+		return email == null ? "" : EmailAddresses.normalize(email);
 	}
 }

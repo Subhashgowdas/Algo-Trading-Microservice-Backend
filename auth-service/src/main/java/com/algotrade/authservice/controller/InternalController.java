@@ -1,6 +1,6 @@
 package com.algotrade.authservice.controller;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -89,7 +89,7 @@ public class InternalController {
 		if (credential != null) {
 			// Update existing – replace the whole JSON config
 			credential.setBrokerApiConfig(new HashMap<>(request));
-			credential.setUpdatedAt(LocalDateTime.now());
+			credential.setUpdatedAt(Instant.now());
 			brokerCredentialRepository.save(credential);
 			return ResponseEntity.ok(Map.of("message", "Broker credentials updated"));
 		} else {

@@ -5,7 +5,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -13,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.authservice.auth.config.AbuseProtectionProperties;
 import com.algotrade.authservice.auth.config.OtpProperties;
 import com.algotrade.authservice.exception.TooManyRequestsException;
@@ -152,7 +152,7 @@ public class OtpServiceImpl implements OtpService {
 	}
 
 	private static String normalize(String email) {
-		return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+		return email == null ? "" : EmailAddresses.normalize(email);
 	}
 
 	/** Bound to the email, so a stored hash is useless for any other account. */

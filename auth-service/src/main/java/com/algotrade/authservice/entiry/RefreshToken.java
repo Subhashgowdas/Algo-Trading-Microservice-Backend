@@ -1,7 +1,6 @@
 package com.algotrade.authservice.entiry;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -32,7 +31,7 @@ public class RefreshToken {
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long id;
 
-	@Column(name = "token_hash", nullable = false, unique = true, length = 300) // SHA‑256 produces 64 hex chars
+	@Column(name = "token_hash", nullable = false, unique = true, length = 64) // SHA-256, lower-case hex
 	private String tokenHash;
 
 	@ManyToOne(fetch = FetchType.LAZY)
@@ -46,10 +45,10 @@ public class RefreshToken {
 	private boolean revoked;
 
 	@Column(name = "created_at", nullable = false, updatable = false)
-	private LocalDateTime createdAt;
+	private Instant createdAt;
 
 	@PrePersist
 	protected void onCreate() {
-		createdAt = LocalDateTime.now();
+		createdAt = Instant.now();
 	}
 }
