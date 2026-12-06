@@ -46,6 +46,20 @@ jwt:
   refresh-token-ttl: 604800000  # 7 days
 
 app:
+  auth:
+    refresh-cookie:
+      secure: ${AUTH_COOKIE_SECURE:true}       # false only for local http development
+    refresh-grace: 10s                         # a rotated refresh token still works this long (parallel tabs)
+  security:
+    abuse:                                     # defaults shown; see AbuseProtectionProperties
+      login-per-ip: 20
+      login-per-ip-window: 5m
+      login-failures-per-email: 5
+      login-failure-window: 15m
+      code-verify-attempts: 5
+      code-verify-window: 30m
+      code-endpoint-per-ip: 30
+      code-endpoint-per-ip-window: 15m
   email:
     provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; local use only)
   otp:

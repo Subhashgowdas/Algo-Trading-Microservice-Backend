@@ -33,8 +33,9 @@ import com.algotrade.authservice.service.jwt.JwtService;
 @EnableWebSecurity
 public class SecurityConfig {
 
+	// Logout is public on purpose: it must work even after the access token has expired.
 	private static final String[] PUBLIC_AUTH_ENDPOINTS = {
-			"/api/auth/login", "/api/auth/register/**", "/api/auth/refresh",
+			"/api/auth/login", "/api/auth/register/**", "/api/auth/refresh", "/api/auth/logout",
 			"/api/auth/forgot-password", "/api/auth/reset-password"
 	};
 

@@ -3,7 +3,6 @@ package com.algotrade.authservice.controller;
 import java.util.List;
 import java.util.Map;
 
-import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
@@ -14,7 +13,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.algotrade.authservice.auth.config.JwtProperties;
 import com.algotrade.authservice.auth.config.OtpProperties;
 import com.algotrade.authservice.dto.AuthResponse;
 import com.algotrade.authservice.dto.ForgotPasswordRequest;
@@ -23,18 +21,20 @@ import com.algotrade.authservice.dto.RegisterCompleteRequest;
 import com.algotrade.authservice.dto.RegisterInitiateRequest;
 import com.algotrade.authservice.dto.ResetPasswordRequest;
 import com.algotrade.authservice.entiry.EntityStatus;
-import com.algotrade.authservice.entiry.RefreshToken;
 import com.algotrade.authservice.entiry.User;
 import com.algotrade.authservice.exception.EmailAlreadyExistsException;
 import com.algotrade.authservice.exception.InvalidOtpException;
 import com.algotrade.authservice.exception.InvalidRefreshTokenException;
 import com.algotrade.authservice.repository.UserRepository;
+import com.algotrade.authservice.security.PasswordVerifier;
+import com.algotrade.authservice.security.RefreshTokenCookies;
 import com.algotrade.authservice.service.jwt.JwtService;
 import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.password.PasswordStrengthService;
+import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
 import com.algotrade.authservice.service.token.RefreshTokenService;
+import com.algotrade.authservice.service.token.RefreshTokenService.Rotation;
 
-import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -43,36 +43,47 @@ import jakarta.validation.Valid;
 @RequestMapping("/api/auth")
 public class AuthController {
 
+	private static final String INVALID_CREDENTIALS = "Invalid email or password";
+
 	private final OtpService otpService;
 	private final UserRepository userRepository;
 	private final PasswordEncoder passwordEncoder;
+	private final PasswordVerifier passwordVerifier;
 	private final PasswordStrengthService passwordStrengthService;
 	private final JwtService jwtService;
 	private final RefreshTokenService refreshTokenService;
-	private final JwtProperties jwtProperties;
+	private final RefreshTokenCookies refreshTokenCookies;
+	private final AbuseProtectionService abuseProtection;
 	private final OtpProperties otpProperties;
 
 	public AuthController(OtpService otpService,
 			UserRepository userRepository,
 			PasswordEncoder passwordEncoder,
+			PasswordVerifier passwordVerifier,
 			PasswordStrengthService passwordStrengthService,
 			JwtService jwtService,
 			RefreshTokenService refreshTokenService,
-			JwtProperties jwtProperties,
+			RefreshTokenCookies refreshTokenCookies,
+			AbuseProtectionService abuseProtection,
 			OtpProperties otpProperties) {
 		this.otpService = otpService;
 		this.userRepository = userRepository;
 		this.passwordEncoder = passwordEncoder;
+		this.passwordVerifier = passwordVerifier;
 		this.passwordStrengthService = passwordStrengthService;
 		this.jwtService = jwtService;
 		this.refreshTokenService = refreshTokenService;
-		this.jwtProperties = jwtProperties;
+		this.refreshTokenCookies = refreshTokenCookies;
+		this.abuseProtection = abuseProtection;
 		this.otpProperties = otpProperties;
 	}
 
-	// --- Registration endpoints (unchanged) ---
+	// --- Registration ---
+
 	@PostMapping("/register/initiate")
-	public ResponseEntity<Map<String, Object>> initiateRegistration(@Valid @RequestBody RegisterInitiateRequest request) {
+	public ResponseEntity<Map<String, Object>> initiateRegistration(@Valid @RequestBody RegisterInitiateRequest request,
+			HttpServletRequest httpRequest) {
+		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
 		if (userRepository.existsByEmail(request.email())) {
 			throw new EmailAlreadyExistsException("Email already registered");
 		}
@@ -86,7 +97,9 @@ public class AuthController {
 	}
 
 	@PostMapping("/register/complete")
-	public ResponseEntity<Map<String, String>> completeRegistration(@Valid @RequestBody RegisterCompleteRequest request) {
+	public ResponseEntity<Map<String, String>> completeRegistration(@Valid @RequestBody RegisterCompleteRequest request,
+			HttpServletRequest httpRequest) {
+		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
 
 		if (!passwordStrengthService.isStrong(request.password())) {
 			throw new IllegalArgumentException("Password is too weak");
@@ -106,39 +119,69 @@ public class AuthController {
 		return ResponseEntity.ok(Map.of("message", "Registration successful"));
 	}
 
+	// --- Session ---
 
 	@PostMapping("/login")
 	public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request,
-			HttpServletResponse response) {
-		// 1. Find user by email
-		User user = userRepository.findByEmail(request.email())
-				.orElseThrow(() -> new BadCredentialsException("Invalid email or password"));
+			HttpServletRequest httpRequest, HttpServletResponse response) {
+		abuseProtection.checkLoginAllowed(request.email(), httpRequest.getRemoteAddr());
 
-		// 2. Verify password
-		if (!passwordEncoder.matches(request.password(), user.getPassword())) {
-			throw new BadCredentialsException("Invalid email or password");
+		User user = userRepository.findByEmail(request.email()).orElse(null);
+		// Same bcrypt cost whether or not the account exists, so timing reveals nothing.
+		if (!passwordVerifier.matches(request.password(), user == null ? null : user.getPassword())) {
+			abuseProtection.recordLoginFailure(request.email());
+			throw new BadCredentialsException(INVALID_CREDENTIALS);
 		}
+		abuseProtection.recordLoginSuccess(request.email());
 
-		// 3. Generate tokens
 		String accessToken = jwtService.generateAccessToken(user.getEmail(), List.of(user.getRole()));
-		String refreshToken = refreshTokenService.createRefreshToken(user);
-
-		// 4. Set refresh token in HttpOnly cookie
-		ResponseCookie refreshCookie = ResponseCookie.from("refresh_token", refreshToken)
-				.httpOnly(true)
-				.secure(false)                // set true in production (HTTPS)
-				.sameSite("Strict")
-				.path("/api/auth")            // cookie sent only to auth endpoints
-				.maxAge(jwtProperties.getRefreshTokenLifetimeSeconds())
-				.build();
-		response.addHeader("Set-Cookie", refreshCookie.toString());
-
-		// 5. Return access token in JSON body
+		refreshTokenCookies.set(response, refreshTokenService.createRefreshToken(user));
 		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
 	}
 
+	@PostMapping("/refresh")
+	public ResponseEntity<AuthResponse> refreshToken(HttpServletRequest request, HttpServletResponse response) {
+		String rawToken = refreshTokenCookies.read(request)
+				.orElseThrow(() -> new InvalidRefreshTokenException("Refresh token not provided"));
+
+		Rotation rotation = refreshTokenService.rotate(rawToken).orElse(null);
+		if (rotation == null) {
+			refreshTokenCookies.clear(response);
+			throw new InvalidRefreshTokenException("Invalid or expired refresh token");
+		}
+
+		User user = rotation.user();
+		String accessToken = jwtService.generateAccessToken(user.getEmail(), List.of(user.getRole()));
+		refreshTokenCookies.set(response, rotation.refreshToken());
+		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
+	}
+
+	/**
+	 * Always succeeds and always clears the cookie, even with an expired access token or an
+	 * unknown refresh token: a user must always be able to log out.
+	 */
+	@PostMapping("/logout")
+	public ResponseEntity<Map<String, String>> logout(HttpServletRequest request, HttpServletResponse response) {
+		refreshTokenCookies.read(request).ifPresent(refreshTokenService::revokeIfActive);
+		refreshTokenCookies.clear(response);
+		return ResponseEntity.ok(Map.of("message", "Logged out successfully"));
+	}
+
+	@PostMapping("/logout-all")
+	public ResponseEntity<Map<String, String>> logoutAll(HttpServletResponse response) {
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		String email = (String) auth.getPrincipal();
+		userRepository.findByEmail(email).ifPresent(refreshTokenService::revokeAllUserTokens);
+		refreshTokenCookies.clear(response);
+		return ResponseEntity.ok(Map.of("message", "All sessions have been revoked"));
+	}
+
+	// --- Password reset ---
+
 	@PostMapping("/forgot-password")
-	public ResponseEntity<Map<String, String>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+	public ResponseEntity<Map<String, String>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request,
+			HttpServletRequest httpRequest) {
+		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
 		boolean exists = userRepository.existsByEmailAndStatus(request.email(), EntityStatus.ACTV);
 
 		if (!exists) {
@@ -151,130 +194,28 @@ public class AuthController {
 	}
 
 	@PostMapping("/reset-password")
-	public ResponseEntity<Map<String, String>> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+	public ResponseEntity<Map<String, String>> resetPassword(@Valid @RequestBody ResetPasswordRequest request,
+			HttpServletRequest httpRequest) {
+		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
 
-		// Check password strength
 		if (!passwordStrengthService.isStrong(request.newPassword())) {
 			throw new IllegalArgumentException("Password is too weak");
 		}
 
-		// Verify reset token
 		if (!otpService.verifyResetToken(request.email(), request.token())) {
 			throw new InvalidOtpException("Invalid or expired reset OTP");
 		}
 
 		User user = userRepository.findByEmail(request.email())
-				.orElseThrow(() -> new IllegalArgumentException("User not found"));
+				.orElseThrow(() -> new InvalidOtpException("Invalid or expired reset OTP"));
 
-		// Update password
 		user.setPassword(passwordEncoder.encode(request.newPassword()));
 		userRepository.save(user);
 
-		// Revoke all existing refresh tokens for this user (force logout)
+		// Force logout everywhere and clear any login lockout for the account.
 		refreshTokenService.revokeAllUserTokens(user);
+		abuseProtection.recordLoginSuccess(request.email());
 
 		return ResponseEntity.ok(Map.of("message", "Password has been reset successfully."));
 	}
-
-
-	@PostMapping("/logout")
-	public ResponseEntity<Map<String, String>> logout(HttpServletRequest request,
-			HttpServletResponse response) {
-		String refreshTokenValue = null;
-		Cookie[] cookies = request.getCookies();
-		if (cookies != null) {
-			for (Cookie cookie : cookies) {
-				if ("refresh_token".equals(cookie.getName())) {
-					refreshTokenValue = cookie.getValue();
-					break;
-				}
-			}
-		}
-
-		if (refreshTokenValue != null) {
-			RefreshToken token = refreshTokenService.verifyRefreshToken(refreshTokenValue)
-					.orElseThrow(() -> new InvalidRefreshTokenException("Invalid refresh token"));
-			refreshTokenService.revokeRefreshToken(token);
-		}
-
-		// Clear the cookie
-		ResponseCookie clearCookie = ResponseCookie.from("refresh_token", "")
-				.httpOnly(true)
-				.secure(false)
-				.sameSite("Strict")
-				.path("/api/auth")
-				.maxAge(0)
-				.build();
-		response.addHeader("Set-Cookie", clearCookie.toString());
-
-		return ResponseEntity.ok(Map.of("message", "Logged out successfully"));
-	}
-
-	@PostMapping("/logout-all")
-	public ResponseEntity<Map<String, String>> logoutAll(HttpServletRequest request,
-			HttpServletResponse response) {
-		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-		String email = (String) auth.getPrincipal();
-		User user = userRepository.findByEmail(email)
-				.orElseThrow(() -> new RuntimeException("User not found"));
-		refreshTokenService.revokeAllUserTokens(user);
-
-		// Clear the cookie
-		ResponseCookie clearCookie = ResponseCookie.from("refresh_token", "")
-				.httpOnly(true)
-				.secure(false)
-				.sameSite("Strict")
-				.path("/api/auth")
-				.maxAge(0)
-				.build();
-		response.addHeader("Set-Cookie", clearCookie.toString());
-
-		return ResponseEntity.ok(Map.of("message", "All sessions have been revoked"));
-	}
-
-	@PostMapping("/refresh")
-	public ResponseEntity<AuthResponse> refreshToken(HttpServletRequest request,
-			HttpServletResponse response) {
-		// 1. Extract refresh token from cookie
-		String refreshTokenValue = null;
-		Cookie[] cookies = request.getCookies();
-		if (cookies != null) {
-			for (Cookie cookie : cookies) {
-				if ("refresh_token".equals(cookie.getName())) {
-					refreshTokenValue = cookie.getValue();
-					break;
-				}
-			}
-		}
-		if (refreshTokenValue == null) {
-			throw new InvalidRefreshTokenException("Refresh OTP not provided");
-		}
-
-		// 2. Verify the raw refresh token
-		RefreshToken token = refreshTokenService.verifyRefreshToken(refreshTokenValue)
-				.orElseThrow(() -> new InvalidRefreshTokenException("Invalid or expired refresh OTP"));
-
-		// 3. Get the associated user
-		User user = token.getUser();
-
-		// 4. Revoke the old refresh token (rotation)
-		refreshTokenService.revokeRefreshToken(token);
-
-		// 5. Issue new tokens
-		String accessToken = jwtService.generateAccessToken(user.getEmail(), List.of(user.getRole()));
-		String newRefreshToken = refreshTokenService.createRefreshToken(user);
-
-		// 6. Set new refresh token in cookie
-		ResponseCookie newRefreshCookie = ResponseCookie.from("refresh_token", newRefreshToken)
-				.httpOnly(true)
-				.secure(false)
-				.sameSite("Strict")
-				.path("/api/auth")
-				.maxAge(jwtProperties.getRefreshTokenLifetimeSeconds())
-				.build();
-		response.addHeader("Set-Cookie", newRefreshCookie.toString());
-
-		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
-	}
-
 }
