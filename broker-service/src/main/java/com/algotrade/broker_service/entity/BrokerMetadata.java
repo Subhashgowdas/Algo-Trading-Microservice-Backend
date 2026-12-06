@@ -1,4 +1,4 @@
-package com.algotrade.broker_service.entiry;
+package com.algotrade.broker_service.entity;
 
 import java.util.Locale;
 
@@ -30,7 +30,7 @@ public class BrokerMetadata extends BaseEntity {
 
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
-	private Long brokerId;
+	private Long id;
 
 	@NotBlank
 	@Size(max = 50)

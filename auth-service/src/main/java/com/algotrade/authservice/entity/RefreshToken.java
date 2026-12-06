@@ -1,4 +1,4 @@
-package com.algotrade.authservice.entiry;
+package com.algotrade.authservice.entity;
 
 import java.time.Instant;
 
@@ -38,8 +38,8 @@ public class RefreshToken {
 	@JoinColumn(name = "fk_user_id", nullable = false)
 	private User user;
 
-	@Column(name = "expiry_date", nullable = false)
-	private Instant expiryDate;
+	@Column(name = "expires_at", nullable = false)
+	private Instant expiresAt;
 
 	@Column(nullable = false)
 	private boolean revoked;

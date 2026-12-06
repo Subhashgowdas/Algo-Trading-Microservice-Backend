@@ -32,7 +32,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import com.algotrade.authservice.auth.config.JwtProperties;
 import com.algotrade.authservice.auth.config.OtpProperties;
-import com.algotrade.authservice.entiry.User;
+import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.exception.TooManyRequestsException;
 import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.security.PasswordVerifier;

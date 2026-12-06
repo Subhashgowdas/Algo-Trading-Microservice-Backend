@@ -16,7 +16,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * To rotate: add key "2", make it active, restart. Values written with key 1 still decrypt and
  * are re-encrypted with key 2 the next time they are saved; remove key 1 once none remain
- * ({@code SELECT count(*) FROM broker_accounts WHERE credentials_enc LIKE 'k1.%'}).
+ * ({@code SELECT count(*) FROM broker_accounts WHERE encrypted_credentials LIKE 'k1.%'}).
  */
 @ConfigurationProperties(prefix = "app.credentials.encryption")
 public record CredentialEncryptionProperties(int activeKeyId, Map<String, String> keys) {

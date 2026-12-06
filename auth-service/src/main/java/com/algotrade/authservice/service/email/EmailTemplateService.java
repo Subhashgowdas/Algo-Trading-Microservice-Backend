@@ -10,8 +10,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import com.algotrade.authservice.entiry.EmailTemplate;
-import com.algotrade.authservice.entiry.EntityStatus;
+import com.algotrade.authservice.entity.EmailTemplate;
+import com.algotrade.authservice.entity.EntityStatus;
 import com.algotrade.authservice.repository.EmailTemplateRepository;
 
 /**
@@ -62,7 +62,7 @@ public class EmailTemplateService {
 		if (cached != null && cached.expiresAt().isAfter(now)) {
 			return cached;
 		}
-		EmailTemplate entity = repository.findByCodeAndStatus(code, EntityStatus.ACTV)
+		EmailTemplate entity = repository.findByCodeAndStatus(code, EntityStatus.ACTIVE)
 				.orElseThrow(() -> new IllegalArgumentException("Email template not found: " + code));
 		CachedTemplate fresh = new CachedTemplate(
 				EmailTemplateRenderer.compile(entity.getSubject()),

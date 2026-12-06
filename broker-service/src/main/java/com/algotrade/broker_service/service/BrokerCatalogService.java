@@ -11,8 +11,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.algotrade.broker_service.dto.BrokerSummary;
 import com.algotrade.broker_service.dto.CredentialField;
-import com.algotrade.broker_service.entiry.BrokerMetadata;
-import com.algotrade.broker_service.entiry.EntityStatus;
+import com.algotrade.broker_service.entity.BrokerMetadata;
+import com.algotrade.broker_service.entity.EntityStatus;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.repository.BrokerMetadataRepository;
@@ -43,7 +43,7 @@ public class BrokerCatalogService {
 	}
 
 	public List<BrokerSummary> listActiveBrokers() {
-		return repository.findByStatus(EntityStatus.ACTV).stream()
+		return repository.findByStatus(EntityStatus.ACTIVE).stream()
 				.sorted(Comparator.comparing(BrokerMetadata::getBrokerCode))
 				.map(BrokerCatalogService::toSummary)
 				.toList();
@@ -52,7 +52,7 @@ public class BrokerCatalogService {
 	/** @throws BrokerException BROKER_NOT_FOUND when the broker is unknown or not active */
 	public BrokerSummary getActiveBroker(String brokerCode) {
 		String code = normalizeBrokerCode(brokerCode);
-		return repository.findByBrokerCodeAndStatus(code, EntityStatus.ACTV)
+		return repository.findByBrokerCodeAndStatus(code, EntityStatus.ACTIVE)
 				.map(BrokerCatalogService::toSummary)
 				.orElseThrow(() -> BrokerException.builder(ErrorCode.BROKER_NOT_FOUND, "Unknown broker: " + code)
 						.brokerCode(code).build());

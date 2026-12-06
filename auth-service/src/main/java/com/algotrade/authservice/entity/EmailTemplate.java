@@ -1,4 +1,4 @@
-package com.algotrade.authservice.entiry;
+package com.algotrade.authservice.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -34,5 +34,5 @@ public class EmailTemplate {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)
-    private EntityStatus status = EntityStatus.ACTV;
+    private EntityStatus status = EntityStatus.ACTIVE;
 }

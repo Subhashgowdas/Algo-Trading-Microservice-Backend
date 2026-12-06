@@ -17,8 +17,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.algotrade.authservice.auth.config.JwtProperties;
-import com.algotrade.authservice.entiry.RefreshToken;
-import com.algotrade.authservice.entiry.User;
+import com.algotrade.authservice.entity.RefreshToken;
+import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.repository.RefreshTokenRepository;
 import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.service.jwt.JwtService;
@@ -73,7 +73,7 @@ public class RefreshTokenService {
 		RefreshToken refreshToken = new RefreshToken();
 		refreshToken.setTokenHash(hash(rawToken));
 		refreshToken.setUser(user);
-		refreshToken.setExpiryDate(Instant.now().plus(
+		refreshToken.setExpiresAt(Instant.now().plus(
 				jwtProperties.getRefreshTokenLifetimeSeconds(), ChronoUnit.SECONDS));
 		refreshToken.setRevoked(false);
 		refreshTokenRepository.save(refreshToken);
@@ -88,7 +88,7 @@ public class RefreshTokenService {
 	public Optional<Rotation> rotate(String rawToken) {
 		String tokenHash = hash(rawToken);
 		RefreshToken token = refreshTokenRepository.findByTokenHashForUpdate(tokenHash).orElse(null);
-		if (token == null || token.getExpiryDate().isBefore(Instant.now())) {
+		if (token == null || token.getExpiresAt().isBefore(Instant.now())) {
 			return Optional.empty();
 		}
 

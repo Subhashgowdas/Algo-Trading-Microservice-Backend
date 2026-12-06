@@ -1,4 +1,4 @@
-package com.algotrade.authservice.entiry;
+package com.algotrade.authservice.entity;
 
 import java.util.Collection;
 import java.util.List;
@@ -26,7 +26,7 @@ import lombok.Setter;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
-@SQLRestriction("status = 'ACTV'")
+@SQLRestriction("status = 'ACTIVE'")
 @Builder
 public class User extends BaseEntity implements UserDetails {
 
@@ -37,8 +37,8 @@ public class User extends BaseEntity implements UserDetails {
 	@Column(nullable = false, unique = true, length = 254)
 	private String email;
 
-	@Column(nullable = false, length = 100)
-	private String password; // BCrypt hashed
+	@Column(name = "password_hash", nullable = false, length = 100)
+	private String password; // BCrypt hash; the column is password_hash
 
 	@Column(nullable = false, length = 50)
 	private String role;     // e.g., ROLE_USER, ROLE_ADMIN
@@ -71,6 +71,6 @@ public class User extends BaseEntity implements UserDetails {
 
 	@Override
 	public boolean isEnabled() {
-		return getStatus() == EntityStatus.ACTV; 
+		return getStatus() == EntityStatus.ACTIVE; 
 	}
 }

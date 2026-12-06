@@ -26,7 +26,7 @@ import com.algotrade.broker_service.dto.BrokerLoginUrlResponse;
 import com.algotrade.broker_service.dto.BrokerSummary;
 import com.algotrade.broker_service.dto.BrokerTokenResponse;
 import com.algotrade.broker_service.dto.CredentialField;
-import com.algotrade.broker_service.entiry.BrokerAccount;
+import com.algotrade.broker_service.entity.BrokerAccount;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.factory.BrokerAdapterFactory;
@@ -102,10 +102,10 @@ public class CredentialServiceImpl implements CredentialService {
 	@Override
 	@Transactional(readOnly = true)
 	public List<BrokerAccountView> listAccounts(long userId) {
-		Map<String, String> names = new HashMap<>();
-		catalog.listActiveBrokers().forEach(b -> names.put(b.brokerCode(), b.displayName()));
+		Map<String, BrokerSummary> brokers = new HashMap<>();
+		catalog.listActiveBrokers().forEach(b -> brokers.put(b.brokerCode(), b));
 		return accounts.findByUserIdOrderByBrokerCode(userId).stream()
-				.map(account -> toView(account, names.getOrDefault(account.getBrokerCode(), account.getBrokerCode())))
+				.map(account -> toView(account, brokers.get(account.getBrokerCode()), decryptFields(account)))
 				.toList();
 	}
 
@@ -118,15 +118,15 @@ public class CredentialServiceImpl implements CredentialService {
 
 		BrokerAccount account = accounts.findByUserIdAndBrokerCode(userId, code)
 				.orElseGet(() -> new BrokerAccount(userId, code));
-		account.setCredentialsEnc(cipher.encrypt(toJson(values), new Context(userId, code, Context.CREDENTIALS)));
-		account.setMaskedFields(mask(broker.credentialFields(), values));
+		account.setEncryptedCredentials(
+				cipher.encrypt(toJson(values), new Context(userId, code, Context.CREDENTIALS)));
 		// New credentials invalidate any session made with the old ones.
 		account.clearSession();
 		account = accounts.saveAndFlush(account);
 
 		evictAfterCommit(userId, code);
 		log.info("Broker credentials saved: user={}, broker={}", userId, code);
-		return toView(account, broker.displayName());
+		return toView(account, broker, values);
 	}
 
 	@Override
@@ -198,13 +198,15 @@ public class CredentialServiceImpl implements CredentialService {
 		}
 
 		BrokerAccount account = requireAccount(userId, code);
-		account.setSessionEnc(cipher.encrypt(token.accessToken(), new Context(userId, code, Context.SESSION)));
-		account.setSessionExpiresAt(Instant.ofEpochMilli(token.expiryEpochMillis()));
+		account.setEncryptedAccessToken(
+				cipher.encrypt(token.accessToken(), new Context(userId, code, Context.SESSION)));
+		account.setAccessTokenExpiresAt(Instant.ofEpochMilli(token.expiryEpochMillis()));
 		account = accounts.saveAndFlush(account);
 
 		evictAfterCommit(userId, code);
-		log.info("Broker session stored: user={}, broker={}, expires={}", userId, code, account.getSessionExpiresAt());
-		return toView(account, catalog.getActiveBroker(code).displayName());
+		log.info("Broker session stored: user={}, broker={}, expires={}", userId, code,
+				account.getAccessTokenExpiresAt());
+		return toView(account, catalog.getActiveBroker(code), decryptFields(account));
 	}
 
 	@Override
@@ -270,31 +272,31 @@ public class CredentialServiceImpl implements CredentialService {
 		return values;
 	}
 
+	/**
+	 * Display hints: the last 4 characters of a non-secret value, a fixed mask for everything else.
+	 * A field the form does not know (e.g. the broker was deactivated) is treated as secret.
+	 */
 	static Map<String, String> mask(List<CredentialField> form, Map<String, String> values) {
+		Map<String, Boolean> secret = new HashMap<>();
+		form.forEach(field -> secret.put(field.name(), field.secret()));
 		Map<String, String> masked = new LinkedHashMap<>();
-		for (CredentialField field : form) {
-			String value = values.get(field.name());
-			if (value == null) {
-				continue;
-			}
-			masked.put(field.name(), field.secret() || value.length() <= 4
-					? SECRET_MASK
-					: "****" + value.substring(value.length() - 4));
-		}
+		values.forEach((name, value) -> masked.put(name,
+				secret.getOrDefault(name, true) || value.length() <= 4
+						? SECRET_MASK
+						: "****" + value.substring(value.length() - 4)));
 		return masked;
 	}
 
 	private BrokerCredentials decrypt(BrokerAccount account) {
 		long userId = account.getUserId();
 		String code = account.getBrokerCode();
-		Map<String, String> fields = fromJson(
-				cipher.decrypt(account.getCredentialsEnc(), new Context(userId, code, Context.CREDENTIALS)));
+		Map<String, String> fields = decryptFields(account);
 
 		String accessToken = null;
 		Long expiry = null;
-		if (account.getSessionEnc() != null) {
-			accessToken = cipher.decrypt(account.getSessionEnc(), new Context(userId, code, Context.SESSION));
-			expiry = account.getSessionExpiresAt().toEpochMilli();
+		if (account.getEncryptedAccessToken() != null) {
+			accessToken = cipher.decrypt(account.getEncryptedAccessToken(), new Context(userId, code, Context.SESSION));
+			expiry = account.getAccessTokenExpiresAt().toEpochMilli();
 		}
 
 		Map<String, String> extras = new HashMap<>(fields);
@@ -303,11 +305,19 @@ public class CredentialServiceImpl implements CredentialService {
 				fields.get(AUTH_SECRET), redirectUrl(code), accessToken, expiry, extras);
 	}
 
-	private BrokerAccountView toView(BrokerAccount account, String displayName) {
+	private Map<String, String> decryptFields(BrokerAccount account) {
+		return fromJson(cipher.decrypt(account.getEncryptedCredentials(),
+				new Context(account.getUserId(), account.getBrokerCode(), Context.CREDENTIALS)));
+	}
+
+	/** @param broker the broker's catalog entry, or null when it is no longer active */
+	private BrokerAccountView toView(BrokerAccount account, BrokerSummary broker, Map<String, String> fields) {
 		Instant now = clock.instant();
 		boolean connected = account.hasLiveSession(now.plus(CLOCK_SKEW));
-		return new BrokerAccountView(account.getBrokerCode(), displayName, Map.copyOf(account.getMaskedFields()),
-				connected, connected ? account.getSessionExpiresAt() : null, account.getUpdatedAt());
+		String displayName = broker == null ? account.getBrokerCode() : broker.displayName();
+		List<CredentialField> form = broker == null ? List.of() : broker.credentialFields();
+		return new BrokerAccountView(account.getBrokerCode(), displayName, mask(form, fields),
+				connected, connected ? account.getAccessTokenExpiresAt() : null, account.getUpdatedAt());
 	}
 
 	/** Evicts once the transaction commits, so no reader can re-cache the old state. */

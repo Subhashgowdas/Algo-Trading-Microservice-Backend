@@ -31,7 +31,7 @@ import com.algotrade.broker_service.dto.BrokerAccountView;
 import com.algotrade.broker_service.dto.BrokerSummary;
 import com.algotrade.broker_service.dto.BrokerTokenResponse;
 import com.algotrade.broker_service.dto.CredentialField;
-import com.algotrade.broker_service.entiry.BrokerAccount;
+import com.algotrade.broker_service.entity.BrokerAccount;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.factory.BrokerAdapterFactory;
@@ -103,8 +103,25 @@ class CredentialServiceImplTest {
 		assertThat(view.connected()).isFalse();
 
 		BrokerAccount stored = table.get("7:ZERODHA");
-		assertThat(stored.getCredentialsEnc()).startsWith("k1.")
+		assertThat(stored.getEncryptedCredentials()).startsWith("k1.")
 				.doesNotContain("very-secret-value").doesNotContain("test-key-abcd5678");
+	}
+
+	@Test
+	void listedAccountsShowMasksComputedFromTheStoredCredentials() {
+		service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "test-key-abcd5678", "apiSecret", "very-secret-value"));
+
+		assertThat(service.listAccounts(OWNER)).singleElement().satisfies(view -> {
+			assertThat(view.displayName()).isEqualTo("Zerodha Kite Connect v3");
+			assertThat(view.maskedFields()).containsExactlyInAnyOrderEntriesOf(
+					Map.of("apiKey", "****5678", "apiSecret", "********"));
+		});
+	}
+
+	@Test
+	void fieldsUnknownToTheFormAreMaskedAsSecret() {
+		assertThat(CredentialServiceImpl.mask(List.of(), Map.of("apiKey", "test-key-abcd5678")))
+				.containsExactly(Map.entry("apiKey", "********"));
 	}
 
 	@Test
@@ -151,8 +168,7 @@ class CredentialServiceImplTest {
 	void ciphertextCopiedIntoAnotherUsersRowDoesNotDecrypt() {
 		service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-1234", "apiSecret", "secret"));
 		BrokerAccount stolen = new BrokerAccount(OTHER_USER, "ZERODHA");
-		stolen.setCredentialsEnc(table.get("7:ZERODHA").getCredentialsEnc());
-		stolen.setMaskedFields(Map.of());
+		stolen.setEncryptedCredentials(table.get("7:ZERODHA").getEncryptedCredentials());
 		table.put("8:ZERODHA", stolen);
 
 		assertThatThrownBy(() -> service.findCredentials(OTHER_USER, "ZERODHA"))
@@ -194,11 +210,11 @@ class CredentialServiceImplTest {
 		BrokerAccountView view = service.connectSession(OWNER, "ZERODHA", "req-token");
 
 		assertThat(view.connected()).isTrue();
-		assertThat(table.get("7:ZERODHA").getSessionEnc()).startsWith("k1.").doesNotContain("daily-access-token");
+		assertThat(table.get("7:ZERODHA").getEncryptedAccessToken()).startsWith("k1.").doesNotContain("daily-access-token");
 		assertThat(service.getActiveCredentials(OWNER, "ZERODHA").accessToken()).isEqualTo("daily-access-token");
 
 		service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-9999", "apiSecret", "secret"));
-		assertThat(table.get("7:ZERODHA").getSessionEnc()).isNull();
+		assertThat(table.get("7:ZERODHA").getEncryptedAccessToken()).isNull();
 	}
 
 	@Test

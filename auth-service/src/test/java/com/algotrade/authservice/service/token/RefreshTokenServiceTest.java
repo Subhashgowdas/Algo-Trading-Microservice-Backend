@@ -17,8 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.algotrade.authservice.auth.config.JwtProperties;
-import com.algotrade.authservice.entiry.RefreshToken;
-import com.algotrade.authservice.entiry.User;
+import com.algotrade.authservice.entity.RefreshToken;
+import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.repository.RefreshTokenRepository;
 import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.service.jwt.JwtService;
@@ -124,7 +124,7 @@ class RefreshTokenServiceTest {
 		token.setTokenHash(HASH);
 		token.setUser(user);
 		token.setRevoked(revoked);
-		token.setExpiryDate(expiry);
+		token.setExpiresAt(expiry);
 		when(tokens.findByTokenHashForUpdate(HASH)).thenReturn(Optional.of(token));
 		return token;
 	}

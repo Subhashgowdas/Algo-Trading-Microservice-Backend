@@ -20,8 +20,7 @@ import com.algotrade.authservice.dto.LoginRequest;
 import com.algotrade.authservice.dto.RegisterCompleteRequest;
 import com.algotrade.authservice.dto.RegisterInitiateRequest;
 import com.algotrade.authservice.dto.ResetPasswordRequest;
-import com.algotrade.authservice.entiry.EntityStatus;
-import com.algotrade.authservice.entiry.User;
+import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.exception.EmailAlreadyExistsException;
 import com.algotrade.authservice.exception.InvalidOtpException;
 import com.algotrade.authservice.exception.InvalidRefreshTokenException;
@@ -182,7 +181,7 @@ public class AuthController {
 	public ResponseEntity<Map<String, String>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request,
 			HttpServletRequest httpRequest) {
 		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
-		boolean exists = userRepository.existsByEmailAndStatus(request.email(), EntityStatus.ACTV);
+		boolean exists = userRepository.existsByEmail(request.email());
 
 		if (!exists) {
 			return ResponseEntity.badRequest()

@@ -8,16 +8,12 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import com.algotrade.authservice.entiry.RefreshToken;
-import com.algotrade.authservice.entiry.User;
+import com.algotrade.authservice.entity.RefreshToken;
+import com.algotrade.authservice.entity.User;
 
 import jakarta.persistence.LockModeType;
 
-public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long>{
-
-	Optional<RefreshToken> findByUserId(Long userId);
-
-	void deleteByUserId(Long userId);
+public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long> {
 
 	Optional<RefreshToken> findByTokenHash(String tokenHash);
 
@@ -29,7 +25,8 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 	@Query("SELECT r FROM RefreshToken r WHERE r.tokenHash = :tokenHash")
 	Optional<RefreshToken> findByTokenHashForUpdate(@Param("tokenHash") String tokenHash);
 
+	/** Revokes every live token of the user (logout everywhere, reuse detection). */
 	@Modifying
-	@Query("UPDATE RefreshToken r SET r.revoked = true WHERE r.user = :user")
-	void revokeAllByUser(@Param("user") User user);
+	@Query("UPDATE RefreshToken r SET r.revoked = true WHERE r.user = :user AND r.revoked = false")
+	int revokeAllByUser(@Param("user") User user);
 }

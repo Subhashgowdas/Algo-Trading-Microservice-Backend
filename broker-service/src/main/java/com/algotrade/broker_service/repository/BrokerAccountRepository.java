@@ -5,7 +5,7 @@ import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 
-import com.algotrade.broker_service.entiry.BrokerAccount;
+import com.algotrade.broker_service.entity.BrokerAccount;
 
 /** Every query is scoped by user id, so one user can never read another user's account. */
 public interface BrokerAccountRepository extends JpaRepository<BrokerAccount, Long> {

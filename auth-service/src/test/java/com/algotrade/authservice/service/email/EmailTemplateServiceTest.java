@@ -19,8 +19,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.authservice.entiry.EmailTemplate;
-import com.algotrade.authservice.entiry.EntityStatus;
+import com.algotrade.authservice.entity.EmailTemplate;
+import com.algotrade.authservice.entity.EntityStatus;
 import com.algotrade.authservice.repository.EmailTemplateRepository;
 
 /** The Thymeleaf replacement: placeholders, escaping, strictness and caching. */
@@ -103,11 +103,11 @@ class EmailTemplateServiceTest {
 
 		service.render("REG_OTP", Map.of("otp", "1"));
 		service.render("REG_OTP", Map.of("otp", "2"));
-		verify(repository, times(1)).findByCodeAndStatus("REG_OTP", EntityStatus.ACTV);
+		verify(repository, times(1)).findByCodeAndStatus("REG_OTP", EntityStatus.ACTIVE);
 
 		now.set(now.get().plus(Duration.ofMinutes(6)));
 		service.render("REG_OTP", Map.of("otp", "3"));
-		verify(repository, times(2)).findByCodeAndStatus("REG_OTP", EntityStatus.ACTV);
+		verify(repository, times(2)).findByCodeAndStatus("REG_OTP", EntityStatus.ACTIVE);
 	}
 
 	private void stub(String subject, String body) {
@@ -115,6 +115,6 @@ class EmailTemplateServiceTest {
 		template.setCode("REG_OTP");
 		template.setSubject(subject);
 		template.setBody(body);
-		when(repository.findByCodeAndStatus(eq("REG_OTP"), eq(EntityStatus.ACTV))).thenReturn(Optional.of(template));
+		when(repository.findByCodeAndStatus(eq("REG_OTP"), eq(EntityStatus.ACTIVE))).thenReturn(Optional.of(template));
 	}
 }
