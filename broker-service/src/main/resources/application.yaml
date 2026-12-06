@@ -24,8 +24,6 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
         format-sql: false
-  autoconfigure:
-    exclude: org.springframework.boot.security.autoconfigure.servlet.UserDetailsServiceAutoConfiguration
   # Virtual threads (Java 21+)
   threads:
     virtual:
@@ -47,18 +45,25 @@ spring:
 # ============================
 # Security
 # ============================
+algotrade:
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service             # must match auth-service app.jwt.issuer
+      audience: broker-service                   # must be in auth-service app.jwt.audiences
+      # auth-service's public keys; fetched on first use, cached, refreshed on key rotation
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}   # comma-separated
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
 app:
-  jwt:
-     public-key-path: ${JWT_PUBLIC_KEY_PATH}            # required; same public key as auth-service, e.g. file:../.secrets/jwt/public_pkcs8.pem
-     issuer: algotrade-auth-service               # must match the issuer in the tokens
   credentials:
     encryption:                                  # see CredentialEncryptionProperties (key rotation)
       active-key-id: ${CREDENTIALS_KEY_ID:1}
       keys:
         "1": ${CREDENTIALS_ENCRYPTION_KEY}       # required; openssl rand -base64 32. Losing it makes stored credentials unreadable
-
-  # CORS – same as auth-service
-  cors:
-    allowed-origins: http://localhost:3000
   brokerOauth:
      redirect-base-url: http://localhost:3000 # Change to https://companyName.com for prod

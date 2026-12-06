@@ -7,7 +7,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
-import com.algotrade.broker_service.security.AuthenticatedUser;
+import com.algotrade.security.AuthenticatedUser;
 
 /**
  * Who the current broker operation runs for.

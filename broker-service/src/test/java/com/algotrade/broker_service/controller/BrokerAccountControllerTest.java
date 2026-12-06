@@ -14,71 +14,82 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
-import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.algotrade.broker_service.dto.BrokerAccountView;
-import com.algotrade.broker_service.security.config.CorsConfig;
-import com.algotrade.broker_service.security.config.SecurityConfig;
+import com.algotrade.broker_service.security.config.BrokerSecurityConfig;
 import com.algotrade.broker_service.service.BrokerCatalogService;
 import com.algotrade.broker_service.service.CredentialService;
+import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
+import com.algotrade.security.AlgoTradeSecurityProperties;
+import com.algotrade.security.token.AccessTokenDecoders;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 
-import io.jsonwebtoken.JwtBuilder;
-import io.jsonwebtoken.Jwts;
-
-/** The broker accounts API behind the real security chain, with real signed tokens. */
-@WebMvcTest(BrokerAccountController.class)
-@Import({ SecurityConfig.class, CorsConfig.class })
+/** The broker accounts API behind the real security chain (the starter), with real signed tokens. */
+@WebMvcTest(controllers = BrokerAccountController.class, properties = {
+		"algotrade.security.jwt.issuer=" + BrokerAccountControllerTest.ISSUER,
+		"algotrade.security.jwt.audience=broker-service" })
+@ImportAutoConfiguration(AlgoTradeSecurityAutoConfiguration.class)
+@Import({ BrokerSecurityConfig.class, BrokerAccountControllerTest.Keys.class })
 class BrokerAccountControllerTest {
 
-	private static final String ISSUER = "algotrade-auth-service";
-	private static final KeyPair KEYS = generateKeys();
+	static final String ISSUER = "algotrade-auth-service";
+	private static final RSAKey KEY = generateKey();
+	private static final String ALL_SCOPES = "profile broker:read broker:trade";
 
 	@Autowired private MockMvc mockMvc;
 	@MockitoBean private CredentialService credentials;
 	@MockitoBean private BrokerCatalogService catalog;
 
-	@DynamicPropertySource
-	static void jwtProperties(DynamicPropertyRegistry registry) throws Exception {
-		Path pem = Files.createTempFile("jwt-public", ".pem");
-		pem.toFile().deleteOnExit();
-		Files.writeString(pem, "-----BEGIN PUBLIC KEY-----\n"
-				+ Base64.getMimeEncoder().encodeToString(KEYS.getPublic().getEncoded())
-				+ "\n-----END PUBLIC KEY-----\n", StandardCharsets.US_ASCII);
-		registry.add("app.jwt.public-key-path", () -> pem.toUri().toString());
-		registry.add("app.jwt.issuer", () -> ISSUER);
+	/** auth-service's published key set, as the starter would fetch it. */
+	@TestConfiguration
+	static class Keys {
+		@Bean
+		JwtDecoder jwtDecoder(AlgoTradeSecurityProperties properties) {
+			return AccessTokenDecoders.fromJwkSource(new ImmutableJWKSet<>(new JWKSet(KEY.toPublicJWK())),
+					properties.getJwt());
+		}
 	}
 
 	@Test
 	void noTokenIs401WithJsonBody() throws Exception {
 		mockMvc.perform(get("/api/v1/broker/accounts"))
 				.andExpect(status().isUnauthorized())
-				.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-				.andExpect(jsonPath("$.errorCode").value("AUTHENTICATION_REQUIRED"));
+				.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+				.andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
 	}
 
 	@Test
-	void retiredServiceTokenWithoutUserIdIs401() throws Exception {
-		String serviceToken = token().subject("broker-service").claim("service", true).compact();
+	void tokenWhoseSubjectIsNotAUserIdIs401() throws Exception {
+		String serviceToken = token(c -> c.subject("owner@example.com"));
 
 		mockMvc.perform(get("/api/v1/broker/accounts").header("Authorization", "Bearer " + serviceToken))
 				.andExpect(status().isUnauthorized());
@@ -87,15 +98,45 @@ class BrokerAccountControllerTest {
 
 	@Test
 	void expiredTokenIs401() throws Exception {
-		String expired = token().claim("uid", 7).expiration(new Date(System.currentTimeMillis() - 1000)).compact();
+		Instant past = Instant.now().minus(Duration.ofMinutes(10));
+		String expired = token(c -> c.issuedAt(past).expiresAt(past.plusSeconds(60)));
 
 		mockMvc.perform(get("/api/v1/broker/accounts").header("Authorization", "Bearer " + expired))
 				.andExpect(status().isUnauthorized());
 	}
 
 	@Test
+	void tokenForAnotherServiceIs401() throws Exception {
+		String other = token(c -> c.audience(List.of("prediction-service")));
+
+		mockMvc.perform(get("/api/v1/broker/accounts").header("Authorization", "Bearer " + other))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.code").value("INVALID_TOKEN"));
+	}
+
+	@Test
+	void readOnlyTokenCanListButNotChangeAccounts() throws Exception {
+		String readOnly = "Bearer " + token(c -> c.claim("scope", "profile broker:read"));
+
+		mockMvc.perform(get("/api/v1/broker/accounts").header("Authorization", readOnly))
+				.andExpect(status().isOk());
+		mockMvc.perform(delete("/api/v1/broker/accounts/zerodha").header("Authorization", readOnly))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+		verify(credentials, never()).deleteAccount(anyLong(), anyString());
+	}
+
+	@Test
+	void tokenWithoutBrokerScopesCannotReadEither() throws Exception {
+		String profileOnly = "Bearer " + token(c -> c.claim("scope", "profile"));
+
+		mockMvc.perform(get("/api/v1/broker/accounts").header("Authorization", profileOnly))
+				.andExpect(status().isForbidden());
+	}
+
+	@Test
 	void tokenFromAnotherIssuerIs401() throws Exception {
-		String foreign = token().issuer("someone-else").claim("uid", 7).compact();
+		String foreign = token(c -> c.issuer("someone-else"));
 
 		mockMvc.perform(get("/api/v1/broker/accounts").header("Authorization", "Bearer " + foreign))
 				.andExpect(status().isUnauthorized());
@@ -137,7 +178,9 @@ class BrokerAccountControllerTest {
 				.header("Authorization", userToken(7))
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"fields\":{}}"))
-				.andExpect(status().isBadRequest());
+				.andExpect(status().isBadRequest())
+				.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+				.andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
 	}
 
 	@Test
@@ -148,23 +191,34 @@ class BrokerAccountControllerTest {
 	}
 
 	private static String userToken(long userId) {
-		return "Bearer " + token().subject("owner@example.com").claim("uid", userId)
-				.claim("roles", List.of("ROLE_USER")).compact();
+		return "Bearer " + token(c -> c.subject(String.valueOf(userId)));
 	}
 
-	private static JwtBuilder token() {
-		return Jwts.builder()
+	/** A valid user token as auth-service issues it, then changed by {@code customizer}. */
+	private static String token(Consumer<JwtClaimsSet.Builder> customizer) {
+		Instant now = Instant.now();
+		JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
 				.issuer(ISSUER)
-				.issuedAt(new Date())
-				.expiration(new Date(System.currentTimeMillis() + 60_000))
-				.signWith(KEYS.getPrivate());
+				.audience(List.of("auth-service", "broker-service"))
+				.subject("7")
+				.issuedAt(now)
+				.expiresAt(now.plus(Duration.ofMinutes(5)))
+				.claim("email", "owner@example.com")
+				.claim("roles", List.of("ROLE_USER"))
+				.claim("scope", ALL_SCOPES);
+		customizer.accept(claims);
+		JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).type("at+jwt").keyId(KEY.getKeyID()).build();
+		return new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(KEY)))
+				.encode(JwtEncoderParameters.from(header, claims.build())).getTokenValue();
 	}
 
-	private static KeyPair generateKeys() {
+	private static RSAKey generateKey() {
 		try {
 			KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
 			generator.initialize(2048);
-			return generator.generateKeyPair();
+			KeyPair pair = generator.generateKeyPair();
+			return new RSAKey.Builder((RSAPublicKey) pair.getPublic()).privateKey((RSAPrivateKey) pair.getPrivate())
+					.keyID("test-key").build();
 		} catch (Exception ex) {
 			throw new IllegalStateException(ex);
 		}
