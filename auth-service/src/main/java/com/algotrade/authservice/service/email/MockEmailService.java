@@ -23,6 +23,10 @@ public class MockEmailService implements EmailService {
 	private static final Pattern TAG = Pattern.compile("<[^>]+>");
 	private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
+	public MockEmailService() {
+		log.warn("EMAIL_PROVIDER=mock: emails are written to this log and NOT sent. Local development only.");
+	}
+
 	@Override
 	public void sendEmail(String to, String subject, String body) {
 		log.info("MOCK EMAIL (not sent) | to: {} | subject: {} | text: {}", to, subject, toPlainText(body));

@@ -20,12 +20,12 @@ import org.junit.jupiter.api.Test;
 import com.algotrade.authservice.auth.config.AbuseProtectionProperties;
 import com.algotrade.authservice.auth.config.OtpProperties;
 import com.algotrade.authservice.exception.TooManyRequestsException;
+import com.algotrade.authservice.service.email.EmailDispatcher;
 import com.algotrade.authservice.service.email.EmailTemplateService;
 import com.algotrade.authservice.service.ratelimit.InMemoryRateLimiter;
 import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.common.cache.CacheKeyPrefix;
 import com.algotrade.common.cache.CacheService;
-import com.algotrade.common.email.EmailService;
 
 /** Auth review C4 (code brute force), M5 (send limit) and L2 (hashed, constant-time codes). */
 class OtpServiceImplTest {
@@ -47,7 +47,7 @@ class OtpServiceImplTest {
 
 		AbuseProtectionProperties limits = new AbuseProtectionProperties(20, Duration.ofMinutes(5), 5, 20,
 				Duration.ofMinutes(15), 5, Duration.ofMinutes(30), 30, Duration.ofMinutes(15));
-		service = new OtpServiceImpl(cache, generator, mock(EmailService.class), rateLimiter,
+		service = new OtpServiceImpl(cache, generator, mock(EmailDispatcher.class), rateLimiter,
 				new OtpProperties(), limits, templates);
 	}
 

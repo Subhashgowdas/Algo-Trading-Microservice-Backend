@@ -172,5 +172,5 @@ Access tokens last 15 minutes, refresh tokens 7 days, registration and reset cod
 | `Port 8081 was already in use` | An old instance is still running: stop it (`netstat -ano \| findstr :8081`, then `taskkill /PID <pid> /F`) |
 | `Could not find artifact com.algotrade:...` | Shared libraries not installed: run the build script (step 3) |
 | SMTP login error at startup | Wrong Gmail app password, or use `EMAIL_PROVIDER=mock` locally |
-| 429 `TOO_MANY_REQUESTS` while testing login | Too many wrong passwords. Wait 15 minutes, or clear all login locks (Git Bash): `redis-cli --scan --pattern 'auth:rl:login:*' \| xargs -r redis-cli del`. Keys name accounts by a fingerprint, not the email |
+| 429 `TOO_MANY_REQUESTS` while testing login | Too many wrong passwords. Wait 15 minutes, or clear all login locks (Git Bash): `redis-cli keys 'auth:rl:login:*' \| tr -d '\r' \| xargs -r redis-cli del`. Keys name accounts by a fingerprint, not the email |
 | `Binding to target ...AlgoTradeSecurityProperties failed`, value `${CORS_ALLOWED_ORIGINS}` | `prod` profile without `CORS_ALLOWED_ORIGINS`: set it, or unset `SPRING_PROFILES_ACTIVE` locally |

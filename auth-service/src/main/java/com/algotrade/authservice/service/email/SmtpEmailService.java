@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import com.algotrade.common.email.EmailService;
+import com.algotrade.common.exception.EmailSendException;
 
 import jakarta.mail.internet.MimeMessage;
 
@@ -40,10 +41,10 @@ public class SmtpEmailService implements EmailService {
 			helper.setSubject(subject);
 			helper.setText(body, true); // HTML content
 			mailSender.send(message);
-			log.info("Email sent to {} with subject '{}'", to, subject);
+			log.info("Email sent to {} with subject '{}'", EmailDispatcher.mask(to), subject);
 		} catch (Exception e) {
-			log.error("Failed to send email to {}", to, e);
-			throw new RuntimeException("Email sending failed", e);
+			// EmailDispatcher logs it and retries
+			throw new EmailSendException("SMTP send failed: " + e.getMessage(), e);
 		}
 	}
 }

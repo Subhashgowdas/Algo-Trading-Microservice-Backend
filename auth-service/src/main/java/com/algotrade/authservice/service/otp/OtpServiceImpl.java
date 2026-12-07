@@ -16,12 +16,12 @@ import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.authservice.auth.config.AbuseProtectionProperties;
 import com.algotrade.authservice.auth.config.OtpProperties;
 import com.algotrade.authservice.exception.TooManyRequestsException;
+import com.algotrade.authservice.service.email.EmailDispatcher;
 import com.algotrade.authservice.service.email.EmailTemplateService;
 import com.algotrade.authservice.service.ratelimit.RateLimiter;
 import com.algotrade.authservice.service.ratelimit.RateLimiter.Decision;
 import com.algotrade.common.cache.CacheKeyPrefix;
 import com.algotrade.common.cache.CacheService;
-import com.algotrade.common.email.EmailService;
 
 /**
  * Registration and password-reset codes.
@@ -62,7 +62,7 @@ public class OtpServiceImpl implements OtpService {
 
 	private final CacheService cacheService;
 	private final OtpGenerator otpGenerator;
-	private final EmailService emailService;
+	private final EmailDispatcher emailDispatcher;
 	private final RateLimiter rateLimiter;
 	private final OtpProperties otpProperties;
 	private final AbuseProtectionProperties abuseLimits;
@@ -70,14 +70,14 @@ public class OtpServiceImpl implements OtpService {
 
 	public OtpServiceImpl(CacheService cacheService,
 			OtpGenerator otpGenerator,
-			EmailService emailService,
+			EmailDispatcher emailDispatcher,
 			RateLimiter rateLimiter,
 			OtpProperties otpProperties,
 			AbuseProtectionProperties abuseLimits,
 			EmailTemplateService emailTemplateService) {
 		this.cacheService = cacheService;
 		this.otpGenerator = otpGenerator;
-		this.emailService = emailService;
+		this.emailDispatcher = emailDispatcher;
 		this.rateLimiter = rateLimiter;
 		this.otpProperties = otpProperties;
 		this.abuseLimits = abuseLimits;
@@ -124,7 +124,7 @@ public class OtpServiceImpl implements OtpService {
 				purpose.templateVariable, code,
 				"expiryMinutes", codeTtl.toMinutes());
 		EmailTemplateService.RenderedEmail rendered = emailTemplateService.render(purpose.template, model);
-		emailService.sendEmail(email, rendered.subject(), rendered.body());
+		emailDispatcher.dispatch(email, rendered.subject(), rendered.body()); // sent in the background
 	}
 
 	private boolean verify(Purpose purpose, String email, String code) {

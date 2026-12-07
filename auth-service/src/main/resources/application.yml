@@ -72,6 +72,11 @@ app:
       code-endpoint-per-ip-window: 15m
   email:
     provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; dev profile default)
+    delivery:                                  # background sending; defaults shown, see EmailDeliveryProperties
+      sender-threads: 2
+      queue-capacity: 100                      # full queue -> 503 EMAIL_UNAVAILABLE
+      max-attempts: 3
+      retry-delay: 2s                          # doubles per retry
   otp:                                         # see OtpProperties
     length: 6
     ttl-seconds: 300                           # registration code valid for 5 minutes
