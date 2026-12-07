@@ -7,6 +7,10 @@ server:
 spring:
   application:
     name: broker-service
+  profiles:
+    # dev (application-dev.yaml) when SPRING_PROFILES_ACTIVE is not set: local defaults.
+    # Deployed environments set SPRING_PROFILES_ACTIVE=prod and get only this file's strict settings.
+    default: dev
   config:
     # Local development: secrets live in broker-service/.env (git-ignored, see .env.example).
     # Real environment variables always take precedence over this file.
@@ -19,11 +23,10 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    open-in-view: false                          # no lazy loading after the transaction
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
-        format-sql: false
   # Virtual threads (Java 21+)
   threads:
     virtual:
@@ -36,12 +39,6 @@ spring:
       port: ${REDIS_PORT:6379}
       timeout: 2000ms
 
-  # Optional – if you later add JDBC / TimescaleDB
-  # datasource:
-  #   url: jdbc:postgresql://localhost:5432/broker_data
-  #   username: postgres
-  #   password: postgres
-
 # ============================
 # Security
 # ============================
@@ -53,7 +50,7 @@ algotrade:
       # auth-service's public keys; fetched on first use, cached, refreshed on key rotation
       jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
     cors:
-      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}   # comma-separated
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
 
 logging:
   pattern:
@@ -67,4 +64,13 @@ app:
         "1": ${CREDENTIALS_ENCRYPTION_KEY}       # required; openssl rand -base64 32. Losing it makes stored credentials unreadable
   brokerOauth:
     # Frontend address; a broker login returns to <this>/<BROKER>/callback (must match the broker app's redirect URL)
-    redirect-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}
+    redirect-base-url: ${FRONTEND_BASE_URL}      # required; dev profile: http://localhost:3000
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true                            # /actuator/health/liveness and /actuator/health/readiness
+      group:
+        readiness:
+          include: readinessState,db,redis       # take no traffic without the database and Redis

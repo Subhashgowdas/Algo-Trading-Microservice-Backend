@@ -45,10 +45,18 @@ import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
 import com.algotrade.authservice.service.token.RefreshTokenService;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 
+import org.springframework.test.context.ActiveProfiles;
+
 import jakarta.servlet.http.Cookie;
 
-/** Auth review H1, H3, H4: login protection, logout that always works, Secure cookie. */
-@WebMvcTest(controllers = AuthController.class, properties = "JWT_PRIVATE_KEY_PATH=file:not-used-by-this-test.pem")
+/**
+ * Auth review H1, H3, H4: login protection, logout that always works, Secure cookie.
+ * Runs with the prod profile: the cookie and CORS settings under test are the deployed ones.
+ */
+@WebMvcTest(controllers = AuthController.class, properties = {
+		"JWT_PRIVATE_KEY_PATH=file:not-used-by-this-test.pem",
+		"CORS_ALLOWED_ORIGINS=https://app.example.com" })
+@ActiveProfiles("prod")
 @ImportAutoConfiguration(AlgoTradeSecurityAutoConfiguration.class) // the real filter chain and error format
 @Import(RefreshTokenCookies.class)
 @EnableConfigurationProperties({JwtProperties.class, OtpProperties.class})

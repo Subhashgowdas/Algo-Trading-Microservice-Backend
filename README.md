@@ -53,19 +53,26 @@ openssl rand -base64 32        # paste into broker-service/.env as CREDENTIALS_E
 | --- | --- | --- | --- |
 | `AUTH_DB_PASSWORD` | auth | yes | your PostgreSQL password |
 | `JWT_PRIVATE_KEY_PATH` | auth | yes | `file:../.secrets/jwt/private_pkcs8.pem` (from step 2.1) |
-| `EMAIL_PROVIDER` | auth | no (default `smtp`) | `mock`: codes are logged instead of emailed |
+| `EMAIL_PROVIDER` | auth | no (dev: `mock`, prod: `smtp`) | `mock`: codes are logged instead of emailed |
 | `MAIL_USERNAME`, `MAIL_PASSWORD` | auth | only when `EMAIL_PROVIDER=smtp` | Gmail address + Gmail app password |
-| `AUTH_COOKIE_SECURE` | auth | no (default `true`) | `false` (local http only) |
+| `AUTH_COOKIE_SECURE` | auth | no (dev: `false`, prod: `true`) | leave unset |
 | `BROKER_DB_PASSWORD` | broker | yes | your PostgreSQL password |
 | `CREDENTIALS_ENCRYPTION_KEY` | broker | yes | `openssl rand -base64 32`; never change it once credentials are saved |
 | `AUTH_DB_URL`, `BROKER_DB_URL`, `*_DB_USERNAME` | both | no | defaults: `localhost:5432`, user `postgres` |
 | `REDIS_HOST`, `REDIS_PORT` | both | no | defaults: `localhost`, `6379` |
-| `CORS_ALLOWED_ORIGINS` | both | no | default `http://localhost:3000` |
+| `CORS_ALLOWED_ORIGINS` | both | prod only | dev default `http://localhost:3000`; prod: e.g. `https://app.example.com` |
 | `AUTH_JWKS_URI` | broker | no | default `http://localhost:8081/.well-known/jwks.json` |
-| `FRONTEND_BASE_URL` | broker | no | default `http://localhost:3000` (Zerodha login returns to `<this>/ZERODHA/callback`) |
+| `FRONTEND_BASE_URL` | broker | prod only | dev default `http://localhost:3000` (Zerodha login returns to `<this>/ZERODHA/callback`) |
 | `JWT_PREVIOUS_PUBLIC_KEY_PATHS` | auth | only while rotating keys | printed by `scripts/generate-jwt-keys.sh --rotate` |
 
+| `SPRING_PROFILES_ACTIVE` | both | deployments only | leave unset locally (= `dev`); `prod` in every deployment |
+
 A real environment variable overrides the same name in `.env`. Each service reads `.env` from the folder it is started in.
+
+**Profiles.** With no `SPRING_PROFILES_ACTIVE`, both services run the `dev` profile (`application-dev.yml`): mock email,
+non-`Secure` refresh cookie, localhost CORS and frontend URL, every SQL statement in the log. A deployment sets
+`SPRING_PROFILES_ACTIVE=prod`, which leaves only the strict settings of `application.yml`; the service then refuses to start
+until `CORS_ALLOWED_ORIGINS` (both) and `FRONTEND_BASE_URL` (broker) are set.
 
 **2.4 Frontend packages:**
 
@@ -99,6 +106,8 @@ cd ../Algo-Trading-Microservice-Frontend/auth-frontend && npm run dev   # http:/
 
 From an IDE, run `AuthServiceApplication` / `BrokerServiceApplication` with the working directory set to the service folder.
 Ready when both return `{"status":"UP"}`: http://localhost:8081/actuator/health and http://localhost:8082/actuator/health.
+For load balancers and containers: `/actuator/health/liveness` (the process is alive) and `/actuator/health/readiness`
+(also checks the database and Redis; DOWN means: send no traffic).
 
 ## 5. Manual test
 
@@ -140,7 +149,7 @@ curl -s -b cookies.txt -X POST localhost:8081/api/auth/logout
 | --- | --- |
 | Call without a token | 401, `"code":"AUTHENTICATION_REQUIRED"`, header `WWW-Authenticate: Bearer` |
 | Expired or tampered token | 401, `"code":"INVALID_TOKEN"` |
-| Wrong password | 401, `"code":"INVALID_CREDENTIALS"`; 5 failures in 15 minutes locks the email for a while |
+| Wrong password | 401, `"code":"INVALID_CREDENTIALS"`. 5 failures from one IP lock that IP out of the account for 15 minutes; 20 from any IPs lock the account |
 | Email already registered | 409, `"code":"EMAIL_ALREADY_REGISTERED"` |
 | Too many requests | 429, `"code":"TOO_MANY_REQUESTS"`, `Retry-After` header |
 | Any error | `application/problem+json` with `code`, `detail`, `requestId`; the same id is in the `X-Request-Id` header and in the service log line, e.g. `[8e484734-...]` |
@@ -163,3 +172,5 @@ Access tokens last 15 minutes, refresh tokens 7 days, registration and reset cod
 | `Port 8081 was already in use` | An old instance is still running: stop it (`netstat -ano \| findstr :8081`, then `taskkill /PID <pid> /F`) |
 | `Could not find artifact com.algotrade:...` | Shared libraries not installed: run the build script (step 3) |
 | SMTP login error at startup | Wrong Gmail app password, or use `EMAIL_PROVIDER=mock` locally |
+| 429 `TOO_MANY_REQUESTS` while testing login | Too many wrong passwords. Wait 15 minutes, or clear all login locks (Git Bash): `redis-cli --scan --pattern 'auth:rl:login:*' \| xargs -r redis-cli del`. Keys name accounts by a fingerprint, not the email |
+| `Binding to target ...AlgoTradeSecurityProperties failed`, value `${CORS_ALLOWED_ORIGINS}` | `prod` profile without `CORS_ALLOWED_ORIGINS`: set it, or unset `SPRING_PROFILES_ACTIVE` locally |

@@ -1,0 +1,16 @@
+# Local development profile: the default when SPRING_PROFILES_ACTIVE is not set.
+# Only conveniences that are unsafe or unhelpful in a deployment belong here; values in .env
+# or real environment variables still win.
+
+algotrade:
+  security:
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
+
+app:
+  brokerOauth:
+    redirect-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}
+
+logging:
+  level:
+    org.hibernate.SQL: debug                     # every SQL statement, with the request id

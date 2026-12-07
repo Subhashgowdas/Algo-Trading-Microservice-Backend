@@ -8,6 +8,10 @@ server:
 spring:
   application:
     name: auth-service
+  profiles:
+    # dev (application-dev.yml) when SPRING_PROFILES_ACTIVE is not set: local defaults.
+    # Deployed environments set SPRING_PROFILES_ACTIVE=prod and get only this file's strict settings.
+    default: dev
   config:
     # Local development: secrets live in auth-service/.env (git-ignored, see .env.example).
     # Real environment variables always take precedence over this file.
@@ -20,11 +24,10 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    open-in-view: false                        # no lazy loading after the transaction; services load what they need
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
-        format_sql: false
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -54,7 +57,7 @@ app:
     refresh-token-ttl: 7d
   auth:
     refresh-cookie:
-      secure: ${AUTH_COOKIE_SECURE:true}       # false only for local http development
+      secure: ${AUTH_COOKIE_SECURE:true}       # dev profile: false (local http)
     refresh-grace: 10s                         # a rotated refresh token still works this long (parallel tabs)
   security:
     abuse:                                     # defaults shown; see AbuseProtectionProperties
@@ -68,12 +71,11 @@ app:
       code-endpoint-per-ip: 30
       code-endpoint-per-ip-window: 15m
   email:
-    provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; local use only)
-  otp:
-    ttl: 300                     # seconds a registration/reset code stays valid (5 minutes)
+    provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; dev profile default)
+  otp:                                         # see OtpProperties
     length: 6
-  rate-limit:
-    register-initiate: 3
+    ttl-seconds: 300                           # registration code valid for 5 minutes
+    reset-token-ttl-seconds: 900               # password-reset code valid for 15 minutes
 
 algotrade:
   security:                                    # algotrade-security-starter
@@ -89,13 +91,20 @@ algotrade:
       - /api/auth/reset-password
       - /.well-known/jwks.json                 # public keys for other services
     cors:
-      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}   # comma-separated
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}  # required (comma-separated); dev profile: http://localhost:3000
 
 logging:
   pattern:
     correlation: "[%X{requestId:-}] "          # X-Request-Id in every log line
 
 management:
+  endpoint:
+    health:
+      probes:
+        enabled: true                          # /actuator/health/liveness and /actuator/health/readiness
+      group:
+        readiness:
+          include: readinessState,db,redis     # take no traffic without the database and Redis
   health:
     mail:
       # Off: it logs in to SMTP on every health probe, and an email outage must not take

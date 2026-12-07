@@ -11,6 +11,7 @@ import org.springframework.validation.annotation.Validated;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 
 /**
  * {@code algotrade.security.*}: the same few lines in every service.
@@ -134,8 +135,17 @@ public class AlgoTradeSecurityProperties {
 
 	public static class Cors {
 
+		/**
+		 * An origin is scheme, host and optional port, no path. Rejecting anything else also catches
+		 * an unset variable: property binding leaves {@code ${CORS_ALLOWED_ORIGINS}} as literal text,
+		 * which would otherwise start a service that silently blocks every browser call.
+		 */
+		static final String ORIGIN = "https?://(\\[[0-9A-Fa-f:.]+]|[A-Za-z0-9.-]+)(:\\d{1,5})?";
+
 		/** Browser origins allowed to call this service. Empty: no cross-origin calls. */
-		private List<String> allowedOrigins = new ArrayList<>();
+		private List<@Pattern(regexp = ORIGIN,
+				message = "must be an origin such as https://app.example.com (scheme, host, optional port; no path)")
+				String> allowedOrigins = new ArrayList<>();
 
 		public List<String> getAllowedOrigins() {
 			return allowedOrigins;
