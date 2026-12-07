@@ -35,6 +35,8 @@ import com.algotrade.common.email.EmailService;
  *   <li>Codes are stored as a SHA-256 hash and compared in constant time.</li>
  * </ul>
  * These checks fail closed: if Redis is down there is no code to check anyway.
+ * <p>
+ * Redis keys name the email by {@link EmailAddresses#fingerprint}, never the address itself.
  */
 @Service
 public class OtpServiceImpl implements OtpService {
@@ -108,14 +110,15 @@ public class OtpServiceImpl implements OtpService {
 
 	private void send(Purpose purpose, String email, int maxSends, Duration sendWindow, Duration codeTtl) {
 		String normalized = normalize(email);
-		Decision sends = rateLimiter.tryAcquire("code-send:" + purpose.id + ":" + normalized, maxSends, sendWindow);
+		String key = EmailAddresses.fingerprint(normalized);
+		Decision sends = rateLimiter.tryAcquire("code-send:" + purpose.id + ":" + key, maxSends, sendWindow);
 		if (!sends.allowed()) {
 			throw new TooManyRequestsException("Too many codes requested. Please wait before trying again.",
 					sends.retryAfter());
 		}
 
 		String code = otpGenerator.generate(otpProperties.getLength());
-		cacheService.set(purpose.storePrefix + normalized, hash(normalized, code), codeTtl.toSeconds(), TimeUnit.SECONDS);
+		cacheService.set(purpose.storePrefix + key, hash(normalized, code), codeTtl.toSeconds(), TimeUnit.SECONDS);
 
 		Map<String, Object> model = Map.of(
 				purpose.templateVariable, code,
@@ -126,9 +129,10 @@ public class OtpServiceImpl implements OtpService {
 
 	private boolean verify(Purpose purpose, String email, String code) {
 		String normalized = normalize(email);
-		String storeKey = purpose.storePrefix + normalized;
+		String key = EmailAddresses.fingerprint(normalized);
+		String storeKey = purpose.storePrefix + key;
 
-		Decision attempt = rateLimiter.tryAcquire("code-verify:" + purpose.id + ":" + normalized,
+		Decision attempt = rateLimiter.tryAcquire("code-verify:" + purpose.id + ":" + key,
 				abuseLimits.codeVerifyAttempts(), abuseLimits.codeVerifyWindow());
 		if (!attempt.allowed()) {
 			cacheService.delete(storeKey);
@@ -146,7 +150,7 @@ public class OtpServiceImpl implements OtpService {
 				hash(normalized, code).getBytes(StandardCharsets.US_ASCII));
 		if (matches) {
 			cacheService.delete(storeKey);
-			rateLimiter.reset("code-verify:" + purpose.id + ":" + normalized);
+			rateLimiter.reset("code-verify:" + purpose.id + ":" + key);
 		}
 		return matches;
 	}

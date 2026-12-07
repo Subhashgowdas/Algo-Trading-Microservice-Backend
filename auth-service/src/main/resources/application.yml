@@ -1,5 +1,9 @@
 server:
   port: 8081
+  # Behind a load balancer or Nginx, take the client IP from X-Forwarded-For (rate limits are per
+  # client). Tomcat only trusts that header from private-network and loopback addresses, so a
+  # client on the internet cannot fake its IP.
+  forward-headers-strategy: native
 
 spring:
   application:
@@ -56,7 +60,8 @@ app:
     abuse:                                     # defaults shown; see AbuseProtectionProperties
       login-per-ip: 20
       login-per-ip-window: 5m
-      login-failures-per-email: 5
+      login-failures-per-client: 5             # wrong passwords per account from one IP
+      login-failures-per-email: 20             # wrong passwords per account from all IPs
       login-failure-window: 15m
       code-verify-attempts: 5
       code-verify-window: 30m

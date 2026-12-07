@@ -130,10 +130,10 @@ public class AuthController {
 		User user = userRepository.findByEmail(request.email()).orElse(null);
 		// Same bcrypt cost whether or not the account exists, so timing reveals nothing.
 		if (!passwordVerifier.matches(request.password(), user == null ? null : user.getPassword())) {
-			abuseProtection.recordLoginFailure(request.email());
+			abuseProtection.recordLoginFailure(request.email(), httpRequest.getRemoteAddr());
 			throw new BadCredentialsException(INVALID_CREDENTIALS);
 		}
-		abuseProtection.recordLoginSuccess(request.email());
+		abuseProtection.recordLoginSuccess(request.email(), httpRequest.getRemoteAddr());
 
 		String accessToken = accessTokens.issue(user);
 		refreshTokenCookies.set(response, refreshTokenService.createRefreshToken(user));
@@ -211,7 +211,7 @@ public class AuthController {
 
 		// Force logout everywhere and clear any login lockout for the account.
 		refreshTokenService.revokeAllUserTokens(user);
-		abuseProtection.recordLoginSuccess(request.email());
+		abuseProtection.recordLoginSuccess(request.email(), httpRequest.getRemoteAddr());
 
 		return ResponseEntity.ok(Map.of("message", "Password has been reset successfully."));
 	}

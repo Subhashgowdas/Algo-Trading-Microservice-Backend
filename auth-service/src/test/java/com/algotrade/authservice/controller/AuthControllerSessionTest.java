@@ -98,7 +98,7 @@ class AuthControllerSessionTest {
 				.andExpect(jsonPath("$.requestId").isNotEmpty());
 
 		verify(passwordVerifier).matches(eq("correct horse battery"), isNull());
-		verify(abuseProtection).recordLoginFailure("owner@example.com");
+		verify(abuseProtection).recordLoginFailure("owner@example.com", "127.0.0.1");
 	}
 
 	@Test
@@ -131,7 +131,7 @@ class AuthControllerSessionTest {
 						containsString("refresh_token=refresh"), containsString("Secure"),
 						containsString("HttpOnly"), containsString("SameSite=Strict"))));
 
-		verify(abuseProtection).recordLoginSuccess("owner@example.com");
+		verify(abuseProtection).recordLoginSuccess("owner@example.com", "127.0.0.1");
 	}
 
 	@Test

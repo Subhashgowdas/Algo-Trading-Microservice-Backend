@@ -22,6 +22,7 @@ import com.algotrade.authservice.auth.config.OtpProperties;
 import com.algotrade.authservice.exception.TooManyRequestsException;
 import com.algotrade.authservice.service.email.EmailTemplateService;
 import com.algotrade.authservice.service.ratelimit.InMemoryRateLimiter;
+import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.common.cache.CacheKeyPrefix;
 import com.algotrade.common.cache.CacheService;
 import com.algotrade.common.email.EmailService;
@@ -31,6 +32,7 @@ class OtpServiceImplTest {
 
 	private static final String EMAIL = "Owner@Example.com";
 	private static final String CODE = "123456";
+	private static final String OWNER_KEY = EmailAddresses.fingerprint("owner@example.com");
 
 	private final MapCache cache = new MapCache();
 	private final InMemoryRateLimiter rateLimiter = new InMemoryRateLimiter();
@@ -43,7 +45,7 @@ class OtpServiceImplTest {
 		EmailTemplateService templates = mock(EmailTemplateService.class);
 		when(templates.render(anyString(), anyMap())).thenReturn(new EmailTemplateService.RenderedEmail("s", "b"));
 
-		AbuseProtectionProperties limits = new AbuseProtectionProperties(20, Duration.ofMinutes(5), 5,
+		AbuseProtectionProperties limits = new AbuseProtectionProperties(20, Duration.ofMinutes(5), 5, 20,
 				Duration.ofMinutes(15), 5, Duration.ofMinutes(30), 30, Duration.ofMinutes(15));
 		service = new OtpServiceImpl(cache, generator, mock(EmailService.class), rateLimiter,
 				new OtpProperties(), limits, templates);
@@ -53,8 +55,9 @@ class OtpServiceImplTest {
 	void codeIsStoredHashedNotInPlainText() {
 		service.sendOtp(EMAIL);
 
-		Object stored = cache.get(CacheKeyPrefix.AUTH_OTP + "owner@example.com").orElseThrow();
+		Object stored = cache.get(CacheKeyPrefix.AUTH_OTP + OWNER_KEY).orElseThrow();
 		assertThat(stored.toString()).hasSize(64).doesNotContain(CODE);
+		assertThat(cache.keys()).noneMatch(key -> key.contains("example.com"));
 	}
 
 	@Test
@@ -81,7 +84,7 @@ class OtpServiceImplTest {
 
 		assertThatThrownBy(() -> service.verifyResetToken(EMAIL, CODE))
 				.isInstanceOf(TooManyRequestsException.class);
-		assertThat(cache.get(CacheKeyPrefix.AUTH_RESET_OTP + "owner@example.com")).isEmpty();
+		assertThat(cache.get(CacheKeyPrefix.AUTH_RESET_OTP + OWNER_KEY)).isEmpty();
 	}
 
 	@Test
@@ -102,7 +105,7 @@ class OtpServiceImplTest {
 		service.verifyOtp(EMAIL, "000000");
 		service.verifyOtp(EMAIL, CODE);
 
-		assertThat(rateLimiter.count("code-verify:reg:owner@example.com")).isZero();
+		assertThat(rateLimiter.count("code-verify:reg:" + OWNER_KEY)).isZero();
 	}
 
 	@Test
@@ -124,5 +127,6 @@ class OtpServiceImplTest {
 		@Override public boolean exists(String key) { return values.containsKey(key); }
 		@Override public Long increment(String key) { throw new UnsupportedOperationException(); }
 		@Override public void expire(String key, long ttl, TimeUnit unit) { }
+		java.util.Set<String> keys() { return values.keySet(); }
 	}
 }
