@@ -39,6 +39,10 @@ psql -h localhost -U postgres -f "auth-service/scripts/SQL scripts/auth_service_
 psql -h localhost -U postgres -f "broker-service/scripts/SQL scripts/broker_service_db.sql"
 ```
 
+Re-run a script whenever its schema changes (the services start with `ddl-auto: validate` and stop
+on a mismatch). Latest change: `refresh_tokens` got `session_id`, `session_started_at`,
+`user_agent`, `ip_address` and `revoked_reason` (auth-service sessions API).
+
 The services check the schema at startup (`ddl-auto: validate`). After an entity change, re-run the script.
 
 **2.3 Env files.** Copy each template and fill in the REQUIRED values. `.env` files are git-ignored; never commit them.
@@ -139,6 +143,9 @@ TOKEN=$(curl -s -c cookies.txt -H 'Content-Type: application/json' \
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8081/api/users/me
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8082/api/v1/brokers
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8082/api/v1/broker/accounts
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8081/api/auth/sessions             # signed-in browsers
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" localhost:8081/api/auth/sessions/<sessionId>
+curl -s localhost:8081/v3/api-docs; curl -s localhost:8082/v3/api-docs              # OpenAPI specs (dev profile only)
 curl -s -b cookies.txt -c cookies.txt -X POST localhost:8081/api/auth/refresh   # new access token
 curl -s -b cookies.txt -X POST localhost:8081/api/auth/logout
 ```
@@ -153,7 +160,8 @@ curl -s -b cookies.txt -X POST localhost:8081/api/auth/logout
 | Email already registered | 409, `"code":"EMAIL_ALREADY_REGISTERED"` |
 | Too many requests | 429, `"code":"TOO_MANY_REQUESTS"`, `Retry-After` header |
 | Any error | `application/problem+json` with `code`, `detail`, `requestId`; the same id is in the `X-Request-Id` header and in the service log line, e.g. `[8e484734-...]` |
-| No broker connected yet | `GET /api/broker/credentials/ZERODHA` → 404 (the frontend shows the connect form) |
+| No broker connected yet | `GET /api/v1/broker/accounts` → `[]` (the frontend shows the connect form) |
+| Broker login callback with a missing, reused or foreign `state` | 400, `"code":"BROKER_LOGIN_STATE_INVALID"` (start the broker login again) |
 
 Access tokens last 15 minutes, refresh tokens 7 days, registration and reset codes 5 minutes.
 

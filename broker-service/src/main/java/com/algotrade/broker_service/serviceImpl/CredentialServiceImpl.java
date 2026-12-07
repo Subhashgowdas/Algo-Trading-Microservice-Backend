@@ -173,11 +173,11 @@ public class CredentialServiceImpl implements CredentialService {
 	// ------------------------------------------------------------------ broker session
 
 	@Override
-	public BrokerLoginUrlResponse loginUrl(long userId, String brokerCode) {
+	public BrokerLoginUrlResponse loginUrl(long userId, String brokerCode, String state) {
 		BrokerCredentials credentials = requireCredentials(userId, brokerCode);
 		BrokerAdapter adapter = adapters.getAdapter(credentials.brokerName());
 		return new BrokerLoginUrlResponse(
-				adapter.getAuthorizationUrl(credentials.apiKey(), credentials.redirectUrl()),
+				adapter.getAuthorizationUrl(credentials.apiKey(), credentials.redirectUrl(), state),
 				credentials.redirectUrl());
 	}
 
@@ -220,8 +220,8 @@ public class CredentialServiceImpl implements CredentialService {
 		evictAfterCommit(userId, code);
 	}
 
-	@Override
-	public String redirectUrl(String brokerCode) {
+	/** Where the broker returns after login: {@code <frontend>/<BROKER>/callback}. */
+	String redirectUrl(String brokerCode) {
 		return redirectBaseUrl + "/" + BrokerCatalogService.normalizeBrokerCode(brokerCode) + "/callback";
 	}
 

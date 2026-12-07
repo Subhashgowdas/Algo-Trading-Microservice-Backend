@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,6 +44,7 @@ import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.password.PasswordStrengthService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
 import com.algotrade.authservice.service.token.RefreshTokenService;
+import com.algotrade.authservice.service.token.RefreshTokenService.IssuedToken;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 
 import org.springframework.test.context.ActiveProfiles;
@@ -53,7 +55,7 @@ import jakarta.servlet.http.Cookie;
  * Auth review H1, H3, H4: login protection, logout that always works, Secure cookie.
  * Runs with the prod profile: the cookie and CORS settings under test are the deployed ones.
  */
-@WebMvcTest(controllers = AuthController.class, properties = {
+@WebMvcTest(controllers = { AuthController.class, SessionController.class }, properties = {
 		"JWT_PRIVATE_KEY_PATH=file:not-used-by-this-test.pem",
 		"CORS_ALLOWED_ORIGINS=https://app.example.com" })
 @ActiveProfiles("prod")
@@ -129,12 +131,14 @@ class AuthControllerSessionTest {
 		user.setId(7L);
 		when(userRepository.findByEmail("owner@example.com")).thenReturn(Optional.of(user));
 		when(passwordVerifier.matches("correct horse battery", "hash")).thenReturn(true);
-		when(accessTokens.issue(user)).thenReturn("access");
-		when(refreshTokenService.createRefreshToken(user)).thenReturn("refresh");
+		UUID session = UUID.fromString("3f2504e0-4f89-41d3-9a0c-0305e82c3301");
+		when(refreshTokenService.startSession(eq(user), any())).thenReturn(new IssuedToken(session, "refresh"));
+		when(accessTokens.issue(user, session)).thenReturn("access");
 
 		mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(LOGIN_BODY))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.accessToken").value("access"))
+				.andExpect(jsonPath("$.sessionId").value("3f2504e0-4f89-41d3-9a0c-0305e82c3301"))
 				.andExpect(header().string(HttpHeaders.SET_COOKIE, allOf(
 						containsString("refresh_token=refresh"), containsString("Secure"),
 						containsString("HttpOnly"), containsString("SameSite=Strict"))));
@@ -144,7 +148,7 @@ class AuthControllerSessionTest {
 
 	@Test
 	void refreshWithRejectedTokenReturns401AndClearsCookie() throws Exception {
-		when(refreshTokenService.rotate("old")).thenReturn(Optional.empty());
+		when(refreshTokenService.rotate(eq("old"), any())).thenReturn(Optional.empty());
 
 		mockMvc.perform(post("/api/auth/refresh").cookie(new Cookie("refresh_token", "old")))
 				.andExpect(status().isUnauthorized())
@@ -163,7 +167,17 @@ class AuthControllerSessionTest {
 		mockMvc.perform(post("/api/auth/logout-all"))
 				.andExpect(status().isUnauthorized())
 				.andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
-		verify(refreshTokenService, never()).revokeAllUserTokens(any());
+		verify(refreshTokenService, never()).revokeAllUserTokens(any(), any());
+	}
+
+	@Test
+	void sessionListAndEndSessionNeedAnAccessToken() throws Exception {
+		mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/auth/sessions"))
+				.andExpect(status().isUnauthorized());
+		mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+				.delete("/api/auth/sessions/3f2504e0-4f89-41d3-9a0c-0305e82c3301"))
+				.andExpect(status().isUnauthorized());
+		verify(refreshTokenService, never()).revokeSession(org.mockito.ArgumentMatchers.anyLong(), any());
 	}
 
 	@Test

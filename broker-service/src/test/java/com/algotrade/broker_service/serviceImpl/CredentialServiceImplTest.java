@@ -220,10 +220,11 @@ class CredentialServiceImplTest {
 	@Test
 	void loginUrlComesFromTheAdapter() {
 		service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-1234", "apiSecret", "secret"));
-		when(adapter.getAuthorizationUrl("key-1234", "http://localhost:3000/ZERODHA/callback"))
-				.thenReturn("https://kite.zerodha.com/connect/login?v=3&api_key=key-1234");
+		when(adapter.getAuthorizationUrl("key-1234", "http://localhost:3000/ZERODHA/callback", "state-1"))
+				.thenReturn("https://kite.zerodha.com/connect/login?v=3&api_key=key-1234&redirect_params=state%3Dstate-1");
 
-		assertThat(service.loginUrl(OWNER, "zerodha").loginUrl()).contains("api_key=key-1234");
+		assertThat(service.loginUrl(OWNER, "zerodha", "state-1").loginUrl())
+				.contains("api_key=key-1234").contains("state%3Dstate-1");
 	}
 
 	@Test

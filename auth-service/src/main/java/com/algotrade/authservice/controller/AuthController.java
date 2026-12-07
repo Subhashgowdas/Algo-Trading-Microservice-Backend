@@ -18,6 +18,7 @@ import com.algotrade.authservice.dto.LoginRequest;
 import com.algotrade.authservice.dto.RegisterCompleteRequest;
 import com.algotrade.authservice.dto.RegisterInitiateRequest;
 import com.algotrade.authservice.dto.ResetPasswordRequest;
+import com.algotrade.authservice.entity.RevokeReason;
 import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.exception.EmailAlreadyExistsException;
 import com.algotrade.authservice.exception.EmailNotRegisteredException;
@@ -31,7 +32,9 @@ import com.algotrade.authservice.security.token.AccessTokenIssuer;
 import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.password.PasswordStrengthService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
+import com.algotrade.authservice.service.token.ClientInfo;
 import com.algotrade.authservice.service.token.RefreshTokenService;
+import com.algotrade.authservice.service.token.RefreshTokenService.IssuedToken;
 import com.algotrade.authservice.service.token.RefreshTokenService.Rotation;
 import com.algotrade.security.AuthenticatedUser;
 
@@ -135,9 +138,8 @@ public class AuthController {
 		}
 		abuseProtection.recordLoginSuccess(request.email(), httpRequest.getRemoteAddr());
 
-		String accessToken = accessTokens.issue(user);
-		refreshTokenCookies.set(response, refreshTokenService.createRefreshToken(user));
-		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
+		IssuedToken session = refreshTokenService.startSession(user, ClientInfo.of(httpRequest));
+		return tokens(user, session, response);
 	}
 
 	@PostMapping("/refresh")
@@ -145,16 +147,19 @@ public class AuthController {
 		String rawToken = refreshTokenCookies.read(request)
 				.orElseThrow(() -> new InvalidRefreshTokenException("Refresh token not provided"));
 
-		Rotation rotation = refreshTokenService.rotate(rawToken).orElse(null);
+		Rotation rotation = refreshTokenService.rotate(rawToken, ClientInfo.of(request)).orElse(null);
 		if (rotation == null) {
 			refreshTokenCookies.clear(response);
 			throw new InvalidRefreshTokenException("Invalid or expired refresh token");
 		}
+		return tokens(rotation.user(), rotation.token(), response);
+	}
 
-		User user = rotation.user();
-		String accessToken = accessTokens.issue(user);
-		refreshTokenCookies.set(response, rotation.refreshToken());
-		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer"));
+	/** Access token in the body, refresh token in the HttpOnly cookie. */
+	private ResponseEntity<AuthResponse> tokens(User user, IssuedToken session, HttpServletResponse response) {
+		String accessToken = accessTokens.issue(user, session.sessionId());
+		refreshTokenCookies.set(response, session.refreshToken());
+		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer", session.sessionId()));
 	}
 
 	/**
@@ -171,7 +176,8 @@ public class AuthController {
 	@PostMapping("/logout-all")
 	public ResponseEntity<Map<String, String>> logoutAll(@AuthenticationPrincipal AuthenticatedUser caller,
 			HttpServletResponse response) {
-		userRepository.findById(caller.userId()).ifPresent(refreshTokenService::revokeAllUserTokens);
+		userRepository.findById(caller.userId())
+				.ifPresent(user -> refreshTokenService.revokeAllUserTokens(user, RevokeReason.LOGOUT_ALL));
 		refreshTokenCookies.clear(response);
 		return ResponseEntity.ok(Map.of("message", "All sessions have been revoked"));
 	}
@@ -210,7 +216,7 @@ public class AuthController {
 		userRepository.save(user);
 
 		// Force logout everywhere and clear any login lockout for the account.
-		refreshTokenService.revokeAllUserTokens(user);
+		refreshTokenService.revokeAllUserTokens(user, RevokeReason.PASSWORD_RESET);
 		abuseProtection.recordLoginSuccess(request.email(), httpRequest.getRemoteAddr());
 
 		return ResponseEntity.ok(Map.of("message", "Password has been reset successfully."));

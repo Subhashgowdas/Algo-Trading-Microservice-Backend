@@ -51,6 +51,12 @@ algotrade:
       jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
     cors:
       allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
+    public-paths:
+      - /v3/api-docs/**                          # OpenAPI spec; served only when springdoc.api-docs.enabled
+
+springdoc:
+  api-docs:
+    enabled: false                               # dev profile: true (the frontend generates its client from it)
 
 logging:
   pattern:

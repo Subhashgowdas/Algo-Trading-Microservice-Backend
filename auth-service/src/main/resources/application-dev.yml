@@ -14,6 +14,10 @@ algotrade:
     cors:
       allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
 
+springdoc:
+  api-docs:
+    enabled: true                              # http://localhost:8081/v3/api-docs
+
 logging:
   level:
     org.hibernate.SQL: debug                   # every SQL statement, with the request id

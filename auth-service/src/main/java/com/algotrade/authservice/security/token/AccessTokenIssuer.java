@@ -44,7 +44,10 @@ public class AccessTokenIssuer {
 		this.clock = clock;
 	}
 
-	public String issue(User user) {
+	/** Claim naming the signed-in session (OpenID Connect's {@code sid}), for audit and session checks. */
+	public static final String SESSION_ID = "sid";
+
+	public String issue(User user, UUID sessionId) {
 		Instant now = clock.instant();
 		JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).type(AccessTokenClaims.TYPE).keyId(keyId).build();
 		JwtClaimsSet claims = JwtClaimsSet.builder()
@@ -57,6 +60,7 @@ public class AccessTokenIssuer {
 				.claim(AccessTokenClaims.EMAIL, user.getEmail())
 				.claim(AccessTokenClaims.ROLES, List.of(user.getRole()))
 				.claim(AccessTokenClaims.SCOPE, String.join(" ", AccessScopes.forRole(user.getRole())))
+				.claim(SESSION_ID, sessionId.toString())
 				.build();
 		return encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
 	}

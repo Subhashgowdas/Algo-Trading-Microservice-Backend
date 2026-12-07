@@ -33,13 +33,12 @@ public interface CredentialService {
 	 */
 	BrokerCredentials getActiveCredentials(long userId, String brokerCode);
 
-	BrokerLoginUrlResponse loginUrl(long userId, String brokerCode);
+	/** The broker's login page; {@code state} must come back with the request token. */
+	BrokerLoginUrlResponse loginUrl(long userId, String brokerCode, String state);
 
 	/** Exchanges the broker's one-time request token for a session and stores it. */
 	BrokerAccountView connectSession(long userId, String brokerCode, String requestToken);
 
 	/** Forgets the broker session (after a broker logout or a rejected token). */
 	void clearSession(long userId, String brokerCode);
-
-	String redirectUrl(String brokerCode);
 }

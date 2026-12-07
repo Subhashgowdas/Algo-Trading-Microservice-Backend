@@ -78,6 +78,9 @@ public enum ErrorCode {
 	/** The daily access token has expired (typically resets at 6:00 AM IST) */
 	SESSION_EXPIRED(Category.AUTH, 401, false, false),
 
+	/** The broker login's state is missing, unknown, expired, reused or from another user: start the login again */
+	BROKER_LOGIN_STATE_INVALID(Category.AUTH, 400, false, false),
+
 	/** Invalid TOTP or 2FA failure during automated login */
 	INVALID_TOTP(Category.AUTH, 401, false, false),
 

@@ -9,6 +9,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -43,9 +46,13 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.algotrade.broker_service.dto.BrokerAccountView;
+import com.algotrade.broker_service.dto.BrokerLoginUrlResponse;
 import com.algotrade.broker_service.security.config.BrokerSecurityConfig;
 import com.algotrade.broker_service.service.BrokerCatalogService;
+import com.algotrade.broker_service.service.BrokerLoginStateService;
 import com.algotrade.broker_service.service.CredentialService;
+import com.algotrade.broker_service.exception.BrokerException;
+import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 import com.algotrade.security.AlgoTradeSecurityProperties;
 import com.algotrade.security.token.AccessTokenDecoders;
@@ -68,6 +75,7 @@ class BrokerAccountControllerTest {
 	@Autowired private MockMvc mockMvc;
 	@MockitoBean private CredentialService credentials;
 	@MockitoBean private BrokerCatalogService catalog;
+	@MockitoBean private BrokerLoginStateService loginStates;
 
 	/** auth-service's published key set, as the starter would fetch it. */
 	@TestConfiguration
@@ -77,6 +85,48 @@ class BrokerAccountControllerTest {
 			return AccessTokenDecoders.fromJwkSource(new ImmutableJWKSet<>(new JWKSet(KEY.toPublicJWK())),
 					properties.getJwt());
 		}
+	}
+
+	@Test
+	void loginUrlStartsALoginWithAFreshState() throws Exception {
+		when(loginStates.issue(7L, "zerodha")).thenReturn("state-1");
+		when(credentials.loginUrl(7L, "zerodha", "state-1")).thenReturn(new BrokerLoginUrlResponse(
+				"https://kite.zerodha.com/connect/login?v=3&api_key=k&redirect_params=state%3Dstate-1",
+				"http://localhost:3000/ZERODHA/callback"));
+
+		mockMvc.perform(get("/api/v1/broker/accounts/zerodha/login-url").header("Authorization", "Bearer " + token(c -> {})))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.loginUrl", Matchers.containsString("state%3Dstate-1")));
+	}
+
+	@Test
+	void sessionWithoutStateIsRejectedBeforeTheBrokerIsCalled() throws Exception {
+		mockMvc.perform(post("/api/v1/broker/accounts/zerodha/session").header("Authorization", "Bearer " + token(c -> {}))
+				.contentType(MediaType.APPLICATION_JSON).content("{\"requestToken\":\"rt\"}"))
+				.andExpect(status().isBadRequest());
+		verify(credentials, never()).connectSession(anyLong(), anyString(), anyString());
+	}
+
+	@Test
+	void sessionWithAForeignOrUsedStateIsRejected() throws Exception {
+		doThrow(BrokerException.builder(ErrorCode.BROKER_LOGIN_STATE_INVALID, "Start the broker login again.")
+				.brokerCode("ZERODHA").build()).when(loginStates).consume(7L, "zerodha", "stolen");
+
+		mockMvc.perform(post("/api/v1/broker/accounts/zerodha/session").header("Authorization", "Bearer " + token(c -> {}))
+				.contentType(MediaType.APPLICATION_JSON).content("{\"requestToken\":\"rt\",\"state\":\"stolen\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.code").value("BROKER_LOGIN_STATE_INVALID"));
+		verify(credentials, never()).connectSession(anyLong(), anyString(), anyString());
+	}
+
+	@Test
+	void sessionChecksTheStateThenConnects() throws Exception {
+		mockMvc.perform(post("/api/v1/broker/accounts/zerodha/session").header("Authorization", "Bearer " + token(c -> {}))
+				.contentType(MediaType.APPLICATION_JSON).content("{\"requestToken\":\"rt\",\"state\":\"state-1\"}"))
+				.andExpect(status().isOk());
+		var order = inOrder(loginStates, credentials);
+		order.verify(loginStates).consume(7L, "zerodha", "state-1");
+		order.verify(credentials).connectSession(7L, "zerodha", "rt");
 	}
 
 	@Test

@@ -19,6 +19,7 @@ import com.algotrade.broker_service.dto.BrokerSummary;
 import com.algotrade.broker_service.dto.SaveCredentialsRequest;
 import com.algotrade.broker_service.service.BrokerCatalogService;
 import com.algotrade.broker_service.service.BrokerExecutionContext;
+import com.algotrade.broker_service.service.BrokerLoginStateService;
 import com.algotrade.broker_service.service.CredentialService;
 
 import jakarta.validation.Valid;
@@ -35,10 +36,13 @@ public class BrokerAccountController {
 
 	private final BrokerCatalogService catalog;
 	private final CredentialService credentials;
+	private final BrokerLoginStateService loginStates;
 
-	public BrokerAccountController(BrokerCatalogService catalog, CredentialService credentials) {
+	public BrokerAccountController(BrokerCatalogService catalog, CredentialService credentials,
+			BrokerLoginStateService loginStates) {
 		this.catalog = catalog;
 		this.credentials = credentials;
+		this.loginStates = loginStates;
 	}
 
 	/** Supported brokers and the credential form each one needs. */
@@ -65,17 +69,26 @@ public class BrokerAccountController {
 		return ResponseEntity.noContent().build();
 	}
 
-	/** The broker's login page for the daily session. */
+	/**
+	 * The broker's login page for the daily session. Each call starts a new login with its own
+	 * {@code state}, valid for 10 minutes and usable once.
+	 */
 	@GetMapping("/broker/accounts/{broker}/login-url")
 	public BrokerLoginUrlResponse loginUrl(@PathVariable String broker) {
-		return credentials.loginUrl(BrokerExecutionContext.currentUserId(), broker);
+		long userId = BrokerExecutionContext.currentUserId();
+		return credentials.loginUrl(userId, broker, loginStates.issue(userId, broker));
 	}
 
-	/** Completes the broker login with the request token from the redirect. */
+	/**
+	 * Completes the broker login with the request token and the state from the redirect. The state
+	 * is checked (and used up) before the broker is called.
+	 */
 	@PostMapping("/broker/accounts/{broker}/session")
 	public BrokerAccountView connectSession(@PathVariable String broker,
 			@Valid @RequestBody BrokerSessionRequest request) {
-		return credentials.connectSession(BrokerExecutionContext.currentUserId(), broker, request.requestToken());
+		long userId = BrokerExecutionContext.currentUserId();
+		loginStates.consume(userId, broker, request.state());
+		return credentials.connectSession(userId, broker, request.requestToken());
 	}
 
 	/** Forgets the broker session stored here (does not call the broker). */

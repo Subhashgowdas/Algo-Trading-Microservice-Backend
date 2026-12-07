@@ -38,6 +38,8 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
  */
 class AccessTokenIssuerTest {
 
+	private static final java.util.UUID SESSION = java.util.UUID.fromString("3f2504e0-4f89-41d3-9a0c-0305e82c3301");
+
 	private static final Instant NOW = Instant.parse("2026-12-06T10:00:00Z");
 
 	@TempDir Path dir;
@@ -45,7 +47,7 @@ class AccessTokenIssuerTest {
 	@Test
 	void tokenCarriesTheUserIdAsSubjectAndThePlatformClaims() throws Exception {
 		SigningKeys keys = new SigningKeys(properties(writePrivateKey("a", 2048)));
-		String token = issuer(keys).issue(user(42, "ROLE_USER"));
+		String token = issuer(keys).issue(user(42, "ROLE_USER"), SESSION);
 
 		Jwt jwt = decoderFor("broker-service", publishedKeys(keys)).decode(token);
 
@@ -58,6 +60,7 @@ class AccessTokenIssuerTest {
 		assertThat(jwt.getClaimAsStringList("roles")).containsExactly("ROLE_USER");
 		assertThat(jwt.getClaimAsString("scope")).isEqualTo("profile broker:read broker:trade");
 		assertThat(jwt.getId()).isNotBlank();
+		assertThat(jwt.getClaimAsString("sid")).isEqualTo(SESSION.toString());
 		assertThat(Duration.between(jwt.getIssuedAt(), jwt.getExpiresAt())).isEqualTo(Duration.ofMinutes(15));
 		assertThat(jwt.hasClaim("uid")).isFalse();
 	}
@@ -80,7 +83,7 @@ class AccessTokenIssuerTest {
 	@Test
 	void serviceNotInTheAudienceRejectsTheToken() throws Exception {
 		SigningKeys keys = new SigningKeys(properties(writePrivateKey("a", 2048)));
-		String token = issuer(keys).issue(user(42, "ROLE_USER"));
+		String token = issuer(keys).issue(user(42, "ROLE_USER"), SESSION);
 
 		assertThatThrownBy(() -> decoderFor("prediction-service", publishedKeys(keys)).decode(token))
 				.isInstanceOf(JwtException.class).hasMessageContaining("aud");
@@ -89,7 +92,7 @@ class AccessTokenIssuerTest {
 	@Test
 	void unknownRoleGetsOnlyTheProfileScope() throws Exception {
 		SigningKeys keys = new SigningKeys(properties(writePrivateKey("a", 2048)));
-		String token = issuer(keys).issue(user(42, "ROLE_SUPPORT"));
+		String token = issuer(keys).issue(user(42, "ROLE_SUPPORT"), SESSION);
 
 		assertThat(decoderFor("auth-service", publishedKeys(keys)).decode(token).getClaimAsString("scope"))
 				.isEqualTo("profile");
@@ -99,13 +102,13 @@ class AccessTokenIssuerTest {
 	void keyRotationKeepsIssuedTokensValidUntilTheOldKeyIsRemoved() throws Exception {
 		Path keyA = writePrivateKey("a", 2048);
 		SigningKeys before = new SigningKeys(properties(keyA));
-		String oldToken = issuer(before).issue(user(7, "ROLE_USER"));
+		String oldToken = issuer(before).issue(user(7, "ROLE_USER"), SESSION);
 
 		// Rotate: new private key B; A's public key stays published.
 		JwtProperties rotated = properties(writePrivateKey("b", 2048));
 		rotated.setPreviousPublicKeyPaths(List.of(new FileSystemResource(writePublicKey(keyA))));
 		SigningKeys during = new SigningKeys(rotated);
-		String newToken = issuer(during).issue(user(7, "ROLE_USER"));
+		String newToken = issuer(during).issue(user(7, "ROLE_USER"), SESSION);
 
 		JWKSet published = publishedKeys(during);
 		assertThat(published.getKeys()).hasSize(2);
