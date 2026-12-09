@@ -7,7 +7,7 @@ app:
     provider: ${EMAIL_PROVIDER:mock}           # codes are written to the log, not emailed
   auth:
     refresh-cookie:
-      secure: ${AUTH_COOKIE_SECURE:false}      # plain http on localhost
+      secure: ${AUTH_COOKIE_SECURE:true}       # browsers accept Secure cookies on http://localhost
 
 algotrade:
   security:

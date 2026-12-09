@@ -57,7 +57,7 @@ app:
     refresh-token-ttl: 7d
   auth:
     refresh-cookie:
-      secure: ${AUTH_COOKIE_SECURE:true}       # dev profile: false (local http)
+      secure: ${AUTH_COOKIE_SECURE:true}       # keep true everywhere; browsers accept Secure on http://localhost
     refresh-grace: 10s                         # a rotated refresh token still works this long (parallel tabs)
   security:
     abuse:                                     # defaults shown; see AbuseProtectionProperties

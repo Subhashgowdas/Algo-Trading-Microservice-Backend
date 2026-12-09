@@ -59,7 +59,7 @@ openssl rand -base64 32        # paste into broker-service/.env as CREDENTIALS_E
 | `JWT_PRIVATE_KEY_PATH` | auth | yes | `file:../.secrets/jwt/private_pkcs8.pem` (from step 2.1) |
 | `EMAIL_PROVIDER` | auth | no (dev: `mock`, prod: `smtp`) | `mock`: codes are logged instead of emailed |
 | `MAIL_USERNAME`, `MAIL_PASSWORD` | auth | only when `EMAIL_PROVIDER=smtp` | Gmail address + Gmail app password |
-| `AUTH_COOKIE_SECURE` | auth | no (dev: `false`, prod: `true`) | leave unset |
+| `AUTH_COOKIE_SECURE` | auth | no (default `true`) | leave unset; `Secure` cookies also work on `http://localhost` |
 | `BROKER_DB_PASSWORD` | broker | yes | your PostgreSQL password |
 | `CREDENTIALS_ENCRYPTION_KEY` | broker | yes | `openssl rand -base64 32`; never change it once credentials are saved |
 | `AUTH_DB_URL`, `BROKER_DB_URL`, `*_DB_USERNAME` | both | no | defaults: `localhost:5432`, user `postgres` |
@@ -74,7 +74,7 @@ openssl rand -base64 32        # paste into broker-service/.env as CREDENTIALS_E
 A real environment variable overrides the same name in `.env`. Each service reads `.env` from the folder it is started in.
 
 **Profiles.** With no `SPRING_PROFILES_ACTIVE`, both services run the `dev` profile (`application-dev.yml`): mock email,
-non-`Secure` refresh cookie, localhost CORS and frontend URL, every SQL statement in the log. A deployment sets
+localhost CORS and frontend URL, every SQL statement in the log. A deployment sets
 `SPRING_PROFILES_ACTIVE=prod`, which leaves only the strict settings of `application.yml`; the service then refuses to start
 until `CORS_ALLOWED_ORIGINS` (both) and `FRONTEND_BASE_URL` (broker) are set.
 
