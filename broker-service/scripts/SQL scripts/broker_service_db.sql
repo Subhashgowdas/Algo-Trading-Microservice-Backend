@@ -1,6 +1,5 @@
 -- broker-service database: full rebuild, DELETES all data. Run: psql -h localhost -U postgres -f "broker-service/scripts/SQL scripts/broker_service_db.sql"
 -- Must match the JPA entities (ddl-auto=validate); the application sets created_at/updated_at.
-\set ON_ERROR_STOP on
 
 DROP DATABASE IF EXISTS algotrade_broker_db WITH (FORCE);
 
@@ -11,8 +10,6 @@ CREATE DATABASE algotrade_broker_db
          LOCALE_PROVIDER = builtin
          BUILTIN_LOCALE = 'C.UTF-8'
          TEMPLATE = template0;
-
-\connect algotrade_broker_db
 
 -- One row per supported broker (endpoints, dictionary, rules, limits, credential form); ACTIVE rows are cached at startup.
 CREATE TABLE broker_metadata (

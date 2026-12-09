@@ -1,6 +1,5 @@
 -- auth-service database: full rebuild, DELETES all data. Run: psql -h localhost -U postgres -f "auth-service/scripts/SQL scripts/auth_service_db.sql"
 -- Must match the JPA entities (ddl-auto=validate); the application sets created_at/updated_at.
-\set ON_ERROR_STOP on
 
 DROP DATABASE IF EXISTS algotrade_auth_db WITH (FORCE);
 
@@ -11,8 +10,6 @@ CREATE DATABASE algotrade_auth_db
          LOCALE_PROVIDER = builtin
          BUILTIN_LOCALE = 'C.UTF-8'
          TEMPLATE = template0;
-
-\connect algotrade_auth_db
 
 -- Login identity; the service only reads ACTIVE users.
 CREATE TABLE users (
