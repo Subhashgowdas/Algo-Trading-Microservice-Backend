@@ -107,8 +107,8 @@ CREATE TABLE email_templates (
     CONSTRAINT ck_email_templates_status CHECK (status IN ('ACTIVE', 'INACTIVE', 'DELETED', 'BLOCKED'))
 );
 
--- Seed data. Re-runnable on its own: ON CONFLICT refreshes the template text.
-INSERT INTO email_templates (code, subject, body, status) VALUES
+-- Seed data (status defaults to ACTIVE).
+INSERT INTO email_templates (code, subject, body) VALUES
 ('REG_OTP', 'Your AlgoTrade verification code',
 $html$<!DOCTYPE html>
 <html>
@@ -120,7 +120,7 @@ $html$<!DOCTYPE html>
   <p>This code expires in {{expiryMinutes}} minutes.</p>
   <p>If you did not request it, you can ignore this email.</p>
 </body>
-</html>$html$, 'ACTIVE'),
+</html>$html$),
 ('RESET_PWD', 'Your AlgoTrade password reset code',
 $html$<!DOCTYPE html>
 <html>
@@ -132,10 +132,6 @@ $html$<!DOCTYPE html>
   <p>This code expires in {{expiryMinutes}} minutes.</p>
   <p>If you did not request a reset, your password is unchanged and you can ignore this email.</p>
 </body>
-</html>$html$, 'ACTIVE')
-ON CONFLICT (code) DO UPDATE
-    SET subject = EXCLUDED.subject,
-        body    = EXCLUDED.body,
-        status  = EXCLUDED.status;
+</html>$html$);
 
 COMMIT;

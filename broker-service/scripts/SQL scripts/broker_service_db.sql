@@ -108,14 +108,12 @@ CREATE TABLE broker_accounts (
 );
 
 -- =====================================================================
--- Seed data: ZERODHA (Kite Connect v3)
--- Re-runnable on its own: ON CONFLICT refreshes the metadata.
+-- Seed data: ZERODHA (Kite Connect v3); status defaults to ACTIVE.
 -- =====================================================================
 
 INSERT INTO broker_metadata (
     broker_code,
     display_name,
-    status,
     base_url,
     auth_url,
     endpoints,
@@ -127,7 +125,6 @@ INSERT INTO broker_metadata (
 ) VALUES (
     'ZERODHA',
     'Zerodha Kite Connect v3',
-    'ACTIVE',
     'https://api.kite.trade',
     'https://kite.zerodha.com/connect/login',
 
@@ -351,17 +348,6 @@ INSERT INTO broker_metadata (
         { "name": "apiSecret", "label": "API secret", "secret": true,  "required": true, "maxLength": 128 }
     ]
     $json$::jsonb
-)
-ON CONFLICT (broker_code) DO UPDATE
-    SET display_name = EXCLUDED.display_name,
-        status       = EXCLUDED.status,
-        base_url     = EXCLUDED.base_url,
-        auth_url     = EXCLUDED.auth_url,
-        endpoints    = EXCLUDED.endpoints,
-        capabilities = EXCLUDED.capabilities,
-        dictionary   = EXCLUDED.dictionary,
-        field_rules  = EXCLUDED.field_rules,
-        rate_limits  = EXCLUDED.rate_limits,
-        credential_fields = EXCLUDED.credential_fields;
+);
 
 COMMIT;
