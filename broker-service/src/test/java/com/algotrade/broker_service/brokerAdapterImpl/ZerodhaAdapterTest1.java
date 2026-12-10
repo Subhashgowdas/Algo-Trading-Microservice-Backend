@@ -42,8 +42,8 @@
  * ZerodhaAdapter1 = new ZerodhaAdapter1("ZERODHA", "https://api.kite.trade",
  * builder.build(), new ObjectMapper());
  * 
- * credentials = BrokerCredentials.of("ZERODHA", "VAH532", "mal5n4i5bx6pe3m1",
- * "g0o7hricwubsvnmjdde0g5alyti03ndz"); }
+ * credentials = BrokerCredentials.of("ZERODHA", "VAH532", "<api-key>",
+ * "<api-secret>"); }
  * 
  * @Test void testGetFunds_Success() { // 1. Arrange: Prepare mock JSON and
  * expect a GET request with exact headers String mockFundsResponse = """ {

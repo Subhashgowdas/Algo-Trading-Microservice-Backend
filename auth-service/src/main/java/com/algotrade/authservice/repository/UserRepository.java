@@ -4,20 +4,17 @@ import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
 
-import com.algotrade.authservice.entiry.EntityStatus;
-import com.algotrade.authservice.entiry.User;
+import com.algotrade.authservice.entity.User;
 
-public interface UserRepository extends JpaRepository<User, Long>{
-	
+/** Users. Only ACTIVE users are visible: {@link User} carries {@code @SQLRestriction("status = 'ACTIVE'")}. */
+public interface UserRepository extends JpaRepository<User, Long> {
+
 	Optional<User> findByEmail(String email);
-	
-	boolean existsByEmail(String email);
-	
-	@Query("select u from User u where u.email = :email")
-	Optional<User> findByEmailIncludingDeleted(@Param("email") String email);
-	
-	boolean existsByEmailAndStatus(String email, EntityStatus status);
 
+	boolean existsByEmail(String email);
+
+	/** Includes blocked and deleted users (native SQL bypasses the ACTIVE-only restriction). */
+	@Query(value = "SELECT EXISTS (SELECT 1 FROM users WHERE email = :email)", nativeQuery = true)
+	boolean existsByEmailInAnyStatus(String email);
 }

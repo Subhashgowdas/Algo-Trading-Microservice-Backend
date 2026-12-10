@@ -1,5 +1,6 @@
 package com.algotrade.broker_service.zerodhaBrokerAdapterImpl;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriUtils;
 
 import com.algotrade.broker_service.brokerAdapter.core.AbstractBrokerAdapter;
 import com.algotrade.broker_service.brokerAdapter.core.BrokerResilienceRegistry;
@@ -51,7 +53,7 @@ import com.algotrade.broker_service.model.Position;
 import com.algotrade.broker_service.model.Quote;
 import com.algotrade.broker_service.model.QuoteDepthLevel;
 import com.algotrade.broker_service.model.Trade;
-import com.algotrade.broker_service.security.util.AesGcmEncryptionUtil;
+import com.algotrade.broker_service.security.util.Hashes;
 import com.algotrade.broker_service.service.BrokerRegistryService;
 import com.algotrade.broker_service.zerodhaBrokerAdapterImpl.ZerodhaConstants.ErrorType;
 import com.algotrade.broker_service.zerodhaBrokerAdapterImpl.ZerodhaConstants.Field;
@@ -96,10 +98,13 @@ public class ZerodhaAdapter extends AbstractBrokerAdapter {
 	}
 
 	@Override
-	public String getAuthorizationUrl(String apiKey, String redirectUri) {
+	public String getAuthorizationUrl(String apiKey, String redirectUri, String state) {
 		UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(config().authUrl())
 				.queryParam(Param.VERSION, ZerodhaConstants.KITE_VERSION)
-				.queryParam(Param.API_KEY, apiKey);
+				.queryParam(Param.API_KEY, apiKey)
+				// Kite appends redirect_params (a URL-encoded query string) to the redirect URL.
+				.queryParam(Param.REDIRECT_PARAMS,
+						UriUtils.encodeQueryParam(Param.STATE + "=" + state, StandardCharsets.UTF_8));
 		if (redirectUri != null && !redirectUri.isBlank()) {
 			builder.queryParam(Param.REDIRECT_URI, redirectUri);
 		}
@@ -113,7 +118,7 @@ public class ZerodhaAdapter extends AbstractBrokerAdapter {
 			String apiSecret,
 			String redirectUri) {
 
-		String checksum = AesGcmEncryptionUtil.sha256Hex(apiKey + requestToken + apiSecret);
+		String checksum = Hashes.sha256Hex(apiKey + requestToken + apiSecret);
 
 		MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
 		body.add(Param.API_KEY, apiKey);

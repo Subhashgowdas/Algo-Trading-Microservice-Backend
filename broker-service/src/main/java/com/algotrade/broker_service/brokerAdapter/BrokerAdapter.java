@@ -49,8 +49,11 @@ public interface BrokerAdapter {
 
 	/**
 	 * Build the broker's OAuth login/consent URL for the user.
+	 *
+	 * @param state opaque value the broker must hand back unchanged to the redirect page as the
+	 *              {@code state} query parameter (login-CSRF protection, see BrokerLoginStateService)
 	 */
-	String getAuthorizationUrl(String apiKey, String redirectUri);
+	String getAuthorizationUrl(String apiKey, String redirectUri, String state);
 
 	/**
 	 * Exchange the OAuth callback request token/code for a daily access token.

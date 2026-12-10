@@ -11,8 +11,8 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import com.algotrade.broker_service.dto.BrokerMetaDataConfig;
-import com.algotrade.broker_service.entiry.BrokerMetadata;
-import com.algotrade.broker_service.entiry.EntityStatus;
+import com.algotrade.broker_service.entity.BrokerMetadata;
+import com.algotrade.broker_service.entity.EntityStatus;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.repository.BrokerMetadataRepository;
@@ -57,7 +57,7 @@ public class BrokerRegistryServiceImpl implements BrokerRegistryService {
 	public void refreshAllBrokers() {
 		refreshLock.lock();
 		try {
-			List<BrokerMetadata> activeBrokers = repository.findByStatus(EntityStatus.ACTV);
+			List<BrokerMetadata> activeBrokers = repository.findByStatus(EntityStatus.ACTIVE);
 
 			int redisSuccessCount = 0;
 			for (BrokerMetadata entity : activeBrokers) {
@@ -101,7 +101,7 @@ public class BrokerRegistryServiceImpl implements BrokerRegistryService {
 
 		// 3. DB fallback (source of truth)
 		log.warn("Cache miss (L1 and L2) for broker: {}. Querying database...", normalizedCode);
-		BrokerMetadata dbMetadata = repository.findByBrokerCodeAndStatus(normalizedCode, EntityStatus.ACTV)
+		BrokerMetadata dbMetadata = repository.findByBrokerCodeAndStatus(normalizedCode, EntityStatus.ACTIVE)
 				.orElseThrow(() -> new BrokerException(
 						ErrorCode.BROKER_NOT_FOUND,
 						"Broker not supported or inactive: " + normalizedCode
@@ -138,7 +138,7 @@ public class BrokerRegistryServiceImpl implements BrokerRegistryService {
 		}
 
 		String normalizedCode = brokerCode.trim().toUpperCase(Locale.ROOT);
-		repository.findByBrokerCodeAndStatus(normalizedCode, EntityStatus.ACTV)
+		repository.findByBrokerCodeAndStatus(normalizedCode, EntityStatus.ACTIVE)
 				.ifPresentOrElse(
 						entity -> {
 							BrokerMetaDataConfig config = mapToConfig(entity);
