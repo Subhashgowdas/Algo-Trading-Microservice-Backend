@@ -47,7 +47,7 @@ import tools.jackson.databind.ObjectMapper;
  * Secrets are encrypted with {@link CredentialCipher}, bound to (user, broker, purpose). Decrypted
  * credentials are kept in a short-lived in-memory cache for the trading hot path; it is evicted
  * after every committed change. With several instances, another instance may serve a stale entry
- * until its TTL ends ({@code app.credentials.cache-ttl}, default 5 minutes).
+ * until its TTL ends ({@code app.cache.credentials.ttl}, default 5 minutes).
  */
 @Service
 public class CredentialServiceImpl implements CredentialService {

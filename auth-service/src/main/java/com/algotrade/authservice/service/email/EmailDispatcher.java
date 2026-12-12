@@ -2,14 +2,20 @@ package com.algotrade.authservice.service.email;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mail.MailAuthenticationException;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
@@ -17,18 +23,24 @@ import com.algotrade.authservice.auth.config.EmailDeliveryProperties;
 import com.algotrade.common.email.EmailService;
 import com.algotrade.common.exception.EmailSendException;
 
+import jakarta.mail.AuthenticationFailedException;
+
 /**
- * Sends emails in the background, so a request does not wait for the mail server (Gmail SMTP takes
- * one to three seconds) and a slow or failing server does not hold request threads.
+ * Sends an email and returns only once the mail server has accepted it, so the caller can tell the
+ * user "code sent" truthfully, or fail the request and clean up.
  * <ul>
- *   <li>Each email is tried {@code maxAttempts} times, waiting {@code retryDelay}, then twice that, ...
- *       A final failure is logged; the user can ask for a new code.</li>
- *   <li>The queue is bounded. When it is full (mail server down for a while), {@link #dispatch}
- *       throws {@link EmailSendException}, which the API answers with 503 EMAIL_UNAVAILABLE.</li>
- *   <li>Log lines from the sender keep the request id of the request that queued the email.</li>
- *   <li>On shutdown, queued emails are still sent (up to 30 seconds).</li>
+ *   <li>Sending runs on a small pool of {@code senderThreads}: a slow or failing mail server can
+ *       hold at most that many connections, and a burst waits in a bounded queue instead of
+ *       opening one connection per request. A full queue fails at once.</li>
+ *   <li>Temporary failures (network, server busy) are retried {@code maxAttempts} times, waiting
+ *       {@code retryDelay}, then twice that, ... A rejected login is not retried: it fails the
+ *       same way every time, and repeated bad logins can get the account blocked by the provider.</li>
+ *   <li>The caller waits at most {@code sendTimeout} in total. After that the email is abandoned:
+ *       it is not started or retried any more.</li>
+ *   <li>Log lines from the sender keep the request id of the request that sent the email.</li>
  * </ul>
- * Templates are rendered before dispatch, in the request, so template errors still fail the request.
+ * Every failure is thrown as {@link EmailSendException}, which the API answers with 503
+ * EMAIL_UNAVAILABLE. Templates are rendered by the caller, so template errors fail before sending.
  */
 @Component
 public class EmailDispatcher implements DisposableBean {
@@ -60,22 +72,45 @@ public class EmailDispatcher implements DisposableBean {
 	}
 
 	/**
-	 * Queues an email and returns at once.
+	 * Sends an email, waiting until the mail server has accepted it.
 	 *
-	 * @throws EmailSendException if the queue is full
+	 * @throws EmailSendException if it was not sent: rejected by the server, failed on every
+	 *                            attempt, not done within {@code sendTimeout}, or the queue is full
 	 */
-	public void dispatch(String to, String subject, String body) {
+	public void send(String to, String subject, String body) {
+		AtomicBoolean abandoned = new AtomicBoolean();
+		CompletableFuture<Void> sending;
 		try {
-			executor.execute(() -> deliver(to, subject, body));
+			sending = CompletableFuture.runAsync(() -> deliver(to, subject, body, abandoned), executor);
 		} catch (RejectedExecutionException ex) {
 			log.error("Email queue full ({} waiting); not sending to {}", delivery.queueCapacity(), mask(to));
 			throw new EmailSendException("Email queue is full", ex);
 		}
+
+		try {
+			sending.get(delivery.sendTimeout().toMillis(), TimeUnit.MILLISECONDS);
+		} catch (ExecutionException ex) {
+			throw ex.getCause() instanceof EmailSendException failure
+					? failure
+					: new EmailSendException("Email send failed", ex.getCause());
+		} catch (TimeoutException ex) {
+			abandoned.set(true);
+			log.error("Email to {} not sent within {}s; giving up", mask(to), delivery.sendTimeout().toSeconds());
+			throw new EmailSendException("Email not sent within " + delivery.sendTimeout().toSeconds() + "s", ex);
+		} catch (InterruptedException ex) {
+			abandoned.set(true);
+			Thread.currentThread().interrupt();
+			throw new EmailSendException("Interrupted while sending email", ex);
+		}
 	}
 
-	private void deliver(String to, String subject, String body) {
+	/** Runs on a sender thread. Returns when sent; throws {@link EmailSendException} otherwise. */
+	private void deliver(String to, String subject, String body, AtomicBoolean abandoned) {
 		Duration delay = delivery.retryDelay();
 		for (int attempt = 1; ; attempt++) {
+			if (abandoned.get()) {
+				throw new EmailSendException("Email abandoned: the request stopped waiting");
+			}
 			try {
 				sender.sendEmail(to, subject, body);
 				if (attempt > 1) {
@@ -83,28 +118,46 @@ public class EmailDispatcher implements DisposableBean {
 				}
 				return;
 			} catch (RuntimeException ex) {
+				EmailSendException failure = ex instanceof EmailSendException e
+						? e
+						: new EmailSendException("Email send failed: " + ex.getMessage(), ex);
+				if (isLoginRejected(ex)) {
+					log.error("Email to {} not sent: the mail server rejected the login. "
+							+ "Check MAIL_USERNAME and MAIL_PASSWORD (for Gmail, an app password of that account).",
+							mask(to));
+					throw failure;
+				}
 				if (attempt >= delivery.maxAttempts()) {
 					log.error("Email to {} failed after {} attempts; giving up", mask(to), attempt, ex);
-					return;
+					throw failure;
 				}
-				log.warn("Email to {} failed (attempt {} of {}), retrying in {}s: {}", mask(to), attempt,
-						delivery.maxAttempts(), delay.toSeconds(), ex.getMessage());
+				log.warn("Email to {} failed (attempt {} of {}), retrying in {}ms: {}", mask(to), attempt,
+						delivery.maxAttempts(), delay.toMillis(), ex.getMessage());
 			}
 			try {
 				sleeper.sleep(delay);
 			} catch (InterruptedException ex) {
 				Thread.currentThread().interrupt();
-				log.error("Email to {} not sent: interrupted while waiting to retry", mask(to));
-				return;
+				throw new EmailSendException("Interrupted while waiting to retry", ex);
 			}
 			delay = delay.multipliedBy(2);
 		}
 	}
 
+	/** Wrong username or password: the same result on every retry. */
+	static boolean isLoginRejected(Throwable error) {
+		for (Throwable t = error; t != null; t = t.getCause()) {
+			if (t instanceof MailAuthenticationException || t instanceof AuthenticationFailedException) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	@Override
 	public void destroy() {
 		if (ownedExecutor != null) {
-			ownedExecutor.shutdown(); // waits for queued emails, see newExecutor
+			ownedExecutor.shutdown(); // lets emails in progress finish, see newExecutor
 		}
 	}
 
@@ -115,7 +168,7 @@ public class EmailDispatcher implements DisposableBean {
 		executor.setMaxPoolSize(delivery.senderThreads());
 		executor.setQueueCapacity(delivery.queueCapacity());
 		executor.setWaitForTasksToCompleteOnShutdown(true);
-		executor.setAwaitTerminationSeconds(30);
+		executor.setAwaitTerminationSeconds((int) Math.max(1, delivery.sendTimeout().toSeconds()));
 		executor.setTaskDecorator(EmailDispatcher::withCallerMdc);
 		executor.initialize();
 		return executor;

@@ -7,19 +7,17 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
-public class RedisCacheService implements CacheService{
+public class RedisCacheService implements CacheService {
 
 	private final RedisTemplate<String, Object> redisTemplate;
 
 	public RedisCacheService(RedisTemplate<String, Object> redisTemplate) {
-		super();
 		this.redisTemplate = redisTemplate;
 	}
 
 	@Override
 	public void set(String key, Object value, long ttl, TimeUnit unit) {
-		redisTemplate.opsForValue().set(key, value,ttl,unit);
-
+		redisTemplate.opsForValue().set(key, value, ttl, unit);
 	}
 
 	@Override
@@ -36,15 +34,4 @@ public class RedisCacheService implements CacheService{
 	public boolean exists(String key) {
 		return Boolean.TRUE.equals(redisTemplate.hasKey(key));
 	}
-
-	@Override
-	public Long increment(String key) {
-		return redisTemplate.opsForValue().increment(key);
-	}
-
-	@Override
-	public void expire(String key, long ttl, TimeUnit unit) {
-		redisTemplate.expire(key, ttl,unit);
-	}
-
 }
