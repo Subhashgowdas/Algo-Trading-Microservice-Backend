@@ -3,15 +3,14 @@ package com.algotrade.authservice;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
-import org.springframework.context.annotation.ComponentScan;
-import org.springframework.stereotype.Component;
 
-@SpringBootApplication
-@ConfigurationPropertiesScan
-@ComponentScan(basePackages = {
+// scanBasePackages (rather than a separate @ComponentScan) keeps Spring Boot's
+// test-slice filters working, e.g. @WebMvcTest.
+@SpringBootApplication(scanBasePackages = {
 		"com.algotrade.authservice",
 		"com.algotrade.common"
 })
+@ConfigurationPropertiesScan
 public class AuthServiceApplication {
 
 	public static void main(String[] args) {

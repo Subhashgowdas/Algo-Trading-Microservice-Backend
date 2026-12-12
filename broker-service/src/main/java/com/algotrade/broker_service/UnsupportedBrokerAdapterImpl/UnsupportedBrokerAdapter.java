@@ -30,7 +30,7 @@ public class UnsupportedBrokerAdapter implements BrokerAdapter{
 	}
 
 	@Override
-	public String getAuthorizationUrl(String apiKey, String redirectUri) {
+	public String getAuthorizationUrl(String apiKey, String redirectUri, String state) {
 		// TODO Auto-generated method stub
 		return null;
 	}

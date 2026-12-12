@@ -23,10 +23,9 @@ import org.springframework.web.client.RestClient;
 /**
  * Enterprise low-latency HTTP transport configuration for broker-service.
  *
- * Pool isolation strategy (3 dedicated pools):
+ * Pool isolation strategy (2 dedicated pools):
  *  1. brokerRestClient   : Hot-path order placement, cancel/modify, quotes, portfolio (3s read timeout)
  *  2. bulkDataRestClient : Heavy daily /instruments CSV downloads & historical candles (30s read timeout)
- *  3. internalRestClient : Internal auth-service credential lookups (1.5s read timeout)
  *
  * Production safeguards built in:
  *  - PoolReusePolicy.LIFO + PoolConcurrencyPolicy.LAX: reuses the hottest warm TLS socket first
@@ -103,38 +102,6 @@ public class HttpClientConfig {
 	public RestClient bulkDataRestClient(@Qualifier("bulkDataHttpClient") CloseableHttpClient bulkDataHttpClient) {
 		return RestClient.builder()
 				.requestFactory(new HttpComponentsClientHttpRequestFactory(bulkDataHttpClient))
-				.build();
-	}
-
-	// ───────────────────────────────────────────────────────────────
-	// 3. Internal Microservice Pool (auth-service Lookups)
-	// ───────────────────────────────────────────────────────────────
-
-	@Bean(name = "internalHttpClient", destroyMethod = "close")
-	public CloseableHttpClient internalHttpClient(
-			@Value("${app.http.internal.max-total:100}") int maxTotal,
-			@Value("${app.http.internal.max-per-route:50}") int maxPerRoute,
-			@Value("${app.http.internal.connect-timeout-ms:500}") long connectTimeoutMs,
-			@Value("${app.http.internal.pool-acquire-timeout-ms:150}") long poolAcquireTimeoutMs,
-			@Value("${app.http.internal.response-timeout-ms:1500}") long responseTimeoutMs,
-			@Value("${app.http.internal.max-keep-alive-seconds:60}") long maxKeepAliveSeconds,
-			@Value("${app.http.internal.idle-evict-seconds:45}") long idleEvictSeconds) {
-
-		return buildLowLatencyHttpClient(
-				maxTotal,
-				maxPerRoute,
-				connectTimeoutMs,
-				poolAcquireTimeoutMs,
-				responseTimeoutMs,
-				maxKeepAliveSeconds,
-				idleEvictSeconds
-		);
-	}
-
-	@Bean(name = "internalRestClient")
-	public RestClient internalRestClient(@Qualifier("internalHttpClient") CloseableHttpClient internalHttpClient) {
-		return RestClient.builder()
-				.requestFactory(new HttpComponentsClientHttpRequestFactory(internalHttpClient))
 				.build();
 	}
 

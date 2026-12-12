@@ -1,29 +1,45 @@
 package com.algotrade.authservice.auth.config;
 
-import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.stereotype.Component;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.core.io.Resource;
+import org.springframework.validation.annotation.Validated;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
+/** {@code app.jwt.*}: how auth-service signs access tokens and how long sessions last. */
 @Data
-@Component
+@Validated
 @ConfigurationProperties(prefix = "app.jwt")
 public class JwtProperties {
-	/** Path to the RSA private key (PEM format) for signing tokens */
-	private String privateKeyPath = "classpath:keys/private.pem";
 
-	/** Path to the RSA public key (PEM format) for verifying tokens */
-	private String publicKeyPath = "classpath:keys/public.pem";
+	/** RSA private key (PKCS#8 PEM) that signs access tokens. The public key is derived from it. */
+	@NotNull
+	private Resource privateKeyPath;
 
-	/** Token issuer */
+	/**
+	 * Public keys of retired signing keys, still published at /.well-known/jwks.json so tokens they
+	 * signed stay valid until they expire. Remove once the access-token TTL has passed after a rotation.
+	 */
+	private List<Resource> previousPublicKeyPaths = new ArrayList<>();
+
+	/** {@code iss} of every token; services check it. */
+	@NotBlank
 	private String issuer = "algotrade-auth-service";
 
-	/** Access token expiration in seconds (default 15 minutes) */
-	private long accessTokenExpirationSeconds = 900;
+	/** {@code aud}: the services a user token may be sent to. */
+	@NotEmpty
+	private List<String> audiences = new ArrayList<>(List.of("auth-service", "broker-service"));
 
-	/** Refresh token length in bytes (raw random bytes, hex-encoded) */
-	private int refreshTokenByteLength = 32;
+	@NotNull
+	private Duration accessTokenTtl = Duration.ofMinutes(15);
 
-	/** Refresh token absolute lifetime in seconds (default 7 days) */
-	private long refreshTokenLifetimeSeconds = 604800;
+	@NotNull
+	private Duration refreshTokenTtl = Duration.ofDays(7);
 }

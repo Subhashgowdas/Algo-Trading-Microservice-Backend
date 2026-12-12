@@ -39,7 +39,7 @@
 //		zerodhaAdapter = new ZerodhaAdapter("ZERODHA", "http://localhost:8082", restClient, new ObjectMapper());
 //
 //		// Setup mock credentials
-//		credentials = BrokerCredentials.of("ZERODHA", "VAH532", "mal5n4i5bx6pe3m1", "g0o7hricwubsvnmjdde0g5alyti03ndz");
+//		credentials = BrokerCredentials.of("ZERODHA", "VAH532", "<api-key>", "<api-secret>");
 //	}
 //
 //	@Test

@@ -32,6 +32,8 @@ public final class ZerodhaConstants {
 		public static final String REQUEST_TOKEN = "request_token";
 		public static final String CHECKSUM = "checksum";
 		public static final String REDIRECT_URI = "redirect_uri";
+		public static final String REDIRECT_PARAMS = "redirect_params";
+		public static final String STATE = "state";
 		public static final String ACCESS_TOKEN = "access_token";
 
 		// Path variables

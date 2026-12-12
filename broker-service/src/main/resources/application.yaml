@@ -7,21 +7,26 @@ server:
 spring:
   application:
     name: broker-service
+  profiles:
+    # dev (application-dev.yaml) when SPRING_PROFILES_ACTIVE is not set: local defaults.
+    # Deployed environments set SPRING_PROFILES_ACTIVE=prod and get only this file's strict settings.
+    default: dev
+  config:
+    # Local development: secrets live in broker-service/.env (git-ignored, see .env.example).
+    # Real environment variables always take precedence over this file.
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
   datasource:
-    url: jdbc:postgresql://localhost:5432/algotrade_broker_db
-    username: postgres
-    password: Sub@07
+    url: ${BROKER_DB_URL:jdbc:postgresql://localhost:5432/algotrade_broker_db}
+    username: ${BROKER_DB_USERNAME:postgres}
+    password: ${BROKER_DB_PASSWORD}              # required, no default
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    open-in-view: false                          # no lazy loading after the transaction
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
-        format-sql: false
-  autoconfigure:
-    exclude: org.springframework.boot.security.autoconfigure.servlet.UserDetailsServiceAutoConfiguration
   # Virtual threads (Java 21+)
   threads:
     virtual:
@@ -30,63 +35,48 @@ spring:
   # Redis – required by common-cache-infrastructure
   data:
     redis:
-      host: localhost
-      port: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
       timeout: 2000ms
 
-  # Optional – if you later add JDBC / TimescaleDB
-  # datasource:
-  #   url: jdbc:postgresql://localhost:5432/broker_data
-  #   username: postgres
-  #   password: postgres
+# ============================
+# Security
+# ============================
+algotrade:
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service             # must match auth-service app.jwt.issuer
+      audience: broker-service                   # must be in auth-service app.jwt.audiences
+      # auth-service's public keys; fetched on first use, cached, refreshed on key rotation
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
+    public-paths:
+      - /v3/api-docs/**                          # OpenAPI spec; served only when springdoc.api-docs.enabled
 
-# ============================
-# Internal Service-to-Service Security
-# ============================
+springdoc:
+  api-docs:
+    enabled: false                               # dev profile: true (the frontend generates its client from it)
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
 app:
-  jwt:
-     public-key-path: classpath:keys/public_pkcs8.pem   # same public key as auth-service
-     issuer: algotrade-auth-service               # must match the issuer in the tokens
-  internal:
-    auth-service-base-url: http://localhost:8081
-    service-token: ${BROKER_SERVICE_TOKEN}   # ← replace with the real token from auth-service 
-                                             # <- should Generate from BrokerServiceTokenGenerator.java , in Auth-service
-  encryption:
-    secret-key: ${ENCRYPTION_SECRET_KEY}  # openssl rand -base64 32
-
-  # CORS – same as auth-service
-  cors:
-    allowed-origins: http://localhost:3000
+  credentials:
+    encryption:                                  # see CredentialEncryptionProperties (key rotation)
+      active-key-id: ${CREDENTIALS_KEY_ID:1}
+      keys:
+        "1": ${CREDENTIALS_ENCRYPTION_KEY}       # required; openssl rand -base64 32. Losing it makes stored credentials unreadable
   brokerOauth:
-     redirect-base-url: http://localhost:3000 # Change to https://companyName.com for prod
+    # Frontend address; a broker login returns to <this>/<BROKER>/callback (must match the broker app's redirect URL)
+    redirect-base-url: ${FRONTEND_BASE_URL}      # required; dev profile: http://localhost:3000
 
-# ============================
-# Resilience4j (optional defaults)
-# ============================
-resilience4j:
-  circuitbreaker:
-    instances:
-      brokerApi:
-        failure-rate-threshold: 50
-        wait-duration-in-open-state: 30s
-        permitted-number-of-calls-in-half-open-state: 3
-        ignore-exceptions:
-          - com.algotrade.broker_service.exception.BrokerAuthenticationException
-  retry:
-    instances:
-      brokerApi:
-        max-attempts: 2
-        wait-duration: 500ms
-        ignore-exceptions:
-          - com.algotrade.broker_service.exception.BrokerAuthenticationException
-  ratelimiter:
-    instances:
-      brokerOrders:
-        limit-for-period: 10
-        limit-refresh-period: 1s
-        
-  broker:
-    zerodha:
-      name: "ZERODHA"
-      base-url : "https://api.kite.trade"
-      auth-url : "https://kite.zerodha.com"
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true                            # /actuator/health/liveness and /actuator/health/readiness
+      group:
+        readiness:
+          include: readinessState,db,redis       # take no traffic without the database and Redis
