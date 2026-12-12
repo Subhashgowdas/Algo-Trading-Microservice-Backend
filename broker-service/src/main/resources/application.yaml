@@ -68,6 +68,14 @@ app:
       active-key-id: ${CREDENTIALS_KEY_ID:1}
       keys:
         "1": ${CREDENTIALS_ENCRYPTION_KEY}       # required; openssl rand -base64 32. Losing it makes stored credentials unreadable
+  cache:                                         # defaults shown; see CaffeineCacheConfig
+    credentials:
+      ttl: 5m                                    # decrypted credentials in memory
+      max-size: 100
+    broker-metadata:
+      ttl: 5h                                    # in memory
+      max-size: 100
+      redis-ttl: 7d                              # in Redis
   brokerOauth:
     # Frontend address; a broker login returns to <this>/<BROKER>/callback (must match the broker app's redirect URL)
     redirect-base-url: ${FRONTEND_BASE_URL}      # required; dev profile: http://localhost:3000

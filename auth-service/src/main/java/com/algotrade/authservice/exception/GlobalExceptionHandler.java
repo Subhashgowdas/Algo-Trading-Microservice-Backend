@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import com.algotrade.common.exception.EmailSendException;
-import com.algotrade.common.exception.RateLimitExceededException;
 import com.algotrade.security.web.ProblemDetails;
 
 /**
@@ -68,15 +67,10 @@ public class GlobalExceptionHandler {
 				.body(problem);
 	}
 
-	@ExceptionHandler(RateLimitExceededException.class)
-	public ResponseEntity<ProblemDetail> rateLimited(RateLimitExceededException ex) {
-		return ProblemDetails.response(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", ex.getMessage());
-	}
-
 	@ExceptionHandler(EmailSendException.class)
 	public ResponseEntity<ProblemDetail> emailUnavailable(EmailSendException ex) {
-		log.error("Email send failed", ex);
+		log.warn("Email not sent: {}", ex.getMessage()); // EmailDispatcher logged the details
 		return ProblemDetails.response(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_UNAVAILABLE",
-				"Email service temporarily unavailable");
+				"We couldn't send the email right now. Please try again in a few minutes.");
 	}
 }

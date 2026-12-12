@@ -112,6 +112,11 @@ public class AuthController {
 		if (!otpService.verifyOtp(request.email(), request.otp())) {
 			throw new InvalidOtpException("Invalid or expired OTP");
 		}
+		// Checked again: the email may have been registered since the code was sent. Without this
+		// the unique index rejects the insert and the caller gets a 500 instead of a 409.
+		if (userRepository.existsByEmailInAnyStatus(request.email())) {
+			throw new EmailAlreadyExistsException("Email already registered");
+		}
 
 		User user = User.builder()
 				.email(request.email())

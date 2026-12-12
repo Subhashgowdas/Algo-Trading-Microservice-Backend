@@ -1,7 +1,8 @@
 package com.algotrade.broker_service.cache.config;
 
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -10,30 +11,30 @@ import com.algotrade.broker_service.model.BrokerCredentials;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 
+/** In-memory (L1) caches. Sizes and lifetimes come from {@code app.cache.*} in application.yaml. */
 @Configuration
 public class CaffeineCacheConfig {
 
-	private static final long BROKER_CREDENTIAL_TTL_MINUTES = 5; // short: other instances see changes within this time
-	private static final int BROKER_CREDENTIAL_MAX_CAPACITY = 100;
-	private static final long BROKER_META_DATA_TTL_MINUTES = 300;
-	private static final int BROKER_META_DATA_MAX_CAPACITY = 100;
-
+	/** Decrypted credentials. Short: with several instances, another one sees a change within this time. */
 	@Bean
-	public Cache<String,BrokerCredentials> brokerCredentialL1Cache() {
+	public Cache<String, BrokerCredentials> brokerCredentialL1Cache(
+			@Value("${app.cache.credentials.ttl:5m}") Duration ttl,
+			@Value("${app.cache.credentials.max-size:100}") long maxSize) {
 		return Caffeine.newBuilder()
-				.expireAfterWrite(BROKER_CREDENTIAL_TTL_MINUTES,TimeUnit.MINUTES)
-				.maximumSize(BROKER_CREDENTIAL_MAX_CAPACITY)
+				.expireAfterWrite(ttl)
+				.maximumSize(maxSize)
 				.recordStats()
 				.build();
 	}
 
 	@Bean
-	public Cache<String, BrokerMetaDataConfig> brokerMetaDataL1Cache() {
+	public Cache<String, BrokerMetaDataConfig> brokerMetaDataL1Cache(
+			@Value("${app.cache.broker-metadata.ttl:5h}") Duration ttl,
+			@Value("${app.cache.broker-metadata.max-size:100}") long maxSize) {
 		return Caffeine.newBuilder()
-				.expireAfterWrite(BROKER_META_DATA_TTL_MINUTES,TimeUnit.MINUTES)
-				.maximumSize(BROKER_META_DATA_MAX_CAPACITY)
+				.expireAfterWrite(ttl)
+				.maximumSize(maxSize)
 				.recordStats()
 				.build();
 	}
-
 }

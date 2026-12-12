@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -26,6 +27,7 @@ import com.algotrade.authservice.service.ratelimit.InMemoryRateLimiter;
 import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.common.cache.CacheKeyPrefix;
 import com.algotrade.common.cache.CacheService;
+import com.algotrade.common.exception.EmailSendException;
 
 /** Auth review C4 (code brute force), M5 (send limit) and L2 (hashed, constant-time codes). */
 class OtpServiceImplTest {
@@ -37,6 +39,7 @@ class OtpServiceImplTest {
 	private final MapCache cache = new MapCache();
 	private final InMemoryRateLimiter rateLimiter = new InMemoryRateLimiter();
 	private final OtpGenerator generator = mock(OtpGenerator.class);
+	private final EmailDispatcher emailDispatcher = mock(EmailDispatcher.class);
 	private OtpServiceImpl service;
 
 	@BeforeEach
@@ -47,7 +50,7 @@ class OtpServiceImplTest {
 
 		AbuseProtectionProperties limits = new AbuseProtectionProperties(20, Duration.ofMinutes(5), 5, 20,
 				Duration.ofMinutes(15), 5, Duration.ofMinutes(30), 30, Duration.ofMinutes(15));
-		service = new OtpServiceImpl(cache, generator, mock(EmailDispatcher.class), rateLimiter,
+		service = new OtpServiceImpl(cache, generator, emailDispatcher, rateLimiter,
 				new OtpProperties(), limits, templates);
 	}
 
@@ -58,6 +61,17 @@ class OtpServiceImplTest {
 		Object stored = cache.get(CacheKeyPrefix.AUTH_OTP + OWNER_KEY).orElseThrow();
 		assertThat(stored.toString()).hasSize(64).doesNotContain(CODE);
 		assertThat(cache.keys()).noneMatch(key -> key.contains("example.com"));
+	}
+
+	@Test
+	void undeliveredCodeIsDeletedAndTheRequestFails() {
+		doThrow(new EmailSendException("SMTP send failed"))
+				.when(emailDispatcher).send(anyString(), anyString(), anyString());
+
+		assertThatThrownBy(() -> service.sendOtp(EMAIL)).isInstanceOf(EmailSendException.class);
+
+		assertThat(cache.get(CacheKeyPrefix.AUTH_OTP + OWNER_KEY)).as("no valid code the user never got").isEmpty();
+		assertThat(service.verifyOtp(EMAIL, CODE)).isFalse();
 	}
 
 	@Test
@@ -125,8 +139,6 @@ class OtpServiceImplTest {
 		@Override public Optional<Object> get(String key) { return Optional.ofNullable(values.get(key)); }
 		@Override public void delete(String key) { values.remove(key); }
 		@Override public boolean exists(String key) { return values.containsKey(key); }
-		@Override public Long increment(String key) { throw new UnsupportedOperationException(); }
-		@Override public void expire(String key, long ttl, TimeUnit unit) { }
 		java.util.Set<String> keys() { return values.keySet(); }
 	}
 }

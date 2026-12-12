@@ -43,6 +43,10 @@ spring:
           auth: true
           starttls:
             enable: true
+            required: true                     # never send the login unencrypted
+          connectiontimeout: 5000              # ms; Jakarta Mail waits forever by default
+          timeout: 5000                        # ms, per server reply
+          writetimeout: 5000                   # ms
 
 app:
   jwt:                                         # see JwtProperties
@@ -72,11 +76,12 @@ app:
       code-endpoint-per-ip-window: 15m
   email:
     provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; dev profile default)
-    delivery:                                  # background sending; defaults shown, see EmailDeliveryProperties
-      sender-threads: 2
-      queue-capacity: 100                      # full queue -> 503 EMAIL_UNAVAILABLE
-      max-attempts: 3
-      retry-delay: 2s                          # doubles per retry
+    delivery:                                  # the request waits for the send; defaults shown, see EmailDeliveryProperties
+      sender-threads: 4
+      queue-capacity: 20                       # full queue -> 503 EMAIL_UNAVAILABLE
+      max-attempts: 2                          # a rejected login is never retried
+      retry-delay: 1s                          # doubles per retry
+      send-timeout: 10s                        # whole send; keep below the web app's UPSTREAM_TIMEOUT_MS (15s)
   otp:                                         # see OtpProperties
     length: 6
     ttl-seconds: 300                           # registration code valid for 5 minutes

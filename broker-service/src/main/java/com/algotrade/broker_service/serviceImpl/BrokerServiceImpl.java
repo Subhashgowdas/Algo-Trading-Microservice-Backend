@@ -67,15 +67,29 @@ public class BrokerServiceImpl implements BrokerService {
 	// Session
 	// ───────────────────────────────────────────────────────────────
 
+	/**
+	 * Ends the broker session. The stored session is always forgotten, even when it has already
+	 * expired or the broker cannot be reached: a user must always be able to log out. The broker is
+	 * only told when the session is still live.
+	 */
 	@Override
 	public void logout(String brokerName) {
 		long userId = BrokerExecutionContext.currentUserId();
 		BrokerAdapter adapter = adapterFactory.getAdapter(brokerName);
-		BrokerCredentials credentials = credentialService.getActiveCredentials(userId, adapter.getBrokerName());
+		String code = adapter.getBrokerName();
 
-		adapter.logout(credentials);
-		credentialService.clearSession(userId, adapter.getBrokerName());
-		log.info("Logged out broker session for broker={}", adapter.getBrokerName());
+		credentialService.findCredentials(userId, code)
+				.filter(credentials -> credentials.hasValidAccessToken(0))
+				.ifPresent(credentials -> {
+					try {
+						adapter.logout(credentials);
+					} catch (BrokerException ex) {
+						log.warn("Broker logout call failed for broker={} ({}); clearing the stored session anyway",
+								code, ex.getErrorCode());
+					}
+				});
+		credentialService.clearSession(userId, code);
+		log.info("Logged out broker session for broker={}", code);
 	}
 
 	// ───────────────────────────────────────────────────────────────

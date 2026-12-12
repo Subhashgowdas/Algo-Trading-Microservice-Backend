@@ -33,6 +33,8 @@ import com.algotrade.common.cache.CacheService;
  *       code can't be guessed by cycling codes. When the limit is hit the current code is
  *       deleted.</li>
  *   <li>Codes are stored as a SHA-256 hash and compared in constant time.</li>
+ *   <li>Sending returns only after the mail server accepted the email. If it was not sent, the
+ *       new code is deleted and the request fails (503 EMAIL_UNAVAILABLE).</li>
  * </ul>
  * These checks fail closed: if Redis is down there is no code to check anyway.
  * <p>
@@ -118,13 +120,28 @@ public class OtpServiceImpl implements OtpService {
 		}
 
 		String code = otpGenerator.generate(otpProperties.getLength());
-		cacheService.set(purpose.storePrefix + key, hash(normalized, code), codeTtl.toSeconds(), TimeUnit.SECONDS);
-
-		Map<String, Object> model = Map.of(
+		EmailTemplateService.RenderedEmail rendered = emailTemplateService.render(purpose.template, Map.of(
 				purpose.templateVariable, code,
-				"expiryMinutes", codeTtl.toMinutes());
-		EmailTemplateService.RenderedEmail rendered = emailTemplateService.render(purpose.template, model);
-		emailDispatcher.dispatch(email, rendered.subject(), rendered.body()); // sent in the background
+				"expiryMinutes", codeTtl.toMinutes()));
+
+		// Stored before sending, so the code works the moment the email arrives.
+		String storeKey = purpose.storePrefix + key;
+		cacheService.set(storeKey, hash(normalized, code), codeTtl.toSeconds(), TimeUnit.SECONDS);
+		try {
+			emailDispatcher.send(email, rendered.subject(), rendered.body());
+		} catch (RuntimeException ex) {
+			discardUndeliveredCode(storeKey, ex);
+			throw ex;
+		}
+	}
+
+	/** A code the user never received must not stay valid. */
+	private void discardUndeliveredCode(String storeKey, RuntimeException sendFailure) {
+		try {
+			cacheService.delete(storeKey);
+		} catch (RuntimeException ex) {
+			sendFailure.addSuppressed(ex); // it still expires with its TTL
+		}
 	}
 
 	private boolean verify(Purpose purpose, String email, String code) {
