@@ -32,21 +32,6 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
-  mail:
-    host: smtp.gmail.com
-    port: 587
-    username: ${MAIL_USERNAME:}                  # required when app.email.provider=smtp
-    password: ${MAIL_PASSWORD:}                  # Gmail app password; checked at startup by SmtpEmailService
-    properties:
-      mail:
-        smtp:
-          auth: true
-          starttls:
-            enable: true
-            required: true                     # never send the login unencrypted
-          connectiontimeout: 5000              # ms; Jakarta Mail waits forever by default
-          timeout: 5000                        # ms, per server reply
-          writetimeout: 5000                   # ms
 
 app:
   jwt:                                         # see JwtProperties
@@ -74,20 +59,34 @@ app:
       code-verify-window: 30m
       code-endpoint-per-ip: 30
       code-endpoint-per-ip-window: 15m
-  email:
-    provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; dev profile default)
-    delivery:                                  # the request waits for the send; defaults shown, see EmailDeliveryProperties
-      sender-threads: 4
-      queue-capacity: 20                       # full queue -> 503 EMAIL_UNAVAILABLE
-      max-attempts: 2                          # a rejected login is never retried
-      retry-delay: 1s                          # doubles per retry
-      send-timeout: 10s                        # whole send; keep below the web app's UPSTREAM_TIMEOUT_MS (15s)
   otp:                                         # see OtpProperties
     length: 6
     ttl-seconds: 300                           # registration code valid for 5 minutes
     reset-token-ttl-seconds: 900               # password-reset code valid for 15 minutes
 
 algotrade:
+  # algotrade-email-starter (see EmailProperties). Every value comes from the environment, so moving
+  # to Amazon SES once there is a domain is a change of EMAIL_PRIMARY_* values, not of code:
+  #   EMAIL_PRIMARY_NAME=ses  EMAIL_PRIMARY_HOST=email-smtp.ap-south-1.amazonaws.com
+  #   EMAIL_PRIMARY_USERNAME / EMAIL_PRIMARY_PASSWORD = SES SMTP credentials, MAIL_FROM=no-reply@<domain>
+  email:
+    mode: ${EMAIL_PROVIDER:smtp}               # smtp | mock (mock writes emails to the log; dev profile default)
+    from: ${MAIL_FROM:${MAIL_USERNAME:}}       # the sender; Gmail sends only as the signed-in account
+    from-name: AlgoTrade                       # shown as "AlgoTrade <address>"
+    providers:                                 # tried in this order; one with an empty host is skipped
+      - name: ${EMAIL_PRIMARY_NAME:gmail}
+        host: ${EMAIL_PRIMARY_HOST:smtp.gmail.com}
+        port: ${EMAIL_PRIMARY_PORT:587}
+        username: ${EMAIL_PRIMARY_USERNAME:${MAIL_USERNAME:}}
+        password: ${EMAIL_PRIMARY_PASSWORD:${MAIL_PASSWORD:}}   # Gmail: an app password
+        start-tls: ${EMAIL_PRIMARY_START_TLS:true}              # false only for a local test server (Mailpit)
+      - name: ${EMAIL_BACKUP_NAME:brevo}
+        host: ${EMAIL_BACKUP_HOST:}            # smtp-relay.brevo.com to turn the backup on
+        port: ${EMAIL_BACKUP_PORT:587}
+        username: ${EMAIL_BACKUP_USERNAME:}    # Brevo: the SMTP login (not the sender address)
+        password: ${EMAIL_BACKUP_PASSWORD:}    # Brevo: an SMTP key
+    delivery:                                  # defaults shown
+      send-timeout: 10s                        # whole send with failover; below the web app's UPSTREAM_TIMEOUT_MS (15s)
   security:                                    # algotrade-security-starter
     jwt:
       issuer: ${app.jwt.issuer}

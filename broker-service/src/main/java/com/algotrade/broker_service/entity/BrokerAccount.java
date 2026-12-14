@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -48,6 +49,22 @@ public class BrokerAccount {
 	@Column(name = "access_token_expires_at")
 	private Instant accessTokenExpiresAt;
 
+	/** When the user last completed a broker login; null if never. */
+	@Column(name = "last_connected_at")
+	private Instant lastConnectedAt;
+
+	/** When the last session ended, kept after its token is dropped (for "expired at 6:00 AM"). */
+	@Column(name = "last_session_expires_at")
+	private Instant lastSessionExpiresAt;
+
+	/**
+	 * +1 on every change (JPA optimistic lock). The Redis copy of this row only accepts a write
+	 * with a higher version, so a slow reader can never put back an older state.
+	 */
+	@Version
+	@Column(name = "version", nullable = false)
+	private long version;
+
 	@Column(name = "created_at", nullable = false, updatable = false)
 	private Instant createdAt;
 
@@ -59,6 +76,15 @@ public class BrokerAccount {
 		this.brokerCode = brokerCode;
 	}
 
+	/** Stores a new broker session. */
+	public void startSession(String encryptedAccessToken, Instant expiresAt, Instant now) {
+		this.encryptedAccessToken = encryptedAccessToken;
+		this.accessTokenExpiresAt = expiresAt;
+		this.lastConnectedAt = now;
+		this.lastSessionExpiresAt = expiresAt;
+	}
+
+	/** Drops the session token. When it ended stays in {@code lastSessionExpiresAt}. */
 	public void clearSession() {
 		this.encryptedAccessToken = null;
 		this.accessTokenExpiresAt = null;

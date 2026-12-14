@@ -90,7 +90,10 @@ public enum ErrorCode {
 
 	// ---------- General ----------
 	INTERNAL_ERROR(Category.INTERNAL, 500, false, false),
-	NOT_FOUND(Category.VALIDATION, 404, false, false);
+	NOT_FOUND(Category.VALIDATION, 404, false, false),
+
+	/** Someone else changed the same thing first (e.g. published a newer broker metadata version): reload and retry */
+	CONFLICT(Category.VALIDATION, 409, false, false);
 
 	public enum Category {
 		VALIDATION,

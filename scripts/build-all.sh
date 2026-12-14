@@ -2,7 +2,8 @@
 # Builds every backend module in dependency order (Git Bash / Linux / macOS):
 #   1. common-cache-infrastructure  -> installed to ~/.m2
 #   2. algotrade-security-starter   -> installed to ~/.m2
-#   3. auth-service, broker-service -> runnable jars in <service>/target/
+#   3. algotrade-email-starter      -> installed to ~/.m2
+#   4. auth-service, broker-service -> runnable jars in <service>/target/
 #
 # Usage: scripts/build-all.sh [--skip-tests]
 set -euo pipefail
@@ -22,6 +23,9 @@ step "common-cache-infrastructure (install)"
 
 step "algotrade-security-starter (install)"
 "$ROOT/algotrade-security-starter/mvnw" "${ARGS[@]}" -f "$ROOT/algotrade-security-starter/pom.xml" install
+
+step "algotrade-email-starter (install)"
+"$ROOT/algotrade-email-starter/mvnw" "${ARGS[@]}" -f "$ROOT/algotrade-email-starter/pom.xml" install
 
 step "auth-service (package)"
 "$ROOT/auth-service/mvnw" "${ARGS[@]}" -f "$ROOT/auth-service/pom.xml" package

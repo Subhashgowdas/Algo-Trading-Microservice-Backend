@@ -15,12 +15,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
+import com.algotrade.broker_service.cache.AccountSnapshot;
+import com.algotrade.broker_service.cache.BrokerAccountCache;
+import com.algotrade.broker_service.cache.CachedAccount;
 import com.algotrade.broker_service.dto.BrokerAccountView;
 import com.algotrade.broker_service.dto.BrokerLoginUrlResponse;
 import com.algotrade.broker_service.dto.BrokerSummary;
@@ -36,7 +39,10 @@ import com.algotrade.broker_service.security.crypto.CredentialCipher;
 import com.algotrade.broker_service.security.crypto.CredentialCipher.Context;
 import com.algotrade.broker_service.service.BrokerCatalogService;
 import com.algotrade.broker_service.service.CredentialService;
-import com.github.benmanes.caffeine.cache.Cache;
+import com.algotrade.broker_service.session.BrokerSessionRules;
+import com.algotrade.broker_service.session.SessionEvents;
+import com.algotrade.broker_service.session.SessionProperties;
+import com.algotrade.broker_service.session.SessionState;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -44,19 +50,19 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Broker accounts stored in this service's own database ({@code broker_accounts}).
  * <p>
- * Secrets are encrypted with {@link CredentialCipher}, bound to (user, broker, purpose). Decrypted
- * credentials are kept in a short-lived in-memory cache for the trading hot path; it is evicted
- * after every committed change. With several instances, another instance may serve a stale entry
- * until its TTL ends ({@code app.cache.credentials.ttl}, default 5 minutes).
+ * Secrets are encrypted with {@link CredentialCipher}, bound to (user, broker, purpose). Reads are
+ * served by {@link BrokerAccountCache} (memory, then Redis) and reach the database only on a miss;
+ * every change is written to the database first and then through to both cache levels. Read methods
+ * are deliberately not {@code @Transactional}: a cache hit must not take a database connection.
  */
 @Service
 public class CredentialServiceImpl implements CredentialService {
 
 	private static final Logger log = LoggerFactory.getLogger(CredentialServiceImpl.class);
 
-	private static final Duration CLOCK_SKEW = Duration.ofSeconds(30);
 	private static final String SECRET_MASK = "********";
 	private static final TypeReference<Map<String, String>> FIELD_MAP = new TypeReference<>() {};
+	private static final int SWEEP_BATCH = 500;
 
 	static final String API_KEY = "apiKey";
 	static final String API_SECRET = "apiSecret";
@@ -67,22 +73,26 @@ public class CredentialServiceImpl implements CredentialService {
 	private final BrokerAdapterFactory adapters;
 	private final CredentialCipher cipher;
 	private final ObjectMapper objectMapper;
-	private final Cache<String, BrokerCredentials> cache;
+	private final BrokerAccountCache cache;
+	private final SessionEvents events;
+	private final Duration expiringSoon;
+	private final TransactionTemplate transactions;
 	private final String redirectBaseUrl;
 	private final Clock clock;
 
 	@Autowired
 	public CredentialServiceImpl(BrokerAccountRepository accounts, BrokerCatalogService catalog,
 			BrokerAdapterFactory adapters, CredentialCipher cipher, ObjectMapper objectMapper,
-			Cache<String, BrokerCredentials> brokerCredentialL1Cache,
-			@Value("${app.brokerOauth.redirect-base-url}") String redirectBaseUrl) {
-		this(accounts, catalog, adapters, cipher, objectMapper, brokerCredentialL1Cache, redirectBaseUrl,
-				Clock.systemUTC());
+			BrokerAccountCache cache, SessionEvents events, SessionProperties sessionProperties,
+			TransactionTemplate transactions, @Value("${app.brokerOauth.redirect-base-url}") String redirectBaseUrl) {
+		this(accounts, catalog, adapters, cipher, objectMapper, cache, events, sessionProperties.expiringSoon(),
+				transactions, redirectBaseUrl, Clock.systemUTC());
 	}
 
 	CredentialServiceImpl(BrokerAccountRepository accounts, BrokerCatalogService catalog,
 			BrokerAdapterFactory adapters, CredentialCipher cipher, ObjectMapper objectMapper,
-			Cache<String, BrokerCredentials> cache, String redirectBaseUrl, Clock clock) {
+			BrokerAccountCache cache, SessionEvents events, Duration expiringSoon, TransactionTemplate transactions,
+			String redirectBaseUrl, Clock clock) {
 		if (redirectBaseUrl == null || redirectBaseUrl.isBlank()) {
 			throw new IllegalArgumentException("app.brokerOauth.redirect-base-url must be set");
 		}
@@ -92,6 +102,9 @@ public class CredentialServiceImpl implements CredentialService {
 		this.cipher = cipher;
 		this.objectMapper = objectMapper;
 		this.cache = cache;
+		this.events = events;
+		this.expiringSoon = expiringSoon;
+		this.transactions = transactions;
 		this.redirectBaseUrl = redirectBaseUrl.endsWith("/")
 				? redirectBaseUrl.substring(0, redirectBaseUrl.length() - 1) : redirectBaseUrl;
 		this.clock = clock;
@@ -99,14 +112,39 @@ public class CredentialServiceImpl implements CredentialService {
 
 	// ------------------------------------------------------------------ accounts
 
+	/**
+	 * The user's accounts at the active brokers. Also the sign-in warm-up: the web app calls this
+	 * right after sign-in, which puts every account into both cache levels with one database query.
+	 */
 	@Override
-	@Transactional(readOnly = true)
 	public List<BrokerAccountView> listAccounts(long userId) {
-		Map<String, BrokerSummary> brokers = new HashMap<>();
-		catalog.listActiveBrokers().forEach(b -> brokers.put(b.brokerCode(), b));
-		return accounts.findByUserIdOrderByBrokerCode(userId).stream()
-				.map(account -> toView(account, brokers.get(account.getBrokerCode()), decryptFields(account)))
+		List<BrokerSummary> brokers = catalog.listActiveBrokers();
+		List<String> codes = brokers.stream().map(BrokerSummary::brokerCode).toList();
+		Map<String, CachedAccount> found = cache.getAll(userId, codes, this::decode);
+		if (found.size() < codes.size()) {
+			found = loadAll(userId, codes);
+		}
+		Map<String, CachedAccount> byCode = found;
+		return brokers.stream()
+				.filter(broker -> byCode.containsKey(broker.brokerCode()) && !byCode.get(broker.brokerCode()).isAbsent())
+				.map(broker -> toView(byCode.get(broker.brokerCode()), broker))
 				.toList();
+	}
+
+	/** One query for all of a user's accounts; brokers without one get a "no account" entry. */
+	private Map<String, CachedAccount> loadAll(long userId, List<String> codes) {
+		Map<String, BrokerAccount> rows = new HashMap<>();
+		accounts.findByUserIdOrderByBrokerCode(userId).forEach(row -> rows.put(row.getBrokerCode(), row));
+		Map<String, CachedAccount> loaded = new LinkedHashMap<>();
+		for (String code : codes) {
+			BrokerAccount row = rows.get(code);
+			CachedAccount account = row == null
+					? CachedAccount.absent(AccountSnapshot.absent(userId, code, 0))
+					: decode(AccountSnapshot.of(row));
+			cache.loaded(account);
+			loaded.put(code, account);
+		}
+		return loaded;
 	}
 
 	@Override
@@ -118,15 +156,20 @@ public class CredentialServiceImpl implements CredentialService {
 
 		BrokerAccount account = accounts.findByUserIdAndBrokerCode(userId, code)
 				.orElseGet(() -> new BrokerAccount(userId, code));
+		boolean hadSession = account.hasLiveSession(clock.instant());
 		account.setEncryptedCredentials(
 				cipher.encrypt(toJson(values), new Context(userId, code, Context.CREDENTIALS)));
 		// New credentials invalidate any session made with the old ones.
 		account.clearSession();
 		account = accounts.saveAndFlush(account);
 
-		evictAfterCommit(userId, code);
+		CachedAccount cached = decode(AccountSnapshot.of(account));
+		cache.changed(cached);
+		if (hadSession) {
+			events.sessionEnded(userId, code);
+		}
 		log.info("Broker credentials saved: user={}, broker={}", userId, code);
-		return toView(account, broker, values);
+		return toView(cached, broker);
 	}
 
 	@Override
@@ -134,26 +177,30 @@ public class CredentialServiceImpl implements CredentialService {
 	public void deleteAccount(long userId, String brokerCode) {
 		String code = BrokerCatalogService.normalizeBrokerCode(brokerCode);
 		accounts.findByUserIdAndBrokerCode(userId, code).ifPresent(account -> {
+			boolean hadSession = account.hasLiveSession(clock.instant());
 			accounts.delete(account);
+			cache.changed(CachedAccount.absent(
+					AccountSnapshot.absent(userId, code, account.getId() == null ? 0 : account.getId())));
+			if (hadSession) {
+				events.sessionEnded(userId, code);
+			}
 			log.info("Broker account deleted: user={}, broker={}", userId, code);
 		});
-		evictAfterCommit(userId, code);
 	}
 
 	// ------------------------------------------------------------------ credentials
 
 	@Override
-	@Transactional(readOnly = true)
 	public Optional<BrokerCredentials> findCredentials(long userId, String brokerCode) {
 		String code = BrokerCatalogService.normalizeBrokerCode(brokerCode);
-		String key = cacheKey(userId, code);
-		BrokerCredentials cached = cache.getIfPresent(key);
-		if (cached != null) {
-			return Optional.of(cached);
+		CachedAccount account = cache.get(userId, code, this::decode);
+		if (account == null) {
+			account = accounts.findByUserIdAndBrokerCode(userId, code)
+					.map(row -> decode(AccountSnapshot.of(row)))
+					.orElseGet(() -> CachedAccount.absent(AccountSnapshot.absent(userId, code, 0)));
+			cache.loaded(account);
 		}
-		Optional<BrokerCredentials> loaded = accounts.findByUserIdAndBrokerCode(userId, code).map(this::decrypt);
-		loaded.ifPresent(credentials -> cache.put(key, credentials));
-		return loaded;
+		return account.isAbsent() ? Optional.empty() : Optional.of(account.credentials());
 	}
 
 	@Override
@@ -162,7 +209,10 @@ public class CredentialServiceImpl implements CredentialService {
 		BrokerCredentials credentials = findCredentials(userId, code).orElseThrow(() ->
 				BrokerException.builder(ErrorCode.AUTHENTICATION_FAILED, "No broker credentials configured for " + code)
 						.brokerCode(code).build());
-		if (!credentials.hasValidAccessToken(CLOCK_SKEW.toMillis())) {
+		Long expiry = credentials.accessTokenExpiry();
+		boolean live = credentials.accessToken() != null && expiry != null
+				&& expiry > clock.millis() + SessionState.CLOCK_SKEW.toMillis();
+		if (!live) {
 			throw BrokerException.builder(ErrorCode.SESSION_EXPIRED,
 					"Broker session expired or not started for " + code + ". Please log in to the broker again.")
 					.brokerCode(code).build();
@@ -184,6 +234,9 @@ public class CredentialServiceImpl implements CredentialService {
 	/**
 	 * Not transactional on purpose: the token exchange is a network call to the broker and must
 	 * not hold a database connection. The store afterwards is a single save.
+	 * <p>
+	 * The stored expiry is the broker's real one ({@link BrokerSessionRules}), never later than what
+	 * the adapter reported.
 	 */
 	@Override
 	public BrokerAccountView connectSession(long userId, String brokerCode, String requestToken) {
@@ -197,16 +250,18 @@ public class CredentialServiceImpl implements CredentialService {
 					.brokerCode(code).build();
 		}
 
+		Instant now = clock.instant();
+		Instant expiresAt = BrokerSessionRules.expiresAt(code, now, Instant.ofEpochMilli(token.expiryEpochMillis()));
 		BrokerAccount account = requireAccount(userId, code);
-		account.setEncryptedAccessToken(
-				cipher.encrypt(token.accessToken(), new Context(userId, code, Context.SESSION)));
-		account.setAccessTokenExpiresAt(Instant.ofEpochMilli(token.expiryEpochMillis()));
+		account.startSession(cipher.encrypt(token.accessToken(), new Context(userId, code, Context.SESSION)),
+				expiresAt, now);
 		account = accounts.saveAndFlush(account);
 
-		evictAfterCommit(userId, code);
-		log.info("Broker session stored: user={}, broker={}, expires={}", userId, code,
-				account.getAccessTokenExpiresAt());
-		return toView(account, catalog.getActiveBroker(code), decryptFields(account));
+		CachedAccount cached = decode(AccountSnapshot.of(account));
+		cache.changed(cached);
+		events.sessionStarted(userId, code, expiresAt);
+		log.info("Broker session stored: user={}, broker={}, expires={}", userId, code, expiresAt);
+		return toView(cached, catalog.getActiveBroker(code));
 	}
 
 	@Override
@@ -214,10 +269,42 @@ public class CredentialServiceImpl implements CredentialService {
 	public void clearSession(long userId, String brokerCode) {
 		String code = BrokerCatalogService.normalizeBrokerCode(brokerCode);
 		accounts.findByUserIdAndBrokerCode(userId, code).ifPresent(account -> {
+			boolean hadSession = account.hasLiveSession(clock.instant());
+			if (account.getEncryptedAccessToken() != null) {
+				// Logged out early: the session ended now, not at its planned expiry.
+				Instant end = account.getAccessTokenExpiresAt();
+				account.setLastSessionExpiresAt(end != null && end.isBefore(clock.instant()) ? end : clock.instant());
+			}
 			account.clearSession();
-			accounts.save(account);
+			account = accounts.saveAndFlush(account);
+			cache.changed(decode(AccountSnapshot.of(account)));
+			if (hadSession) {
+				events.sessionEnded(userId, code);
+			}
 		});
-		evictAfterCommit(userId, code);
+	}
+
+	/**
+	 * Drops ended session tokens from the database (the morning sweep). Each row is cleared only if
+	 * unchanged since it was read, so a user logging in meanwhile is never undone.
+	 */
+	@Override
+	public int sweepExpiredSessions() {
+		int cleared = 0;
+		List<BrokerAccount> batch;
+		do {
+			Instant now = clock.instant();
+			batch = accounts.findExpiredSessions(now, Limit.of(SWEEP_BATCH));
+			for (BrokerAccount row : batch) {
+				Integer updated = transactions.execute(status ->
+						accounts.clearExpiredSession(row.getId(), row.getVersion(), now));
+				if (updated != null && updated > 0) {
+					cleared++;
+					accounts.findById(row.getId()).ifPresent(fresh -> cache.changed(decode(AccountSnapshot.of(fresh))));
+				}
+			}
+		} while (batch.size() == SWEEP_BATCH);
+		return cleared;
 	}
 
 	/** Where the broker returns after login: {@code <frontend>/<BROKER>/callback}. */
@@ -287,55 +374,37 @@ public class CredentialServiceImpl implements CredentialService {
 		return masked;
 	}
 
-	private BrokerCredentials decrypt(BrokerAccount account) {
-		long userId = account.getUserId();
-		String code = account.getBrokerCode();
-		Map<String, String> fields = decryptFields(account);
+	/** Decrypts a stored row into its in-memory form. */
+	private CachedAccount decode(AccountSnapshot snapshot) {
+		if (snapshot.absent()) {
+			return CachedAccount.absent(snapshot);
+		}
+		long userId = snapshot.userId();
+		String code = snapshot.brokerCode();
+		Map<String, String> fields = fromJson(
+				cipher.decrypt(snapshot.encryptedCredentials(), new Context(userId, code, Context.CREDENTIALS)));
 
 		String accessToken = null;
 		Long expiry = null;
-		if (account.getEncryptedAccessToken() != null) {
-			accessToken = cipher.decrypt(account.getEncryptedAccessToken(), new Context(userId, code, Context.SESSION));
-			expiry = account.getAccessTokenExpiresAt().toEpochMilli();
+		if (snapshot.encryptedAccessToken() != null && snapshot.accessTokenExpiresAt() != null) {
+			accessToken = cipher.decrypt(snapshot.encryptedAccessToken(), new Context(userId, code, Context.SESSION));
+			expiry = snapshot.accessTokenExpiresAt().toEpochMilli();
 		}
 
 		Map<String, String> extras = new HashMap<>(fields);
 		extras.keySet().removeAll(Set.of(API_KEY, API_SECRET, AUTH_SECRET));
-		return new BrokerCredentials(code, String.valueOf(userId), fields.get(API_KEY), fields.get(API_SECRET),
-				fields.get(AUTH_SECRET), redirectUrl(code), accessToken, expiry, extras);
+		BrokerCredentials credentials = new BrokerCredentials(code, String.valueOf(userId), fields.get(API_KEY),
+				fields.get(API_SECRET), fields.get(AUTH_SECRET), redirectUrl(code), accessToken, expiry, extras);
+		return new CachedAccount(snapshot, fields, credentials);
 	}
 
-	private Map<String, String> decryptFields(BrokerAccount account) {
-		return fromJson(cipher.decrypt(account.getEncryptedCredentials(),
-				new Context(account.getUserId(), account.getBrokerCode(), Context.CREDENTIALS)));
-	}
-
-	/** @param broker the broker's catalog entry, or null when it is no longer active */
-	private BrokerAccountView toView(BrokerAccount account, BrokerSummary broker, Map<String, String> fields) {
-		Instant now = clock.instant();
-		boolean connected = account.hasLiveSession(now.plus(CLOCK_SKEW));
-		String displayName = broker == null ? account.getBrokerCode() : broker.displayName();
-		List<CredentialField> form = broker == null ? List.of() : broker.credentialFields();
-		return new BrokerAccountView(account.getBrokerCode(), displayName, mask(form, fields),
-				connected, connected ? account.getAccessTokenExpiresAt() : null, account.getUpdatedAt());
-	}
-
-	/** Evicts once the transaction commits, so no reader can re-cache the old state. */
-	private void evictAfterCommit(long userId, String code) {
-		String key = cacheKey(userId, code);
-		cache.invalidate(key);
-		if (TransactionSynchronizationManager.isSynchronizationActive()) {
-			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-				@Override
-				public void afterCompletion(int status) {
-					cache.invalidate(key);
-				}
-			});
-		}
-	}
-
-	private static String cacheKey(long userId, String code) {
-		return userId + ":" + code;
+	private BrokerAccountView toView(CachedAccount account, BrokerSummary broker) {
+		AccountSnapshot row = account.snapshot();
+		SessionState state = SessionState.of(row.accessTokenExpiresAt(), row.connectedBefore(), clock.instant(),
+				expiringSoon);
+		return new BrokerAccountView(row.brokerCode(), broker.displayName(),
+				mask(broker.credentialFields(), account.fields()), state.isLive(), state, row.sessionExpiresAt(),
+				row.lastConnectedAt(), row.updatedAt());
 	}
 
 	private String toJson(Map<String, String> values) {

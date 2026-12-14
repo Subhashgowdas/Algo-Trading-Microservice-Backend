@@ -1,7 +1,8 @@
 # Builds every backend module in dependency order (Windows PowerShell):
 #   1. common-cache-infrastructure  -> installed to ~/.m2
 #   2. algotrade-security-starter   -> installed to ~/.m2
-#   3. auth-service, broker-service -> runnable jars in <service>\target\
+#   3. algotrade-email-starter      -> installed to ~/.m2
+#   4. auth-service, broker-service -> runnable jars in <service>\target\
 #
 # Usage: .\scripts\build-all.ps1 [-SkipTests]
 param([switch]$SkipTests)
@@ -23,6 +24,7 @@ function Invoke-Module([string]$title, [string]$wrapper, [string]$pom, [string]$
 # common-cache has no wrapper of its own; reuse auth-service's
 Invoke-Module 'common-cache-infrastructure (install)' "$root\auth-service\mvnw.cmd" "$root\common-cache-infrastructure\pom.xml" 'install'
 Invoke-Module 'algotrade-security-starter (install)' "$root\algotrade-security-starter\mvnw.cmd" "$root\algotrade-security-starter\pom.xml" 'install'
+Invoke-Module 'algotrade-email-starter (install)' "$root\algotrade-email-starter\mvnw.cmd" "$root\algotrade-email-starter\pom.xml" 'install'
 Invoke-Module 'auth-service (package)' "$root\auth-service\mvnw.cmd" "$root\auth-service\pom.xml" 'package'
 Invoke-Module 'broker-service (package)' "$root\broker-service\mvnw.cmd" "$root\broker-service\pom.xml" 'package'
 

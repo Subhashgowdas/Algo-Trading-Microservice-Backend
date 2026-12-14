@@ -1,8 +1,12 @@
 package com.algotrade.security.token;
 
 /**
- * Scopes in access tokens: what a token lets its holder do. auth-service decides which a user
- * gets; each service requires the ones its endpoints need ({@code hasAuthority("SCOPE_" + ...)}).
+ * Scopes in access tokens: what a token lets its holder do. auth-service gives a user the
+ * permissions of their roles (database tables roles, role_permissions, user_roles) plus
+ * {@link #PROFILE}; each service requires the ones its endpoints need
+ * ({@code hasAuthority("SCOPE_" + ...)}). Services never check role names, so roles can be
+ * created and changed without a release; a new scope comes with the code that checks it and a
+ * row in the permissions table.
  * A future service token (e.g. prediction-service) gets only the scopes that service needs.
  */
 public final class Scopes {
@@ -15,6 +19,12 @@ public final class Scopes {
 
 	/** Change anything at a broker: credentials, broker login, orders. */
 	public static final String BROKER_TRADE = "broker:trade";
+
+	/** Run the broker catalogue: validate, publish and roll back broker metadata. Admins only. */
+	public static final String BROKER_ADMIN = "broker:admin";
+
+	/** Create and edit roles and assign them to users (auth-service /api/admin/**). */
+	public static final String ROLES_MANAGE = "roles:manage";
 
 	private Scopes() {}
 

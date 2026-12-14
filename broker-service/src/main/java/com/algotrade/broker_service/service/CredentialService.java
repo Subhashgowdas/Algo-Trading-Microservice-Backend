@@ -41,4 +41,7 @@ public interface CredentialService {
 
 	/** Forgets the broker session (after a broker logout or a rejected token). */
 	void clearSession(long userId, String brokerCode);
+
+	/** Removes ended session tokens from the database; returns how many. */
+	int sweepExpiredSessions();
 }

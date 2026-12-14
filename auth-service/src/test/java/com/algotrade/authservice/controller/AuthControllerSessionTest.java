@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -40,6 +41,8 @@ import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.security.PasswordVerifier;
 import com.algotrade.authservice.security.RefreshTokenCookies;
 import com.algotrade.authservice.security.token.AccessTokenIssuer;
+import com.algotrade.authservice.service.access.AccessService;
+import com.algotrade.authservice.service.access.UserAccess;
 import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.password.PasswordStrengthService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
@@ -77,6 +80,7 @@ class AuthControllerSessionTest {
 	@MockitoBean private JwtDecoder jwtDecoder; // these endpoints are public
 	@MockitoBean private RefreshTokenService refreshTokenService;
 	@MockitoBean private AbuseProtectionService abuseProtection;
+	@MockitoBean private AccessService accessService;
 
 	@Test
 	void logoutWorksWithoutAnyTokenAndClearsTheCookie() throws Exception {
@@ -127,13 +131,15 @@ class AuthControllerSessionTest {
 
 	@Test
 	void successfulLoginSetsASecureHttpOnlyCookie() throws Exception {
-		User user = User.builder().email("owner@example.com").password("hash").role("ROLE_USER").build();
+		User user = User.builder().email("owner@example.com").password("hash").build();
 		user.setId(7L);
 		when(userRepository.findByEmail("owner@example.com")).thenReturn(Optional.of(user));
 		when(passwordVerifier.matches("correct horse battery", "hash")).thenReturn(true);
 		UUID session = UUID.fromString("3f2504e0-4f89-41d3-9a0c-0305e82c3301");
 		when(refreshTokenService.startSession(eq(user), any())).thenReturn(new IssuedToken(session, "refresh"));
-		when(accessTokens.issue(user, session)).thenReturn("access");
+		UserAccess access = new UserAccess(List.of("ROLE_USER"), List.of("profile"));
+		when(accessService.accessOf(7L)).thenReturn(access);
+		when(accessTokens.issue(user, access, session)).thenReturn("access");
 
 		mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(LOGIN_BODY))
 				.andExpect(status().isOk())

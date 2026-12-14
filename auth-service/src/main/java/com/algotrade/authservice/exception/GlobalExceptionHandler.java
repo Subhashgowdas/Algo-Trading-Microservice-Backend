@@ -12,7 +12,8 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-import com.algotrade.common.exception.EmailSendException;
+import com.algotrade.email.EmailRecipientRejectedException;
+import com.algotrade.email.EmailSendException;
 import com.algotrade.security.web.ProblemDetails;
 
 /**
@@ -67,9 +68,20 @@ public class GlobalExceptionHandler {
 				.body(problem);
 	}
 
+	@ExceptionHandler(RoleAdminException.class)
+	public ResponseEntity<ProblemDetail> roleAdmin(RoleAdminException ex) {
+		return ProblemDetails.response(ex.getStatus(), ex.getCode(), ex.getMessage());
+	}
+
+	@ExceptionHandler(EmailRecipientRejectedException.class)
+	public ResponseEntity<ProblemDetail> emailRejected(EmailRecipientRejectedException ex) {
+		return ProblemDetails.response(HttpStatus.BAD_REQUEST, "EMAIL_REJECTED",
+				"We couldn't deliver to this email address. Check it and try again.");
+	}
+
 	@ExceptionHandler(EmailSendException.class)
 	public ResponseEntity<ProblemDetail> emailUnavailable(EmailSendException ex) {
-		log.warn("Email not sent: {}", ex.getMessage()); // EmailDispatcher logged the details
+		log.warn("Email not sent: {}", ex.getMessage()); // the email starter logged the details
 		return ProblemDetails.response(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_UNAVAILABLE",
 				"We couldn't send the email right now. Please try again in a few minutes.");
 	}

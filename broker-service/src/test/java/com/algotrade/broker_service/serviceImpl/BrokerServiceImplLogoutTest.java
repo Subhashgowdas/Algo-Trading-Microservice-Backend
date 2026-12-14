@@ -14,12 +14,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
+import com.algotrade.broker_service.cache.InstrumentListCache;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.factory.BrokerAdapterFactory;
 import com.algotrade.broker_service.model.BrokerCredentials;
 import com.algotrade.broker_service.service.BrokerExecutionContext;
 import com.algotrade.broker_service.service.CredentialService;
+import com.algotrade.broker_service.session.TradingCalendar;
+import com.algotrade.broker_service.session.TradingProperties;
 
 /** A broker logout must always forget the stored session, whatever the broker or the token says. */
 class BrokerServiceImplLogoutTest {
@@ -30,7 +33,8 @@ class BrokerServiceImplLogoutTest {
 	private final CredentialService credentials = mock(CredentialService.class);
 	private final BrokerAdapterFactory adapters = mock(BrokerAdapterFactory.class);
 	private final BrokerAdapter adapter = mock(BrokerAdapter.class);
-	private final BrokerServiceImpl service = new BrokerServiceImpl(credentials, adapters);
+	private final BrokerServiceImpl service = new BrokerServiceImpl(credentials, adapters,
+			new InstrumentListCache(new TradingCalendar(new TradingProperties(null, null, null, null, null))));
 
 	@BeforeEach
 	void setUp() {

@@ -81,6 +81,13 @@ public class BrokerMetadata extends BaseEntity {
 	@Column(name = "credential_fields", columnDefinition = "jsonb", nullable = false)
 	private JsonNode credentialFields;
 
+	/**
+	 * The published version: 0 for rows loaded by the SQL seed script, then +1 on every publish
+	 * through the admin API (which checks it, so two admins cannot overwrite each other).
+	 */
+	@Column(name = "version", nullable = false)
+	private long version;
+
 	@PrePersist
 	@PreUpdate
 	private void normalizeBrokerCode() {

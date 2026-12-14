@@ -6,11 +6,12 @@ import java.util.Objects;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
+import com.algotrade.broker_service.cache.InstrumentListCache;
 import com.algotrade.broker_service.exception.BrokerException;
-import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.factory.BrokerAdapterFactory;
 import com.algotrade.broker_service.model.BrokerCredentials;
 import com.algotrade.broker_service.model.BrokerProfile;
@@ -31,8 +32,8 @@ import com.algotrade.broker_service.model.Position;
 import com.algotrade.broker_service.model.Quote;
 import com.algotrade.broker_service.model.Trade;
 import com.algotrade.broker_service.service.BrokerExecutionContext;
-import com.algotrade.broker_service.service.CredentialService;
 import com.algotrade.broker_service.service.BrokerService;
+import com.algotrade.broker_service.service.CredentialService;
 
 /**
  * Enterprise stateless orchestrator for all broker operations.
@@ -55,12 +56,15 @@ public class BrokerServiceImpl implements BrokerService {
 
 	private final CredentialService credentialService;
 	private final BrokerAdapterFactory adapterFactory;
+	private final InstrumentListCache instruments;
 
 	public BrokerServiceImpl(
 			CredentialService credentialService,
-			BrokerAdapterFactory adapterFactory) {
+			BrokerAdapterFactory adapterFactory,
+			InstrumentListCache instruments) {
 		this.credentialService = Objects.requireNonNull(credentialService, "credentialService must not be null");
 		this.adapterFactory = Objects.requireNonNull(adapterFactory, "adapterFactory must not be null");
+		this.instruments = Objects.requireNonNull(instruments, "instruments must not be null");
 	}
 
 	// ───────────────────────────────────────────────────────────────
@@ -243,14 +247,21 @@ public class BrokerServiceImpl implements BrokerService {
 
 	@Override
 	public List<Instrument> getInstruments(String brokerName) {
-		ResolvedCall ctx = resolve(brokerName);
-		return ctx.adapter().getInstruments(ctx.credentials());
+		String code = adapterFactory.getAdapter(brokerName).getBrokerName();
+		return instruments.get(code, null, () -> {
+			ResolvedCall ctx = resolve(code);
+			return ctx.adapter().getInstruments(ctx.credentials());
+		});
 	}
 
+	/** Once per instrument day per broker and exchange, shared by all users (see {@link InstrumentListCache}). */
 	@Override
 	public List<Instrument> getInstruments(String brokerName, String exchange) {
-		ResolvedCall ctx = resolve(brokerName);
-		return ctx.adapter().getInstruments(exchange, ctx.credentials());
+		String code = adapterFactory.getAdapter(brokerName).getBrokerName();
+		return instruments.get(code, exchange, () -> {
+			ResolvedCall ctx = resolve(code);
+			return ctx.adapter().getInstruments(exchange, ctx.credentials());
+		});
 	}
 
 	@Override

@@ -24,9 +24,11 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-data-redis</artifactId>
 		</dependency>
+		<!-- Email: providers with failover, templates, health (algotrade.email.*) -->
 		<dependency>
-			<groupId>org.springframework.boot</groupId>
-			<artifactId>spring-boot-starter-mail</artifactId>
+			<groupId>com.algotrade</groupId>
+			<artifactId>algotrade-email-starter</artifactId>
+			<version>1.0.0-SNAPSHOT</version>
 		</dependency>
 		<!-- Token checks, ProblemDetail errors, request ids, CORS (brings Spring Security + JOSE) -->
 		<dependency>
