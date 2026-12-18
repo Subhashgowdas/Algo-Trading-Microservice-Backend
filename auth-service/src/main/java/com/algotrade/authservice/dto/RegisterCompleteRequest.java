@@ -15,7 +15,11 @@ public record RegisterCompleteRequest(
 		String otp,
 
 		@NotBlank @Size(min = 8, message = "Password must be at least 8 characters")
-		String password
+		String password,
+
+		/** Optional: a code from GET /api/auth/register/roles; absent means the default role. */
+		@Size(max = 50)
+		String role
 		) {
 
 	public RegisterCompleteRequest {

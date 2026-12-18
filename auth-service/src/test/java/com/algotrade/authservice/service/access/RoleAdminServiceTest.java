@@ -33,7 +33,8 @@ import com.algotrade.authservice.repository.UserRepository;
 
 class RoleAdminServiceTest {
 
-	private static final Set<String> KNOWN = Set.of("broker:read", "broker:trade", "broker:admin", "roles:manage");
+	private static final Set<String> KNOWN = Set.of("broker:read", "broker:trade", "broker:admin", "roles:manage",
+			"settings:defaults", "settings:own");
 
 	private final RoleRepository roles = mock(RoleRepository.class);
 	private final PermissionRepository permissions = mock(PermissionRepository.class);
@@ -61,7 +62,7 @@ class RoleAdminServiceTest {
 
 	@Test
 	void createsARoleFromKnownPermissions() {
-		var view = service.create(new CreateRoleRequest("ROLE_ANALYST", " Analyst ", "", Set.of("broker:read"), false));
+		var view = service.create(new CreateRoleRequest("ROLE_ANALYST", " Analyst ", "", Set.of("broker:read"), false, false));
 
 		assertThat(view.code()).isEqualTo("ROLE_ANALYST");
 		assertThat(view.name()).isEqualTo("Analyst");
@@ -73,18 +74,18 @@ class RoleAdminServiceTest {
 
 	@Test
 	void refusesABadCodeAnExistingCodeAndUnknownPermissions() {
-		assertCode(() -> service.create(new CreateRoleRequest("trader", "Trader", null, Set.of(), false)),
+		assertCode(() -> service.create(new CreateRoleRequest("trader", "Trader", null, Set.of(), false, false)),
 				"INVALID_ROLE_CODE");
-		assertCode(() -> service.create(new CreateRoleRequest("ROLE_USER", "User", null, Set.of(), false)),
+		assertCode(() -> service.create(new CreateRoleRequest("ROLE_USER", "User", null, Set.of(), false, false)),
 				"ROLE_EXISTS");
-		assertCode(() -> service.create(new CreateRoleRequest("ROLE_X1", "X", null, Set.of("orders:fly"), false)),
+		assertCode(() -> service.create(new CreateRoleRequest("ROLE_X1", "X", null, Set.of("orders:fly"), false, false)),
 				"UNKNOWN_PERMISSION");
 		verify(roles, never()).save(any());
 	}
 
 	@Test
 	void aNewDefaultRoleTakesTheFlagFromTheOldOne() {
-		var view = service.create(new CreateRoleRequest("ROLE_TRIAL", "Trial", null, Set.of("broker:read"), true));
+		var view = service.create(new CreateRoleRequest("ROLE_TRIAL", "Trial", null, Set.of("broker:read"), true, false));
 
 		assertThat(view.defaultForNewUsers()).isTrue();
 		assertThat(userRole.isDefaultForNewUsers()).isFalse();
@@ -160,10 +161,46 @@ class RoleAdminServiceTest {
 		assertCode(() -> service.setUserRoles(7L, Set.of("ROLE_GHOST")), "UNKNOWN_ROLE");
 	}
 
+	@Test
+	void aRoleWithoutAdminPermissionsCanBeOfferedAtSignup() {
+		var view = service.create(new CreateRoleRequest("ROLE_ANALYST", "Analyst", null,
+				Set.of("broker:read", "settings:own"), false, true));
+
+		assertThat(view.openForSignup()).isTrue();
+	}
+
+	@Test
+	void aRoleWithAnAdminPermissionIsNeverOfferedAtSignup() {
+		for (String admin : List.of("roles:manage", "broker:admin", "settings:defaults")) {
+			assertCode(() -> service.create(new CreateRoleRequest("ROLE_SNEAKY", "Sneaky", null,
+					Set.of("broker:read", admin), false, true)), "ADMIN_ROLE_NOT_OPEN");
+		}
+		assertCode(() -> service.update("ROLE_ADMIN",
+				new UpdateRoleRequest("Administrator", null, KNOWN, false, 0, true)), "ADMIN_ROLE_NOT_OPEN");
+		verify(roles, never()).save(any());
+	}
+
+	@Test
+	void anOpenRoleCannotLaterGainAnAdminPermission() {
+		userRole.setOpenForSignup(true);
+
+		assertCode(() -> service.update("ROLE_USER", update(Set.of("broker:read", "roles:manage"), true, 0)),
+				"ADMIN_ROLE_NOT_OPEN");
+	}
+
+	@Test
+	void updateWithoutTheSignupFlagKeepsIt() {
+		userRole.setOpenForSignup(true);
+
+		var view = service.update("ROLE_USER", update(Set.of("broker:read"), true, 0));
+
+		assertThat(view.openForSignup()).isTrue();
+	}
+
 	// ---------------------------------------------------------------- helpers
 
 	private static UpdateRoleRequest update(Set<String> permissions, boolean defaultForNewUsers, long expectedVersion) {
-		return new UpdateRoleRequest("Name", null, permissions, defaultForNewUsers, expectedVersion);
+		return new UpdateRoleRequest("Name", null, permissions, defaultForNewUsers, expectedVersion, null);
 	}
 
 	private static Role role(String code, boolean system, Set<String> permissions) {

@@ -46,13 +46,18 @@ public class Role {
 	@Column(length = 500)
 	private String description;
 
-	/** Shipped with the product (ROLE_USER, ROLE_ADMIN): cannot be deleted. */
+	/** Shipped with the product (ROLE_USER, ROLE_TRADER, ROLE_ADMIN): cannot be deleted. */
 	@Column(name = "system_role", nullable = false, updatable = false)
 	private boolean systemRole;
 
 	@Setter
 	@Column(name = "default_for_new_users", nullable = false)
 	private boolean defaultForNewUsers;
+
+	/** Offered on the sign-up page. Never true for a role with admin permissions (RoleAdminService). */
+	@Setter
+	@Column(name = "open_for_signup", nullable = false)
+	private boolean openForSignup;
 
 	/** Permission codes (rows of the permissions table). */
 	@ElementCollection

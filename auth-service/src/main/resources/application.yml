@@ -21,9 +21,12 @@ spring:
     username: ${AUTH_DB_USERNAME:postgres}
     password: ${AUTH_DB_PASSWORD}                # required, no default
     driver-class-name: org.postgresql.Driver
+  flyway:                                      # schema = db/migration/V*.sql, applied at startup
+    baseline-on-migrate: true                  # a database built by the old SQL script is marked V1, not rebuilt
+    baseline-version: 1
   jpa:
     hibernate:
-      ddl-auto: validate
+      ddl-auto: validate                       # after Flyway: entities must match the migrated schema
     open-in-view: false                        # no lazy loading after the transaction; services load what they need
     properties:
       hibernate:
@@ -41,7 +44,7 @@ app:
     # During a key rotation: the old public key(s), comma-separated, until their tokens expire
     previous-public-key-paths: ${JWT_PREVIOUS_PUBLIC_KEY_PATHS:}
     issuer: algotrade-auth-service
-    audiences: auth-service,broker-service     # services a user token is valid for
+    audiences: auth-service,broker-service,order-service  # services a user token is valid for
     access-token-ttl: 15m
     refresh-token-ttl: 7d
   auth:

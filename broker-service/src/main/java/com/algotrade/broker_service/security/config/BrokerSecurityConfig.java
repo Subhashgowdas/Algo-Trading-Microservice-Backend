@@ -19,6 +19,8 @@ public class BrokerSecurityConfig {
 	@Bean
 	AuthorizationRules brokerScopes() {
 		return rules -> rules
+				// Other services, with the service key instead of a user token (InternalApiFilter checks it).
+				.requestMatchers("/internal/**").permitAll()
 				.requestMatchers("/api/v1/admin/**").hasAuthority(Scopes.authority(Scopes.BROKER_ADMIN))
 				.requestMatchers(HttpMethod.GET, "/api/**").hasAuthority(Scopes.authority(Scopes.BROKER_READ))
 				.requestMatchers("/api/**").hasAuthority(Scopes.authority(Scopes.BROKER_TRADE));

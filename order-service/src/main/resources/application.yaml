@@ -1,0 +1,83 @@
+# ============================
+# Order Service Configuration
+# ============================
+# Today: trading settings (platform defaults set by admins, each trader's own values on top).
+# Next: the discipline engine, order lifecycle and journal (see the order system design doc).
+server:
+  port: 8083
+
+spring:
+  application:
+    name: order-service
+  profiles:
+    # dev (application-dev.yaml) when SPRING_PROFILES_ACTIVE is not set: local defaults.
+    default: dev
+  config:
+    # Local development: secrets live in order-service/.env (git-ignored, see .env.example).
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
+  datasource:
+    url: ${ORDER_DB_URL:jdbc:postgresql://localhost:5432/algotrade_order_db}
+    username: ${ORDER_DB_USERNAME:postgres}
+    password: ${ORDER_DB_PASSWORD}               # required, no default
+    driver-class-name: org.postgresql.Driver
+  flyway:                                        # schema = db/migration/V*.sql, applied at startup
+    enabled: true
+  jpa:
+    hibernate:
+      ddl-auto: validate                         # after Flyway: entities must match the migrated schema
+    open-in-view: false
+    properties:
+      hibernate:
+        default_batch_fetch_size: 50             # lazy collections load 50 owners at a time, not one by one
+  threads:
+    virtual:
+      enabled: true
+
+algotrade:
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service             # must match auth-service app.jwt.issuer
+      audience: order-service                    # must be in auth-service app.jwt.audiences
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
+    public-paths:
+      - /v3/api-docs/**                          # OpenAPI spec; served only when springdoc.api-docs.enabled
+
+springdoc:
+  api-docs:
+    enabled: false                               # dev profile: true
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
+app:
+  trading:
+    zone: Asia/Kolkata                           # days and weeks (loss limits, pre-commitment) start at midnight here
+  paper:
+    starting-capital: 1000000                    # a new paper account starts with ₹10,00,000
+  brokers:
+    zerodha:
+      enabled: false                             # needs a Kite session source (next step); plans for ZERODHA are refused until then
+      base-url: https://api.kite.trade
+      product: CNC                               # delivery: no auto square-off at 15:20 (MIS would cancel our stops)
+      market-protection: "-1"                    # Kite refuses API MARKET and SL-M orders without it; -1 = Zerodha picks the band
+      connect-timeout: 3s
+      read-timeout: 7s                           # an unanswered send is UNKNOWN and looked up by tag, never resent
+      stream:                                    # Kite's WebSocket order updates, plus the order book as a fallback
+        url: wss://ws.kite.trade
+        check-every: 5000                        # ms: open or close sockets as orders go live or settle
+        poll-every: 30s                          # read the order book anyway (and always right after a reconnect)
+  broker-service:                                # where Zerodha sessions come from (internal API)
+    url: ${BROKER_SERVICE_URL:http://localhost:8082}
+    internal-api-key: ${INTERNAL_API_KEY:}      # same value as broker-service; required once Zerodha is enabled
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db

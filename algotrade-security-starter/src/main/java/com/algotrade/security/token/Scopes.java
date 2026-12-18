@@ -26,6 +26,12 @@ public final class Scopes {
 	/** Create and edit roles and assign them to users (auth-service /api/admin/**). */
 	public static final String ROLES_MANAGE = "roles:manage";
 
+	/** Set the platform's trading defaults and guard rails (order-service /api/admin/settings). Admins only. */
+	public static final String SETTINGS_DEFAULTS = "settings:defaults";
+
+	/** Set one's own trading settings on top of the defaults (order-service /api/settings/me). */
+	public static final String SETTINGS_OWN = "settings:own";
+
 	private Scopes() {}
 
 	public static String authority(String scope) {

@@ -49,6 +49,10 @@ public interface RoleRepository extends JpaRepository<Role, Long> {
 
 	Optional<Role> findByDefaultForNewUsersTrue();
 
+	List<Role> findByOpenForSignupTrueOrderByName();
+
+	Optional<Role> findByCodeAndOpenForSignupTrue(String code);
+
 	/** Active users per role. */
 	@Query(value = """
 			SELECT ur.role_id AS "roleId", count(*) AS users

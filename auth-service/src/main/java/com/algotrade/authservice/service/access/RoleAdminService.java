@@ -28,8 +28,9 @@ import com.algotrade.security.token.Scopes;
 /**
  * Roles and who holds them. Rules, all checked here:
  * <ul>
- *   <li>a role's code never changes; system roles (ROLE_USER, ROLE_ADMIN) cannot be deleted</li>
+ *   <li>a role's code never changes; system roles (ROLE_USER, ROLE_TRADER, ROLE_ADMIN) cannot be deleted</li>
  *   <li>exactly one role is the default for new sign-ups; it moves, it is never just removed</li>
+ *   <li>a role with an admin permission ({@link #ADMIN_PERMISSIONS}) is never offered at sign-up</li>
  *   <li>a role still held by an active user cannot be deleted</li>
  *   <li>after every change at least one active user can still manage roles (no lock-out)</li>
  *   <li>an edit made from an older version of a role is refused (two admins editing at once)</li>
@@ -42,6 +43,9 @@ public class RoleAdminService {
 
 	private static final Pattern ROLE_CODE = Pattern.compile("^ROLE_[A-Z][A-Z0-9_]{1,44}$");
 	private static final long ROLE_CHANGES_LOCK = 0x524f4c45L; // "ROLE"
+
+	/** Permissions that make a role an admin role: such a role is only ever given by an admin. */
+	static final Set<String> ADMIN_PERMISSIONS = Set.of(Scopes.ROLES_MANAGE, Scopes.BROKER_ADMIN, Scopes.SETTINGS_DEFAULTS);
 
 	private final RoleRepository roles;
 	private final PermissionRepository permissions;
@@ -81,6 +85,8 @@ public class RoleAdminService {
 		}
 		Role role = new Role(code, request.name().trim(), blankToNull(request.description()),
 				knownPermissions(request.permissions()));
+		role.setOpenForSignup(request.openForSignup());
+		requireSignupSafe(role);
 		if (request.defaultForNewUsers()) {
 			makeDefault(role);
 		}
@@ -102,6 +108,10 @@ public class RoleAdminService {
 		role.setName(request.name().trim());
 		role.setDescription(blankToNull(request.description()));
 		role.setPermissions(knownPermissions(request.permissions()));
+		if (request.openForSignup() != null) {
+			role.setOpenForSignup(request.openForSignup());
+		}
+		requireSignupSafe(role);
 		if (request.defaultForNewUsers() && !role.isDefaultForNewUsers()) {
 			makeDefault(role);
 		}
@@ -184,6 +194,18 @@ public class RoleAdminService {
 		role.setDefaultForNewUsers(true);
 	}
 
+	/** Anyone can pick an open role, so it must not carry an admin permission. */
+	private static void requireSignupSafe(Role role) {
+		if (!role.isOpenForSignup()) {
+			return;
+		}
+		List<String> admin = role.getPermissions().stream().filter(ADMIN_PERMISSIONS::contains).sorted().toList();
+		if (!admin.isEmpty()) {
+			throw RoleAdminException.invalid("ADMIN_ROLE_NOT_OPEN", role.getCode()
+					+ " cannot be offered at sign-up while it holds " + String.join(", ", admin) + ".");
+		}
+	}
+
 	/** Refuses (and so rolls back) any change after which nobody could manage roles any more. */
 	private void requireRoleManager() {
 		if (roles.countActiveUsersWith(Scopes.ROLES_MANAGE) == 0) {
@@ -196,7 +218,7 @@ public class RoleAdminService {
 	private static RoleView view(Role role, long holders) {
 		return new RoleView(role.getCode(), role.getName(), role.getDescription(),
 				role.getPermissions().stream().sorted().toList(), role.isSystemRole(), role.isDefaultForNewUsers(),
-				holders, role.getVersion());
+				role.isOpenForSignup(), holders, role.getVersion());
 	}
 
 	private static UserRolesView view(User user) {
