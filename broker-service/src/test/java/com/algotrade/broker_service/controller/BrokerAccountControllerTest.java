@@ -51,6 +51,7 @@ import com.algotrade.broker_service.security.config.BrokerSecurityConfig;
 import com.algotrade.broker_service.service.BrokerCatalogService;
 import com.algotrade.broker_service.service.BrokerLoginStateService;
 import com.algotrade.broker_service.service.CredentialService;
+import com.algotrade.broker_service.session.SessionState;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
@@ -177,6 +178,17 @@ class BrokerAccountControllerTest {
 	}
 
 	@Test
+	void brokerAdminApiNeedsTheAdminScopeEvenToRead() throws Exception {
+		mockMvc.perform(get("/api/v1/admin/brokers").header("Authorization", userToken(7)))
+				.andExpect(status().isForbidden());
+
+		String admin = "Bearer " + token(c -> c.claim("scope", "profile broker:read broker:trade broker:admin"));
+		// Passes security; this test slice has no admin controller, so 404 rather than 403.
+		mockMvc.perform(get("/api/v1/admin/brokers").header("Authorization", admin))
+				.andExpect(status().isNotFound());
+	}
+
+	@Test
 	void tokenWithoutBrokerScopesCannotReadEither() throws Exception {
 		String profileOnly = "Bearer " + token(c -> c.claim("scope", "profile"));
 
@@ -195,20 +207,23 @@ class BrokerAccountControllerTest {
 	@Test
 	void accountsAreListedForTheUserInTheToken() throws Exception {
 		when(credentials.listAccounts(7)).thenReturn(List.of(new BrokerAccountView("ZERODHA", "Zerodha",
-				Map.of("apiKey", "****5678", "apiSecret", "********"), true, Instant.parse("2026-12-07T00:30:00Z"),
+				Map.of("apiKey", "****5678", "apiSecret", "********"), true, SessionState.LIVE,
+				Instant.parse("2026-12-07T00:30:00Z"), Instant.parse("2026-12-06T03:55:00Z"),
 				Instant.parse("2026-12-06T04:00:00Z"))));
 
 		mockMvc.perform(get("/api/v1/broker/accounts").header("Authorization", userToken(7)))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$[0].brokerCode").value("ZERODHA"))
 				.andExpect(jsonPath("$[0].maskedFields.apiSecret").value("********"))
-				.andExpect(jsonPath("$[0].connected").value(true));
+				.andExpect(jsonPath("$[0].connected").value(true))
+				.andExpect(jsonPath("$[0].sessionState").value("LIVE"));
 	}
 
 	@Test
 	void savingCredentialsUsesTheTokenUserNeverARequestField() throws Exception {
 		when(credentials.saveCredentials(eq(7L), eq("zerodha"), any())).thenReturn(new BrokerAccountView("ZERODHA",
-				"Zerodha", Map.of("apiKey", "****5678", "apiSecret", "********"), false, null, null));
+				"Zerodha", Map.of("apiKey", "****5678", "apiSecret", "********"), false, SessionState.NOT_CONNECTED, null, null,
+				null));
 
 		mockMvc.perform(put("/api/v1/broker/accounts/zerodha/credentials")
 				.header("Authorization", userToken(7))

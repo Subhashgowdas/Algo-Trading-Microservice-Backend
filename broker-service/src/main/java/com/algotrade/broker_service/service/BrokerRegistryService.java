@@ -13,4 +13,7 @@ public interface BrokerRegistryService {
 	void evictBroker(String brokerCode);
 
 	void refreshBroker(String brokerCode);
+
+	/** A new version was published: reload it here and tell the other instances. */
+	void published(String brokerCode);
 }

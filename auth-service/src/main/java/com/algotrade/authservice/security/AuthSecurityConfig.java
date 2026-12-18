@@ -18,6 +18,7 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
  * <ul>
  *   <li>its own tokens are checked against its own keys in memory, not over HTTP</li>
  *   <li>account endpoints need the {@code profile} scope</li>
+ *   <li>role admin endpoints ({@code /api/admin/**}) need {@code roles:manage}</li>
  * </ul>
  * Public endpoints (login, registration, refresh, logout, password reset, the key set) are
  * listed in {@code algotrade.security.public-paths}.
@@ -39,6 +40,8 @@ public class AuthSecurityConfig {
 
 	@Bean
 	AuthorizationRules accountRules() {
-		return rules -> rules.requestMatchers("/api/users/**").hasAuthority(Scopes.authority(Scopes.PROFILE));
+		return rules -> rules
+				.requestMatchers("/api/users/**").hasAuthority(Scopes.authority(Scopes.PROFILE))
+				.requestMatchers("/api/admin/**").hasAuthority(Scopes.authority(Scopes.ROLES_MANAGE));
 	}
 }

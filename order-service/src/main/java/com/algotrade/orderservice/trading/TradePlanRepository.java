@@ -1,0 +1,36 @@
+package com.algotrade.orderservice.trading;
+
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.EntityGraph;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+
+public interface TradePlanRepository extends JpaRepository<TradePlan, Long> {
+
+	/** Everything the discipline engine reads: active plans, and plans created or closed since {@code since}. */
+	@Query("""
+			select p from TradePlan p
+			where p.userId = :userId
+			  and (p.status in :active or p.createdAt >= :since or p.closedAt >= :since)
+			""")
+	List<TradePlan> recentAndActive(long userId, Instant since, Collection<PlanStatus> active);
+
+	@EntityGraph(attributePaths = "checks")
+	Optional<TradePlan> findByIdAndUserId(long id, long userId);
+
+	/** Checks load lazily, in batches (hibernate.default_batch_fetch_size), not joined: a join would page in memory. */
+	List<TradePlan> findByUserIdOrderByIdDesc(long userId, Limit limit);
+
+	List<TradePlan> findByUserIdAndStatusInOrderByIdDesc(long userId, Collection<PlanStatus> statuses);
+
+	Optional<TradePlan> findByUserIdAndClientKey(long userId, String clientKey);
+
+	List<TradePlan> findByUserIdAndStatus(long userId, PlanStatus status);
+
+	List<TradePlan> findByStatus(PlanStatus status);
+}

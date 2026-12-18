@@ -1,0 +1,237 @@
+package com.algotrade.orderservice.trading;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+import com.algotrade.orderservice.discipline.Decision;
+import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanRequest;
+import com.algotrade.orderservice.discipline.Side;
+
+import jakarta.persistence.CollectionTable;
+import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OrderColumn;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+/**
+ * A trade plan and the position it becomes. Its state changes only through the methods below,
+ * which keep the lifecycle legal ({@link PlanStatus}): PENDING_ENTRY → OPEN → CLOSED, or a waiting
+ * plan CANCELLED or FAILED. An illegal move is refused, never applied.
+ */
+@Entity
+@Table(name = "trade_plans")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class TradePlan {
+
+	@Id
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+
+	@Column(name = "user_id", nullable = false)
+	private long userId;
+
+	@Column(name = "broker_code", nullable = false, length = 30)
+	private String brokerCode;
+
+	@Column(nullable = false, length = 50)
+	private String instrument;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 5)
+	private Side side;
+
+	@Enumerated(EnumType.STRING)
+	@Column(name = "entry_type", nullable = false, length = 10)
+	private EntryType entryType;
+
+	@Column(name = "entry_price", precision = 14, scale = 2)
+	private BigDecimal entryPrice;
+
+	@Column(name = "stop_price", nullable = false, precision = 14, scale = 2)
+	private BigDecimal stopPrice;
+
+	@Column(name = "target_price", nullable = false, precision = 14, scale = 2)
+	private BigDecimal targetPrice;
+
+	@Column(nullable = false)
+	private int quantity;
+
+	@Column(name = "risk_amount", nullable = false, precision = 16, scale = 2)
+	private BigDecimal riskAmount;
+
+	@Column(name = "blocked_amount", nullable = false, precision = 16, scale = 2)
+	private BigDecimal blockedAmount;
+
+	@Column(nullable = false, length = 500)
+	private String reason;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 15)
+	private PlanStatus status;
+
+	@Column(name = "entry_fill_price", precision = 14, scale = 2)
+	private BigDecimal entryFillPrice;
+
+	@Column(name = "entry_filled_at")
+	private Instant entryFilledAt;
+
+	@Column(name = "exit_price", precision = 14, scale = 2)
+	private BigDecimal exitPrice;
+
+	@Enumerated(EnumType.STRING)
+	@Column(name = "exit_reason", length = 10)
+	private ExitReason exitReason;
+
+	@Column(name = "closed_at")
+	private Instant closedAt;
+
+	@Column(name = "realized_pnl", precision = 16, scale = 2)
+	private BigDecimal realizedPnl;
+
+	/** The client's idempotency key: the same key never makes a second plan. */
+	@Column(name = "client_key", length = 64)
+	private String clientKey;
+
+	@Column(name = "status_message", length = 300)
+	private String statusMessage;
+
+	/** Closing: the stop and target are being cancelled before the exit order goes. */
+	@Column(name = "exit_requested_at")
+	private Instant exitRequestedAt;
+
+	@Enumerated(EnumType.STRING)
+	@Column(name = "exit_requested_why", length = 10)
+	private ExitReason exitRequestedWhy;
+
+	@ElementCollection
+	@CollectionTable(name = "plan_checks", joinColumns = @JoinColumn(name = "plan_id"))
+	@OrderColumn(name = "seq")
+	private List<PlanCheck> checks = new ArrayList<>();
+
+	@Version
+	private long version;
+
+	@Column(name = "created_at", nullable = false)
+	private Instant createdAt;
+
+	@Column(name = "updated_at", nullable = false)
+	private Instant updatedAt;
+
+	/** A plan as decided: PENDING_ENTRY with its sized quantity if approved, else REJECTED. */
+	public static TradePlan decided(long userId, PlanRequest request, Decision decision, Instant now) {
+		return decided(userId, request, decision, null, now);
+	}
+
+	/** @param clientKey the client's idempotency key, or null */
+	public static TradePlan decided(long userId, PlanRequest request, Decision decision, String clientKey,
+			Instant now) {
+		TradePlan plan = new TradePlan();
+		plan.clientKey = clientKey;
+		plan.userId = userId;
+		plan.brokerCode = request.brokerCode();
+		plan.instrument = request.instrument();
+		plan.side = request.side();
+		plan.entryType = request.entryType();
+		plan.entryPrice = request.entryType() == EntryType.LIMIT ? request.entryPrice() : null;
+		plan.stopPrice = request.stopPrice();
+		plan.targetPrice = request.targetPrice();
+		plan.quantity = decision.quantity();
+		plan.riskAmount = decision.riskAmount();
+		plan.reason = request.reason() == null ? "" : request.reason().trim();
+		plan.status = decision.approved() ? PlanStatus.PENDING_ENTRY : PlanStatus.REJECTED;
+		plan.blockedAmount = decision.approved()
+				? decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())).setScale(2, RoundingMode.HALF_UP)
+				: BigDecimal.ZERO;
+		decision.checks().forEach(c -> plan.checks.add(PlanCheck.of(c)));
+		plan.createdAt = now;
+		plan.updatedAt = now;
+		return plan;
+	}
+
+	public void entryFilled(BigDecimal price, Instant now) {
+		move(PlanStatus.OPEN);
+		entryFillPrice = price;
+		entryFilledAt = now;
+		updatedAt = now;
+	}
+
+	/** @return the realized profit (negative: loss) */
+	public BigDecimal close(BigDecimal price, ExitReason why, Instant now) {
+		move(PlanStatus.CLOSED);
+		BigDecimal move = side == Side.LONG ? price.subtract(entryFillPrice) : entryFillPrice.subtract(price);
+		realizedPnl = move.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP);
+		exitPrice = price;
+		exitReason = why;
+		closedAt = now;
+		updatedAt = now;
+		return realizedPnl;
+	}
+
+	public void cancel(Instant now) {
+		move(PlanStatus.CANCELLED);
+		closedAt = now;
+		updatedAt = now;
+	}
+
+	/** The entry never reached the market: refused by the broker, or never sent. */
+	public void failed(String message, Instant now) {
+		move(PlanStatus.FAILED);
+		statusMessage = message == null ? null : message.length() > 300 ? message.substring(0, 300) : message;
+		closedAt = now;
+		updatedAt = now;
+	}
+
+	/** Starts closing an open position; the exit order follows once its stop and target are gone. */
+	public void requestExit(ExitReason why, Instant now) {
+		if (status != PlanStatus.OPEN) {
+			throw TradingException.conflict("NOT_OPEN", "Only an open position can be exited; plan " + id + " is "
+					+ status + ".");
+		}
+		if (exitRequestedAt != null) {
+			throw TradingException.conflict("EXIT_IN_PROGRESS", "Plan " + id + " is already being closed.");
+		}
+		exitRequestedAt = now;
+		exitRequestedWhy = why;
+		updatedAt = now;
+	}
+
+	public boolean isExitRequested() {
+		return exitRequestedAt != null;
+	}
+
+	/** The exit order failed; the position is open as before and can be exited again. */
+	public void exitFailed(Instant now) {
+		exitRequestedAt = null;
+		exitRequestedWhy = null;
+		updatedAt = now;
+	}
+
+	/** The side of the entry order. */
+	public OrderSide entrySide() {
+		return side == Side.LONG ? OrderSide.BUY : OrderSide.SELL;
+	}
+
+	private void move(PlanStatus next) {
+		if (!status.canMoveTo(next)) {
+			throw TradingException.conflict("PLAN_STATE", "Plan " + id + " is " + status + "; it cannot become "
+					+ next + ".");
+		}
+		status = next;
+	}
+}

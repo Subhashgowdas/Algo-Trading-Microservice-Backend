@@ -48,7 +48,7 @@ class RefreshTokenServiceTest {
 	@BeforeEach
 	void setUp() {
 		service = new RefreshTokenService(tokens, users, generator, new JwtProperties(), cache, Duration.ofSeconds(10));
-		user = User.builder().email("owner@example.com").password("hash").role("ROLE_USER").build();
+		user = User.builder().email("owner@example.com").password("hash").build();
 		user.setId(7L);
 		when(users.findById(7L)).thenReturn(Optional.of(user));
 		when(generator.generate()).thenReturn("new-token");

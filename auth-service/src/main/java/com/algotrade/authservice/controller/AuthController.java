@@ -1,11 +1,15 @@
 package com.algotrade.authservice.controller;
 
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -18,7 +22,9 @@ import com.algotrade.authservice.dto.LoginRequest;
 import com.algotrade.authservice.dto.RegisterCompleteRequest;
 import com.algotrade.authservice.dto.RegisterInitiateRequest;
 import com.algotrade.authservice.dto.ResetPasswordRequest;
+import com.algotrade.authservice.dto.RoleAdminDtos.SignupRoleView;
 import com.algotrade.authservice.entity.RevokeReason;
+import com.algotrade.authservice.entity.Role;
 import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.exception.EmailAlreadyExistsException;
 import com.algotrade.authservice.exception.EmailNotRegisteredException;
@@ -29,6 +35,7 @@ import com.algotrade.authservice.repository.UserRepository;
 import com.algotrade.authservice.security.PasswordVerifier;
 import com.algotrade.authservice.security.RefreshTokenCookies;
 import com.algotrade.authservice.security.token.AccessTokenIssuer;
+import com.algotrade.authservice.service.access.AccessService;
 import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.password.PasswordStrengthService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
@@ -58,6 +65,7 @@ public class AuthController {
 	private final RefreshTokenCookies refreshTokenCookies;
 	private final AbuseProtectionService abuseProtection;
 	private final OtpProperties otpProperties;
+	private final AccessService access;
 
 	public AuthController(OtpService otpService,
 			UserRepository userRepository,
@@ -68,7 +76,8 @@ public class AuthController {
 			RefreshTokenService refreshTokenService,
 			RefreshTokenCookies refreshTokenCookies,
 			AbuseProtectionService abuseProtection,
-			OtpProperties otpProperties) {
+			OtpProperties otpProperties,
+			AccessService access) {
 		this.otpService = otpService;
 		this.userRepository = userRepository;
 		this.passwordEncoder = passwordEncoder;
@@ -79,9 +88,16 @@ public class AuthController {
 		this.refreshTokenCookies = refreshTokenCookies;
 		this.abuseProtection = abuseProtection;
 		this.otpProperties = otpProperties;
+		this.access = access;
 	}
 
 	// --- Registration ---
+
+	/** Roles a new user may pick on the sign-up page; never an admin role. */
+	@GetMapping("/register/roles")
+	public List<SignupRoleView> signupRoles() {
+		return access.signupRoles();
+	}
 
 	@PostMapping("/register/initiate")
 	public ResponseEntity<Map<String, Object>> initiateRegistration(@Valid @RequestBody RegisterInitiateRequest request,
@@ -108,6 +124,8 @@ public class AuthController {
 		if (!passwordStrengthService.isStrong(request.password())) {
 			throw new WeakPasswordException();
 		}
+		// Before the code is checked, so a refused role does not use up the user's code.
+		Role role = access.signupRole(request.role());
 
 		if (!otpService.verifyOtp(request.email(), request.otp())) {
 			throw new InvalidOtpException("Invalid or expired OTP");
@@ -121,7 +139,7 @@ public class AuthController {
 		User user = User.builder()
 				.email(request.email())
 				.password(passwordEncoder.encode(request.password()))
-				.role("ROLE_USER")
+				.roles(new HashSet<>(Set.of(role)))
 				.build();
 		userRepository.save(user);
 
@@ -162,7 +180,7 @@ public class AuthController {
 
 	/** Access token in the body, refresh token in the HttpOnly cookie. */
 	private ResponseEntity<AuthResponse> tokens(User user, IssuedToken session, HttpServletResponse response) {
-		String accessToken = accessTokens.issue(user, session.sessionId());
+		String accessToken = accessTokens.issue(user, access.accessOf(user.getId()), session.sessionId());
 		refreshTokenCookies.set(response, session.refreshToken());
 		return ResponseEntity.ok(new AuthResponse(accessToken, null, "Bearer", session.sessionId()));
 	}

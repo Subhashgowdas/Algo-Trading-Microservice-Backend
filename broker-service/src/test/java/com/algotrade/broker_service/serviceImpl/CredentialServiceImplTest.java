@@ -16,17 +16,22 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.algotrade.broker_service.brokerAdapter.BrokerAdapter;
+import com.algotrade.broker_service.cache.BrokerAccountCache;
 import com.algotrade.broker_service.dto.BrokerAccountView;
 import com.algotrade.broker_service.dto.BrokerSummary;
 import com.algotrade.broker_service.dto.BrokerTokenResponse;
@@ -41,6 +46,8 @@ import com.algotrade.broker_service.security.crypto.AesGcmCredentialCipher;
 import com.algotrade.broker_service.security.crypto.CredentialCipherException;
 import com.algotrade.broker_service.security.crypto.CredentialEncryptionProperties;
 import com.algotrade.broker_service.service.BrokerCatalogService;
+import com.algotrade.broker_service.session.SessionEvents;
+import com.algotrade.broker_service.session.SessionState;
 import com.github.benmanes.caffeine.cache.Caffeine;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -59,7 +66,38 @@ class CredentialServiceImplTest {
 	private final BrokerCatalogService catalog = mock(BrokerCatalogService.class);
 	private final BrokerAdapterFactory adapters = mock(BrokerAdapterFactory.class);
 	private final BrokerAdapter adapter = mock(BrokerAdapter.class);
+	private final SessionEvents events = mock(SessionEvents.class);
+	private final MutableClock clock = new MutableClock(NOW);
+	private final AtomicLong ids = new AtomicLong();
 	private CredentialServiceImpl service;
+
+	/** A clock the test can move forward. */
+	static final class MutableClock extends Clock {
+		private Instant now;
+
+		MutableClock(Instant now) {
+			this.now = now;
+		}
+
+		void advance(Duration duration) {
+			now = now.plus(duration);
+		}
+
+		@Override
+		public Instant instant() {
+			return now;
+		}
+
+		@Override
+		public ZoneId getZone() {
+			return ZoneOffset.UTC;
+		}
+
+		@Override
+		public Clock withZone(ZoneId zone) {
+			return this;
+		}
+	}
 
 	@BeforeEach
 	void setUp() {
@@ -73,7 +111,14 @@ class CredentialServiceImplTest {
 		when(repository.findByUserIdOrderByBrokerCode(anyLong())).thenAnswer(inv -> table.values().stream()
 				.filter(a -> a.getUserId().equals(inv.getArgument(0))).toList());
 		when(repository.saveAndFlush(any())).thenAnswer(inv -> {
+			// as JPA would: an id on insert, +1 version on every write
 			BrokerAccount account = inv.getArgument(0);
+			if (account.getId() == null) {
+				account.setId(ids.incrementAndGet());
+			} else {
+				account.setVersion(account.getVersion() + 1);
+			}
+			account.setUpdatedAt(clock.instant());
 			table.put(account.getUserId() + ":" + account.getBrokerCode(), account);
 			return account;
 		});
@@ -88,8 +133,11 @@ class CredentialServiceImplTest {
 		when(catalog.listActiveBrokers()).thenReturn(List.of(ZERODHA));
 		when(adapters.getAdapter(anyString())).thenReturn(adapter);
 
-		service = new CredentialServiceImpl(repository, catalog, adapters, cipher, JsonMapper.builder().build(),
-				Caffeine.newBuilder().build(), "http://localhost:3000/", Clock.fixed(NOW, ZoneOffset.UTC));
+		var json = JsonMapper.builder().build();
+		service = new CredentialServiceImpl(repository, catalog, adapters, cipher, json,
+				BrokerAccountCache.localOnly(Caffeine.newBuilder().build(), json, clock), events,
+				Duration.ofMinutes(10), new TransactionTemplate(mock(PlatformTransactionManager.class)),
+				"http://localhost:3000/", clock);
 	}
 
 	@Test
@@ -181,8 +229,8 @@ class CredentialServiceImplTest {
 
 		service.findCredentials(OWNER, "ZERODHA");
 		service.findCredentials(OWNER, "ZERODHA");
-		// one lookup by save, one by the first read; the second read is served from the cache
-		verify(repository, times(2)).findByUserIdAndBrokerCode(OWNER, "ZERODHA");
+		// only the save looked the row up: it wrote the new state through to the cache, so both reads hit it
+		verify(repository, times(1)).findByUserIdAndBrokerCode(OWNER, "ZERODHA");
 
 		service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-2222", "apiSecret", "secret"));
 		assertThat(service.findCredentials(OWNER, "ZERODHA").orElseThrow().apiKey()).isEqualTo("key-2222");
@@ -203,18 +251,102 @@ class CredentialServiceImplTest {
 	@Test
 	void brokerLoginStoresAnEncryptedSessionAndNewCredentialsEndIt() {
 		service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-1234", "apiSecret", "secret"));
-		long expiry = System.currentTimeMillis() + Duration.ofHours(8).toMillis();
-		when(adapter.exchangeRequestToken(eq("req-token"), eq("key-1234"), eq("secret"), anyString()))
-				.thenReturn(new BrokerTokenResponse("daily-access-token", expiry));
+		connect();
 
-		BrokerAccountView view = service.connectSession(OWNER, "ZERODHA", "req-token");
-
-		assertThat(view.connected()).isTrue();
 		assertThat(table.get("7:ZERODHA").getEncryptedAccessToken()).startsWith("k1.").doesNotContain("daily-access-token");
 		assertThat(service.getActiveCredentials(OWNER, "ZERODHA").accessToken()).isEqualTo("daily-access-token");
 
 		service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-9999", "apiSecret", "secret"));
 		assertThat(table.get("7:ZERODHA").getEncryptedAccessToken()).isNull();
+		verify(events).sessionEnded(OWNER, "ZERODHA");
+	}
+
+	/** Saves credentials and logs in to Zerodha at NOW (09:30 IST); the adapter claims a 48-hour token. */
+	private BrokerAccountView connect() {
+		if (!table.containsKey("7:ZERODHA")) {
+			service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-1234", "apiSecret", "secret"));
+		}
+		when(adapter.exchangeRequestToken(eq("req-token"), eq("key-1234"), eq("secret"), anyString()))
+				.thenReturn(new BrokerTokenResponse("daily-access-token", NOW.plus(Duration.ofHours(48)).toEpochMilli()));
+		return service.connectSession(OWNER, "ZERODHA", "req-token");
+	}
+
+	@Test
+	void sessionEndsAtTheBrokersRealResetNotWhenTheAdapterSays() {
+		BrokerAccountView view = connect();
+
+		Instant nextSixAmIst = Instant.parse("2026-12-07T00:30:00Z");
+		assertThat(view.sessionState()).isEqualTo(SessionState.LIVE);
+		assertThat(view.connected()).isTrue();
+		assertThat(view.sessionExpiresAt()).isEqualTo(nextSixAmIst);
+		assertThat(view.lastConnectedAt()).isEqualTo(NOW);
+		verify(events).sessionStarted(OWNER, "ZERODHA", nextSixAmIst);
+	}
+
+	@Test
+	void sessionStateFollowsTheClock() {
+		assertThat(service.saveCredentials(OWNER, "ZERODHA", Map.of("apiKey", "key-1234", "apiSecret", "secret"))
+				.sessionState()).isEqualTo(SessionState.NOT_CONNECTED);
+		connect();
+
+		clock.advance(Duration.ofHours(20).plusMinutes(25)); // 05:55 IST, 5 minutes left
+		assertThat(service.listAccounts(OWNER)).singleElement()
+				.satisfies(v -> assertThat(v.sessionState()).isEqualTo(SessionState.EXPIRING_SOON));
+
+		clock.advance(Duration.ofMinutes(10)); // 06:05 IST
+		assertThat(service.listAccounts(OWNER)).singleElement().satisfies(v -> {
+			assertThat(v.sessionState()).isEqualTo(SessionState.EXPIRED);
+			assertThat(v.connected()).isFalse();
+			assertThat(v.sessionExpiresAt()).isEqualTo(Instant.parse("2026-12-07T00:30:00Z")); // kept for "expired at 6:00"
+		});
+		assertThatThrownBy(() -> service.getActiveCredentials(OWNER, "ZERODHA"))
+				.extracting(ex -> ((BrokerException) ex).getErrorCode()).isEqualTo(ErrorCode.SESSION_EXPIRED);
+	}
+
+	@Test
+	void loggingOutEndsTheSessionNowAndStaysAReconnect() {
+		connect();
+		clock.advance(Duration.ofHours(1));
+
+		service.clearSession(OWNER, "ZERODHA");
+
+		assertThat(service.listAccounts(OWNER)).singleElement().satisfies(v -> {
+			assertThat(v.sessionState()).isEqualTo(SessionState.EXPIRED);
+			assertThat(v.sessionExpiresAt()).isEqualTo(clock.instant());
+		});
+		verify(events).sessionEnded(OWNER, "ZERODHA");
+	}
+
+	@Test
+	void accountListIsServedFromTheCacheAfterOneQuery() {
+		service.listAccounts(OTHER_USER);
+		service.listAccounts(OTHER_USER);
+		service.findCredentials(OTHER_USER, "ZERODHA");
+
+		// the first list cached "no Zerodha account" for this user; nothing after it reached the database
+		verify(repository, times(1)).findByUserIdOrderByBrokerCode(OTHER_USER);
+		verify(repository, times(0)).findByUserIdAndBrokerCode(OTHER_USER, "ZERODHA");
+	}
+
+	@Test
+	void morningSweepClearsEndedSessionsAndRefreshesTheCache() {
+		connect();
+		clock.advance(Duration.ofHours(21)); // 06:30 IST next day
+		BrokerAccount row = table.get("7:ZERODHA");
+		when(repository.findExpiredSessions(any(), any())).thenReturn(List.of(row)).thenReturn(List.of());
+		when(repository.clearExpiredSession(row.getId(), row.getVersion(), clock.instant())).thenAnswer(inv -> {
+			row.setLastSessionExpiresAt(row.getAccessTokenExpiresAt());
+			row.clearSession();
+			row.setVersion(row.getVersion() + 1);
+			return 1;
+		});
+		when(repository.findById(row.getId())).thenReturn(Optional.of(row));
+
+		assertThat(service.sweepExpiredSessions()).isEqualTo(1);
+
+		assertThat(service.findCredentials(OWNER, "ZERODHA").orElseThrow().accessToken()).isNull();
+		assertThat(service.listAccounts(OWNER)).singleElement()
+				.satisfies(v -> assertThat(v.sessionState()).isEqualTo(SessionState.EXPIRED));
 	}
 
 	@Test

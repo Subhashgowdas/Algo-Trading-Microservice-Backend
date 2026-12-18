@@ -16,7 +16,9 @@ public record BrokerMetaDataConfig(
 		JsonNode capabilities,
 		JsonNode dictionary,
 		JsonNode fieldRules,
-		JsonNode rateLimits
+		JsonNode rateLimits,
+		/** The published version (broker_metadata.version); lets every instance tell whether its copy is current. */
+		long version
 ) {
 
 	public BrokerMetaDataConfig {

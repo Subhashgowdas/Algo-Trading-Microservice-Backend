@@ -1,0 +1,37 @@
+package com.algotrade.orderservice.broker;
+
+import java.math.BigDecimal;
+
+import com.algotrade.orderservice.trading.OrderStatus;
+
+/**
+ * An order as the broker sees it, in our terms: from a lookup by tag, or pushed as an update.
+ *
+ * @param status         OPEN, FILLED, CANCELLED or REJECTED (never one of our in-between states)
+ * @param fillPrice      average fill price when FILLED
+ * @param brokerStatus   the broker's own status word, kept beside ours
+ * @param message        the broker's reason when REJECTED or CANCELLED
+ * @param filledQuantity units filled so far, when the broker says (null: not told). Above zero on a
+ *                       CANCELLED or REJECTED order means a partial fill: part of the order is a position
+ */
+public record BrokerOrderReport(String brokerOrderId, String tag, OrderStatus status, BigDecimal fillPrice,
+		String brokerStatus, String message, Integer filledQuantity) {
+
+	public BrokerOrderReport {
+		if (status.isLive() && status != OrderStatus.OPEN) {
+			throw new IllegalArgumentException("A broker reports OPEN or a final state, not " + status);
+		}
+	}
+
+	/** A report that says nothing about partial fills (the paper broker fills whole orders). */
+	public BrokerOrderReport(String brokerOrderId, String tag, OrderStatus status, BigDecimal fillPrice,
+			String brokerStatus, String message) {
+		this(brokerOrderId, tag, status, fillPrice, brokerStatus, message, null);
+	}
+
+	/** Part of the order filled before it was cancelled or rejected. */
+	public boolean isPartialFill(int orderQuantity) {
+		return filledQuantity != null && filledQuantity > 0 && filledQuantity < orderQuantity
+				&& (status == OrderStatus.CANCELLED || status == OrderStatus.REJECTED);
+	}
+}

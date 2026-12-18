@@ -22,7 +22,7 @@ spring:
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
-      ddl-auto: validate
+      ddl-auto: validate                         # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
     open-in-view: false                          # no lazy loading after the transaction
     properties:
       hibernate:
@@ -63,19 +63,41 @@ logging:
     correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
 
 app:
+  internal:                                      # API for other AlgoTrade services (order-service): off without a key
+    api-key: ${INTERNAL_API_KEY:}               # same value in order-service; at least 32 characters (openssl rand -base64 32)
   credentials:
     encryption:                                  # see CredentialEncryptionProperties (key rotation)
       active-key-id: ${CREDENTIALS_KEY_ID:1}
       keys:
         "1": ${CREDENTIALS_ENCRYPTION_KEY}       # required; openssl rand -base64 32. Losing it makes stored credentials unreadable
-  cache:                                         # defaults shown; see CaffeineCacheConfig
-    credentials:
-      ttl: 5m                                    # decrypted credentials in memory
-      max-size: 100
+  cache:                                         # defaults shown; see CaffeineCacheConfig and RedisCacheConfig
+    accounts:                                    # broker accounts (BrokerAccountCache)
+      max-size: 10000                            # in memory
+      max-lifetime: 30m                          # in memory, at most; an entry with a session ends with it
+      negative-ttl: 1m                           # "no account at this broker"
+      redis-ttl-without-session: 24h             # in Redis; with a session: until it ends
     broker-metadata:
       ttl: 5h                                    # in memory
       max-size: 100
       redis-ttl: 7d                              # in Redis
+      version-check: 60s                         # compare versions with the database (safety net for a missed message)
+  session:                                       # see SessionProperties
+    warnings: [10m, 5m]                          # warn this long before a broker session ends (only while a market is open)
+    sweep-cron: "0 15 6 * * *"                   # remove ended session tokens (trading zone)
+    due-poll: 15s
+  trading:                                       # see TradingProperties; times are exchange time
+    zone: Asia/Kolkata
+    days: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY]
+    holidays: []                                 # yyyy-MM-dd; fill in each year from the NSE holiday list
+    instruments-refresh: "08:30"                 # brokers publish the day's instrument list by then
+    markets:
+      NSE:
+        open: "09:15"
+        close: "15:30"
+      MCX:
+        open: "09:00"
+        close: "23:30"
+        us-winter-close: "23:55"                 # while the US is on winter time (early Nov to early Mar)
   brokerOauth:
     # Frontend address; a broker login returns to <this>/<BROKER>/callback (must match the broker app's redirect URL)
     redirect-base-url: ${FRONTEND_BASE_URL}      # required; dev profile: http://localhost:3000
@@ -87,4 +109,4 @@ management:
         enabled: true                            # /actuator/health/liveness and /actuator/health/readiness
       group:
         readiness:
-          include: readinessState,db,redis       # take no traffic without the database and Redis
+          include: readinessState,db             # not Redis: without it the service runs on memory + PostgreSQL

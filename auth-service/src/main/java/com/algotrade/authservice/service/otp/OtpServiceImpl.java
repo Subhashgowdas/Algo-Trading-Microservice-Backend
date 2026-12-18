@@ -16,8 +16,10 @@ import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.authservice.auth.config.AbuseProtectionProperties;
 import com.algotrade.authservice.auth.config.OtpProperties;
 import com.algotrade.authservice.exception.TooManyRequestsException;
-import com.algotrade.authservice.service.email.EmailDispatcher;
-import com.algotrade.authservice.service.email.EmailTemplateService;
+import com.algotrade.email.EmailMessage;
+import com.algotrade.email.EmailSender;
+import com.algotrade.email.RenderedEmail;
+import com.algotrade.email.template.EmailTemplates;
 import com.algotrade.authservice.service.ratelimit.RateLimiter;
 import com.algotrade.authservice.service.ratelimit.RateLimiter.Decision;
 import com.algotrade.common.cache.CacheKeyPrefix;
@@ -64,26 +66,26 @@ public class OtpServiceImpl implements OtpService {
 
 	private final CacheService cacheService;
 	private final OtpGenerator otpGenerator;
-	private final EmailDispatcher emailDispatcher;
+	private final EmailSender emailSender;
 	private final RateLimiter rateLimiter;
 	private final OtpProperties otpProperties;
 	private final AbuseProtectionProperties abuseLimits;
-	private final EmailTemplateService emailTemplateService;
+	private final EmailTemplates emailTemplates;
 
 	public OtpServiceImpl(CacheService cacheService,
 			OtpGenerator otpGenerator,
-			EmailDispatcher emailDispatcher,
+			EmailSender emailSender,
 			RateLimiter rateLimiter,
 			OtpProperties otpProperties,
 			AbuseProtectionProperties abuseLimits,
-			EmailTemplateService emailTemplateService) {
+			EmailTemplates emailTemplates) {
 		this.cacheService = cacheService;
 		this.otpGenerator = otpGenerator;
-		this.emailDispatcher = emailDispatcher;
+		this.emailSender = emailSender;
 		this.rateLimiter = rateLimiter;
 		this.otpProperties = otpProperties;
 		this.abuseLimits = abuseLimits;
-		this.emailTemplateService = emailTemplateService;
+		this.emailTemplates = emailTemplates;
 	}
 
 	@Override
@@ -120,7 +122,7 @@ public class OtpServiceImpl implements OtpService {
 		}
 
 		String code = otpGenerator.generate(otpProperties.getLength());
-		EmailTemplateService.RenderedEmail rendered = emailTemplateService.render(purpose.template, Map.of(
+		RenderedEmail rendered = emailTemplates.render(purpose.template, Map.of(
 				purpose.templateVariable, code,
 				"expiryMinutes", codeTtl.toMinutes()));
 
@@ -128,7 +130,7 @@ public class OtpServiceImpl implements OtpService {
 		String storeKey = purpose.storePrefix + key;
 		cacheService.set(storeKey, hash(normalized, code), codeTtl.toSeconds(), TimeUnit.SECONDS);
 		try {
-			emailDispatcher.send(email, rendered.subject(), rendered.body());
+			emailSender.send(EmailMessage.of(email, rendered, purpose.template));
 		} catch (RuntimeException ex) {
 			discardUndeliveredCode(storeKey, ex);
 			throw ex;
