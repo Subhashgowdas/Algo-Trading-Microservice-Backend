@@ -20,12 +20,9 @@ spring:
     username: ${BROKER_DB_USERNAME:postgres}
     password: ${BROKER_DB_PASSWORD}              # required, no default
     driver-class-name: org.postgresql.Driver
-  flyway:                                        # schema = db/migration/V*.sql, applied at startup
-    baseline-on-migrate: true                    # a database built by the old SQL script is marked V1, not rebuilt
-    baseline-version: 1
   jpa:
     hibernate:
-      ddl-auto: validate                         # after Flyway: entities must match the migrated schema
+      ddl-auto: validate                         # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
     open-in-view: false                          # no lazy loading after the transaction
     properties:
       hibernate:

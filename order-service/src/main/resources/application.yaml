@@ -20,11 +20,9 @@ spring:
     username: ${ORDER_DB_USERNAME:postgres}
     password: ${ORDER_DB_PASSWORD}               # required, no default
     driver-class-name: org.postgresql.Driver
-  flyway:                                        # schema = db/migration/V*.sql, applied at startup
-    enabled: true
   jpa:
     hibernate:
-      ddl-auto: validate                         # after Flyway: entities must match the migrated schema
+      ddl-auto: validate                         # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
     open-in-view: false
     properties:
       hibernate:

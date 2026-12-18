@@ -34,21 +34,34 @@ Run these from the `Algo-Trading-Microservice-Backend` folder (Git Bash).
 scripts/generate-jwt-keys.sh
 ```
 
-**2.2 Databases.** The auth and broker scripts drop and recreate an empty database (all data in it is lost); the
-order script only creates. Run once:
+**2.2 Databases.** Plain SQL files, run by hand with `psql`, in number order. Each service has its own in
+`<service>/scripts/SQL scripts/`:
+
+| File | What it does |
+|---|---|
+| `01_create_database.sql` | `CREATE DATABASE` |
+| `02_create_tables.sql` | every table and index |
+| `03_seed_data.sql` | the rows the service needs (roles, permissions, trading settings, the Zerodha catalogue entry) |
 
 ```bash
-psql -h localhost -U postgres -f "auth-service/scripts/SQL scripts/auth_service_db.sql"
-psql -h localhost -U postgres -f "broker-service/scripts/SQL scripts/broker_service_db.sql"
-psql -h localhost -U postgres -f "order-service/scripts/SQL scripts/order_service_db.sql"   # creates only; never drops
+psql -h localhost -U postgres -f "auth-service/scripts/SQL scripts/01_create_database.sql"
+psql -h localhost -U postgres -d algotrade_auth_db -f "auth-service/scripts/SQL scripts/02_create_tables.sql"
+psql -h localhost -U postgres -d algotrade_auth_db -f "auth-service/scripts/SQL scripts/03_seed_data.sql"
+# the same three for broker-service (algotrade_broker_db) and order-service (algotrade_order_db)
 ```
 
-The tables and seed data are created by each service at startup with Flyway, from
-`<service>/src/main/resources/db/migration`. A schema change is a new file there (`V2__what_changed.sql`,
-`V3__...`); it runs once on every database at the next start and keeps the data. Never edit a migration that
-has already run. A database built before Flyway was added is recorded as version 1 on first start
-(`spring.flyway.baseline-on-migrate`). After Flyway, JPA checks the entities against the schema
-(`ddl-auto: validate`) and the service stops on a mismatch.
+**A change to a table** (a new column, a new table, a fix) is a new file in the same folder, never an edit to an
+existing one: the next number, the date (dd-mm-yy) and what it does, with the same in its first line.
+
+```
+order-service/scripts/SQL scripts/04_19-12-26_add_product_to_orders.sql
+
+-- 19/12/26 · order-service · add product (CNC/MIS) to broker_orders
+ALTER TABLE broker_orders ADD COLUMN product VARCHAR(10);
+```
+
+Run it on your database the same way. The services do not change tables themselves: at startup JPA checks the
+entities against the tables (`ddl-auto: validate`) and the service stops if a file was not run.
 
 **2.3 Env files.** Copy each template and fill in the REQUIRED values. `.env` files are git-ignored; never commit them.
 

@@ -1,6 +1,5 @@
--- V1: the auth-service schema and seed data as of 2026-12-17 (baseline).
--- Existing databases built from the old SQL script are marked as V1 without running this file
--- (spring.flyway.baseline-on-migrate). Never edit a migration that has run: add V2, V3, ...
+-- 18/12/26 · auth-service · create tables
+-- Run: psql -h localhost -U postgres -d algotrade_auth_db -f "auth-service/scripts/SQL scripts/02_create_tables.sql"
 
 -- Login identity; the service only reads ACTIVE users.
 CREATE TABLE users (
@@ -34,6 +33,7 @@ CREATE TABLE roles (
     description            VARCHAR(500),
     system_role            BOOLEAN      NOT NULL DEFAULT FALSE,   -- shipped with the product; cannot be deleted
     default_for_new_users  BOOLEAN      NOT NULL DEFAULT FALSE,   -- the role every new sign-up gets
+    open_for_signup        BOOLEAN      NOT NULL DEFAULT FALSE,   -- offered on the sign-up page
     version                BIGINT       NOT NULL DEFAULT 0,
     created_at             TIMESTAMPTZ  NOT NULL,
     updated_at             TIMESTAMPTZ  NOT NULL,
@@ -41,7 +41,8 @@ CREATE TABLE roles (
     CONSTRAINT pk_roles      PRIMARY KEY (id),
     CONSTRAINT uq_roles_code UNIQUE (code),
     CONSTRAINT ck_roles_code CHECK (code ~ '^ROLE_[A-Z][A-Z0-9_]{1,44}$'),
-    CONSTRAINT ck_roles_name CHECK (btrim(name) <> '')
+    CONSTRAINT ck_roles_name CHECK (btrim(name) <> ''),
+    CONSTRAINT ck_roles_admin_not_open CHECK (NOT (code = 'ROLE_ADMIN' AND open_for_signup))  -- Admin is never offered at sign-up
 );
 
 -- At most one default role (the application keeps exactly one).
@@ -68,22 +69,6 @@ CREATE TABLE user_roles (
 
 -- "users holding a role": user counts, delete checks, the last-manager check.
 CREATE INDEX idx_user_roles_role_id ON user_roles (role_id);
-
-INSERT INTO permissions (code, description) VALUES
-    ('broker:read',   'See broker accounts, portfolio, orders and market data'),
-    ('broker:trade',  'Save broker credentials, log in to a broker, place orders'),
-    ('broker:admin',  'Edit and publish the broker catalogue'),
-    ('roles:manage',  'Create and edit roles, and assign roles to users');
-
-INSERT INTO roles (code, name, description, system_role, default_for_new_users, created_at, updated_at) VALUES
-    ('ROLE_USER',  'User',          'Trades with their own broker accounts',               TRUE, TRUE,  now(), now()),
-    ('ROLE_ADMIN', 'Administrator', 'Everything a user can do, plus running the platform', TRUE, FALSE, now(), now());
-
-INSERT INTO role_permissions (role_id, permission_code)
-SELECT r.id, p.code
-FROM roles r
-JOIN permissions p ON (r.code = 'ROLE_USER' AND p.code IN ('broker:read', 'broker:trade'))
-                   OR (r.code = 'ROLE_ADMIN');
 
 -- Only the SHA-256 of each refresh token; every token rotated from one login shares its session_id.
 CREATE TABLE refresh_tokens (
@@ -127,29 +112,3 @@ CREATE TABLE email_templates (
     CONSTRAINT ck_email_templates_text   CHECK (btrim(body) <> '' AND btrim(subject) <> ''),
     CONSTRAINT ck_email_templates_status CHECK (status IN ('ACTIVE', 'INACTIVE', 'DELETED', 'BLOCKED'))
 );
-
-INSERT INTO email_templates (code, subject, body) VALUES
-('REG_OTP', 'Your AlgoTrade verification code',
-$html$<!DOCTYPE html>
-<html>
-<head><title>Verification code</title></head>
-<body>
-  <h2>Your verification code</h2>
-  <p>Use this code to complete your registration:</p>
-  <h1>{{otp}}</h1>
-  <p>This code expires in {{expiryMinutes}} minutes.</p>
-  <p>If you did not request it, you can ignore this email.</p>
-</body>
-</html>$html$),
-('RESET_PWD', 'Your AlgoTrade password reset code',
-$html$<!DOCTYPE html>
-<html>
-<head><title>Reset password</title></head>
-<body>
-  <h2>Password reset</h2>
-  <p>Use this code to reset your password:</p>
-  <h1>{{token}}</h1>
-  <p>This code expires in {{expiryMinutes}} minutes.</p>
-  <p>If you did not request a reset, your password is unchanged and you can ignore this email.</p>
-</body>
-</html>$html$);
