@@ -1,6 +1,9 @@
 package com.algotrade.orderservice.broker;
 
 import java.math.BigDecimal;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import com.algotrade.orderservice.discipline.Quote;
@@ -28,4 +31,43 @@ public interface BrokerData {
 	 * @throws BrokerDataException when it cannot be read
 	 */
 	BigDecimal availableFunds(long userId, String instrument);
+
+	/**
+	 * Last price and previous close of each instrument, in one request: the watchlist and the index
+	 * strip. Instruments the broker does not know are left out of the map. A broker that cannot give
+	 * them gives none.
+	 *
+	 * @throws BrokerDataException when they cannot be read
+	 */
+	default Map<String, DayQuote> dayQuotes(long userId, Collection<String> instruments) {
+		return Map.of();
+	}
+
+	/**
+	 * The positions the broker holds today, whoever placed them.
+	 *
+	 * @throws BrokerDataException when they cannot be read
+	 */
+	default List<BrokerPosition> positions(long userId) {
+		return List.of();
+	}
+
+	/**
+	 * The margin {@code orders} need together (a hedge needs less than its legs alone), or empty when
+	 * the broker cannot price a basket.
+	 *
+	 * @throws BrokerDataException when it cannot be read
+	 */
+	default java.util.Optional<BasketMargin> basketMargin(long userId, List<MarginOrder> orders) {
+		return java.util.Optional.empty();
+	}
+
+	/**
+	 * The shares in the demat account.
+	 *
+	 * @throws BrokerDataException when they cannot be read
+	 */
+	default List<BrokerHolding> holdings(long userId) {
+		return List.of();
+	}
 }

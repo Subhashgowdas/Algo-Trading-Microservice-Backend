@@ -4,6 +4,11 @@ import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Instant;
 
+
+import com.algotrade.orderservice.broker.OrderOptions;
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -30,6 +35,9 @@ public class BrokerOrder {
 
 	/** Longer than any adapter's send timeout: a send still pending after this is not in flight. */
 	public static final java.time.Duration ABANDONED_AFTER = java.time.Duration.ofSeconds(30);
+
+	/** Kite: an order can be modified at most 25 times; after that it is cancelled and placed again. */
+	public static final int MAX_MODIFICATIONS = 25;
 
 	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final String TAG_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -75,6 +83,31 @@ public class BrokerOrder {
 	@Column(name = "trigger_price", precision = 14, scale = 2)
 	private BigDecimal triggerPrice;
 
+	/** How it was placed: the broker cancels and modifies it under the same variety. */
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 10)
+	private Variety variety;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 10)
+	private Product product;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 5)
+	private Validity validity;
+
+	@Column(name = "validity_minutes")
+	private Integer validityMinutes;
+
+	@Column(name = "disclosed_quantity")
+	private Integer disclosedQuantity;
+
+	@Column(name = "iceberg_legs")
+	private Integer icebergLegs;
+
+	@Column(name = "auction_number", length = 10)
+	private String auctionNumber;
+
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, length = 15)
 	private OrderStatus status;
@@ -107,6 +140,18 @@ public class BrokerOrder {
 	@Column(name = "next_lookup_at")
 	private Instant nextLookupAt;
 
+	/** Changes sent to the broker (Kite allows {@link #MAX_MODIFICATIONS}). */
+	@Column(name = "modify_count", nullable = false)
+	private int modifyCount;
+
+	/** A change of its prices is on its way (see {@link OrderChange}). */
+	@Column(name = "change_requested_at")
+	private Instant changeRequestedAt;
+
+	/** The GTT that placed it, if one did: such an order has no tag at the broker and is known by its id. */
+	@Column(name = "gtt_id")
+	private Long gttId;
+
 	@Version
 	private long version;
 
@@ -121,7 +166,7 @@ public class BrokerOrder {
 	 * {@link #ABANDONED_AFTER} (the process stopped mid-send), the reconciler looks it up by tag.
 	 */
 	public static BrokerOrder pending(TradePlan plan, OrderRole role, OrderSide side, OrderType type,
-			BigDecimal limitPrice, BigDecimal triggerPrice, Instant now) {
+			BigDecimal limitPrice, BigDecimal triggerPrice, OrderOptions options, Instant now) {
 		BrokerOrder order = new BrokerOrder();
 		order.planId = plan.getId();
 		order.userId = plan.getUserId();
@@ -134,11 +179,41 @@ public class BrokerOrder {
 		order.quantity = plan.getQuantity();
 		order.limitPrice = limitPrice;
 		order.triggerPrice = triggerPrice;
+		order.variety = options.variety();
+		order.product = options.product();
+		order.validity = options.validity();
+		order.validityMinutes = options.validityMinutes();
+		order.disclosedQuantity = options.disclosedQuantity();
+		order.icebergLegs = options.icebergLegs();
+		order.auctionNumber = options.auctionNumber();
 		order.status = OrderStatus.PENDING_SEND;
 		order.nextLookupAt = now.plus(ABANDONED_AFTER);
 		order.createdAt = now;
 		order.updatedAt = now;
 		return order;
+	}
+
+	/**
+	 * An order a GTT placed when it fired: already at the broker (a limit, regular, DAY), known by the
+	 * broker's id. Its tag is ours only; the broker never saw it.
+	 */
+	public static BrokerOrder fromGtt(TradePlan plan, GttTrigger gtt, OrderRole role, BigDecimal limitPrice,
+			String brokerOrderId, Instant now) {
+		BrokerOrder order = pending(plan, role, gtt.getSide(), OrderType.LIMIT, limitPrice, null,
+				OrderOptions.regular(plan.getProduct()), now);
+		order.status = OrderStatus.OPEN;
+		order.brokerOrderId = brokerOrderId;
+		order.brokerStatus = "OPEN";
+		order.gttId = gtt.getId();
+		order.sentAt = now;
+		order.nextLookupAt = null;
+		return order;
+	}
+
+	/** The order's variety, product, validity and extras, as the adapter needs them. */
+	public OrderOptions options() {
+		return new OrderOptions(variety, product, validity, validityMinutes, disclosedQuantity, icebergLegs,
+				auctionNumber);
 	}
 
 	/** "AT" and 12 random letters or digits: unique without asking the database, and valid as a Kite tag. */
@@ -199,6 +274,36 @@ public class BrokerOrder {
 
 	public void lookedUp(Instant now) {
 		lookups++;
+		updatedAt = now;
+	}
+
+	/** A change of its prices is being sent. */
+	public void changeRequested(Instant now) {
+		changeRequestedAt = now;
+		updatedAt = now;
+	}
+
+	/** The change reached the broker, or may have: it counts toward the broker's limit. */
+	public void modifySent(Instant now) {
+		modifyCount++;
+		updatedAt = now;
+	}
+
+	/** The broker shows the new prices. */
+	public void repriced(BigDecimal limit, BigDecimal trigger, Instant now) {
+		if (limit != null) {
+			limitPrice = limit;
+		}
+		if (trigger != null) {
+			triggerPrice = trigger;
+		}
+		changeRequestedAt = null;
+		updatedAt = now;
+	}
+
+	/** The change did not apply: the order keeps its prices. */
+	public void changeSettled(Instant now) {
+		changeRequestedAt = null;
 		updatedAt = now;
 	}
 

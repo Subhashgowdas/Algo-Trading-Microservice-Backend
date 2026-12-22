@@ -11,12 +11,16 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -27,11 +31,20 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.algotrade.orderservice.broker.BrokerData;
+import com.algotrade.orderservice.broker.Brokers;
 import com.algotrade.orderservice.broker.BrokerDataException;
 import com.algotrade.orderservice.broker.BrokerDataException.Reason;
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
+import com.algotrade.orderservice.broker.zerodha.ZerodhaBroker;
+import com.algotrade.orderservice.broker.zerodha.ZerodhaProperties;
+import com.algotrade.orderservice.broker.EntryChoices;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.Listing;
+import com.algotrade.orderservice.instruments.InstrumentService;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.discipline.Side;
@@ -43,6 +56,8 @@ import com.algotrade.orderservice.paper.PaperExchange;
 import com.algotrade.orderservice.paper.PaperPriceBook;
 import com.algotrade.orderservice.settings.SettingsService;
 import com.algotrade.orderservice.support.DefaultRules;
+import com.algotrade.orderservice.trading.TradingDtos.BrokerChoices;
+import com.algotrade.orderservice.trading.TradingDtos.PlanView;
 import com.algotrade.orderservice.trading.TradingDtos.StatusView;
 
 /**
@@ -52,6 +67,7 @@ import com.algotrade.orderservice.trading.TradingDtos.StatusView;
 class TradingServiceLiveTest {
 
 	static final long USER = 7;
+	static final Set<String> ROLES = Set.of("ROLE_TRADER");
 	static final Instant NOW = Instant.parse("2026-12-18T05:00:00Z");
 
 	final Clock clock = Clock.fixed(NOW, ZoneId.of("Asia/Kolkata"));
@@ -60,14 +76,21 @@ class TradingServiceLiveTest {
 	final PaperPriceBook paperPrices = new PaperPriceBook(clock);
 	final OrderManager manager = mock(OrderManager.class);
 	final TradePlanRepository plans = mock(TradePlanRepository.class);
+	final BrokerOrderRepository orders = mock(BrokerOrderRepository.class);
+	final OrderEventRepository events = mock(OrderEventRepository.class);
 
 	/** What Zerodha says, or why it cannot. */
 	BigDecimal zerodhaPrice = new BigDecimal("1500");
 	BigDecimal zerodhaFunds = new BigDecimal("500000");
 	BrokerDataException zerodhaFails;
+	List<com.algotrade.orderservice.broker.BrokerPosition> zerodhaPositions = List.of();
 	Decision submitted;
 
 	TradingService service;
+	final InstrumentService instruments = mock(InstrumentService.class);
+	/** What Zerodha's instrument list says about NSE:INFY. */
+	Listing infy = new Listing.Listed("Zerodha", new BigDecimal("0.05"), 1, null);
+	SettingsService settings;
 
 	@BeforeEach
 	void setUp() {
@@ -80,8 +103,8 @@ class TradingServiceLiveTest {
 			return account;
 		});
 
-		SettingsService settings = mock(SettingsService.class);
-		when(settings.resolvedForTrader(anyLong(), anyString())).thenReturn(DefaultRules.VALUES);
+		settings = mock(SettingsService.class);
+		when(settings.resolvedForTrader(anyLong(), any(), anyString())).thenReturn(DefaultRules.VALUES);
 		when(plans.recentAndActive(eq(USER), any(), any())).thenReturn(recent);
 		KillSwitchService killSwitches = mock(KillSwitchService.class);
 		when(killSwitches.view(anyLong())).thenReturn(new KillSwitchView(false, null, null, null, false, null));
@@ -112,11 +135,30 @@ class TradingServiceLiveTest {
 				}
 				return zerodhaFunds;
 			}
+
+			@Override
+			public Map<String, com.algotrade.orderservice.broker.DayQuote> dayQuotes(long userId,
+					java.util.Collection<String> instruments) {
+				if (zerodhaFails != null) {
+					throw zerodhaFails;
+				}
+				return Map.of("NSE:INFY", new com.algotrade.orderservice.broker.DayQuote("NSE:INFY", zerodhaPrice,
+						null, NOW));
+			}
+
+			@Override
+			public List<com.algotrade.orderservice.broker.BrokerPosition> positions(long userId) {
+				if (zerodhaFails != null) {
+					throw zerodhaFails;
+				}
+				return zerodhaPositions;
+			}
 		};
 
-		BrokerOrderRepository orders = mock(BrokerOrderRepository.class);
-		when(manager.submit(anyLong(), any(), any(), any())).thenAnswer(call -> {
-			Function<PaperAccount, Decision> decider = call.getArgument(3);
+		when(manager.submit(anyLong(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+			Function<PaperAccount, Decision> decider = call.getArgument(5);
+			judged = call.getArgument(3);
+			tick = call.getArgument(4);
 			submitted = decider.apply(accounts.locked(USER));
 			TradePlan plan = TradePlan.decided(USER, call.getArgument(1), submitted, call.getArgument(2), NOW);
 			ReflectionTestUtils.setField(plan, "id", 1L);
@@ -124,14 +166,30 @@ class TradingServiceLiveTest {
 			return 1L;
 		});
 
+		// The adapters as they are: Paper's capabilities, and Zerodha's rules (it is never asked to send here).
+		PaperExchange paper = mock(PaperExchange.class);
+		when(paper.code()).thenReturn(PaperExchange.CODE);
+		when(paper.capabilities()).thenCallRealMethod();
+		when(paper.defaultProduct(any())).thenCallRealMethod();
+		when(paper.refusal(any(), any(), any())).thenCallRealMethod();
+		ZerodhaBroker zerodhaBroker = new ZerodhaBroker(new ZerodhaProperties(true, URI.create("http://127.0.0.1:9"), "CNC",
+				"-1", Duration.ofSeconds(1), Duration.ofSeconds(1)), userId -> Optional.empty());
+
 		service = new TradingService(settings, new AccountStateService(plans, clock), accounts, paperPrices,
-				mock(PaperExchange.class), manager, killSwitches, plans, orders, mock(OrderEventRepository.class), clock,
-				tx, List.of(zerodha));
+				paper, manager, killSwitches, plans, orders, events, clock,
+				tx, List.of(zerodha), new Brokers(List.of(paper, zerodhaBroker)), instruments,
+				new IntradayHours(new com.algotrade.orderservice.config.IntradayProperties(null, Duration.ofMinutes(10),
+						Duration.ofMinutes(15)), new com.algotrade.orderservice.config.TradingProperties(ZoneId.of("Asia/Kolkata"))),
+				mock(GttTriggerRepository.class));
+		when(instruments.listing(anyLong(), anyString(), anyString())).thenAnswer(call -> infy);
 	}
+
+	BigDecimal judged;
+	BigDecimal tick;
 
 	static PlanRequest zerodhaPlan(Integer quantity) {
 		return new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.MARKET, null, new BigDecimal("1490"),
-				new BigDecimal("1530"), quantity, "breakout above the range");
+				new BigDecimal("1530"), quantity);
 	}
 
 	static List<String> failed(Decision decision) {
@@ -147,7 +205,7 @@ class TradingServiceLiveTest {
 	void aZerodhaPlanIsJudgedOnZerodhasPriceAndFunds() {
 		paperPrices.update("NSE:INFY", new BigDecimal("900")); // the paper price must not be used
 
-		Decision decision = service.check(USER, zerodhaPlan(null));
+		Decision decision = service.check(USER, ROLES, zerodhaPlan(null));
 
 		assertThat(decision.approved()).as(decision.failures().toString()).isTrue();
 		assertThat(decision.entryPrice()).isEqualByComparingTo("1500");
@@ -159,7 +217,7 @@ class TradingServiceLiveTest {
 	void notEnoughFundsAtZerodhaIsRefused() {
 		zerodhaFunds = new BigDecimal("50000");
 
-		Decision decision = service.check(USER, zerodhaPlan(40)); // ₹60,000
+		Decision decision = service.check(USER, ROLES, zerodhaPlan(40)); // ₹60,000
 
 		assertThat(decision.approved()).isFalse();
 		assertThat(failed(decision)).contains("POSITION_SIZE");
@@ -169,12 +227,12 @@ class TradingServiceLiveTest {
 	void anInstrumentZerodhaHasNoPriceForIsRefused() {
 		zerodhaPrice = null;
 
-		assertThat(failed(service.check(USER, zerodhaPlan(null)))).contains("PRICE_AVAILABLE");
+		assertThat(failed(service.check(USER, ROLES, zerodhaPlan(null)))).contains("PRICE_AVAILABLE");
 	}
 
 	@Test
 	void zerodhaIsAskedBeforeTheLockAndNeverInsideIt() {
-		service.submit(USER, zerodhaPlan(null), "ticket-0001");
+		service.submit(USER, ROLES, zerodhaPlan(null), "ticket-0001");
 
 		assertThat(calls).containsExactly("quote", "funds", "lock");
 		assertThat(submitted.approved()).isTrue();
@@ -184,9 +242,9 @@ class TradingServiceLiveTest {
 	void withoutAZerodhaLoginNothingIsDecided() {
 		zerodhaFails = new BrokerDataException(Reason.NOT_LOGGED_IN, "Not logged in to Zerodha today: log in first.");
 
-		assertThatThrownBy(() -> service.check(USER, zerodhaPlan(null))).isInstanceOfSatisfying(TradingException.class,
+		assertThatThrownBy(() -> service.check(USER, ROLES, zerodhaPlan(null))).isInstanceOfSatisfying(TradingException.class,
 				e -> assertThat(e.getCode()).isEqualTo("BROKER_LOGIN_REQUIRED"));
-		assertThatThrownBy(() -> service.submit(USER, zerodhaPlan(null), null)).isInstanceOf(TradingException.class);
+		assertThatThrownBy(() -> service.submit(USER, ROLES, zerodhaPlan(null), null)).isInstanceOf(TradingException.class);
 		assertThat(calls).doesNotContain("lock");
 	}
 
@@ -194,26 +252,41 @@ class TradingServiceLiveTest {
 	void zerodhaNotAnsweringIsUnavailable() {
 		zerodhaFails = new BrokerDataException(Reason.UNAVAILABLE, "Zerodha did not answer for the price of NSE:INFY.");
 
-		assertThatThrownBy(() -> service.check(USER, zerodhaPlan(null))).isInstanceOfSatisfying(TradingException.class,
+		assertThatThrownBy(() -> service.check(USER, ROLES, zerodhaPlan(null))).isInstanceOfSatisfying(TradingException.class,
 				e -> assertThat(e.getCode()).isEqualTo("BROKER_DATA_UNAVAILABLE"));
 	}
 
 	@Test
 	void aBrokerThatIsNotSwitchedOnIsRefused() {
 		PlanRequest fyers = new PlanRequest("FYERS", "NSE:INFY", Side.LONG, EntryType.MARKET, null,
-				new BigDecimal("1490"), new BigDecimal("1530"), null, "breakout above the range");
+				new BigDecimal("1490"), new BigDecimal("1530"), null);
 
-		assertThatThrownBy(() -> service.check(USER, fyers)).isInstanceOfSatisfying(TradingException.class,
+		assertThatThrownBy(() -> service.check(USER, ROLES, fyers)).isInstanceOfSatisfying(TradingException.class,
 				e -> assertThat(e.getCode()).isEqualTo("BROKER_NOT_AVAILABLE"));
+	}
+
+	@Test
+	void withoutRulesSetForTheRoleNothingIsDecided() {
+		Map<String, String> partial = new java.util.HashMap<>(DefaultRules.VALUES);
+		partial.put("risk.perTrade.percent", null);
+		when(settings.resolvedForTrader(anyLong(), any(), anyString())).thenReturn(partial);
+		when(settings.labels(any())).thenReturn(List.of("Risk per trade"));
+
+		assertThatThrownBy(() -> service.check(USER, ROLES, zerodhaPlan(null))).isInstanceOfSatisfying(
+				TradingException.class, e -> {
+					assertThat(e.getCode()).isEqualTo("RULES_NOT_SET");
+					assertThat(e.getMessage()).contains("Risk per trade");
+				});
+		assertThat(calls).isEmpty(); // Zerodha is not even asked
 	}
 
 	@Test
 	void paperPlansStillUseThePaperBook() {
 		paperPrices.update("NSE:INFY", new BigDecimal("1000"));
 		PlanRequest paper = new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET, null,
-				new BigDecimal("990"), new BigDecimal("1030"), null, "breakout above the range");
+				new BigDecimal("990"), new BigDecimal("1030"), null);
 
-		Decision decision = service.check(USER, paper);
+		Decision decision = service.check(USER, ROLES, paper);
 
 		assertThat(decision.entryPrice()).isEqualByComparingTo("1000");
 		assertThat(calls).doesNotContain("quote", "funds");
@@ -221,11 +294,323 @@ class TradingServiceLiveTest {
 
 	@Test
 	void theStatusShowsZerodhasFunds() {
-		StatusView status = service.status(USER, "zerodha");
+		StatusView status = service.status(USER, ROLES, "zerodha");
 
 		assertThat(status.account().startingCapital()).isNull();
 		assertThat(status.account().cash()).isEqualByComparingTo("500000");
 		assertThat(status.discipline().deployableCapital()).isEqualByComparingTo("400000");
 		assertThat(calls).containsExactly("funds", "lock");
+	}
+
+	// ---------------------------------------------------------------- product, variety, validity
+
+	static PlanRequest choosing(String broker, String instrument, Integer quantity, EntryChoices choices) {
+		return new PlanRequest(broker, instrument, Side.LONG, EntryType.MARKET, null, new BigDecimal("1490"),
+				new BigDecimal("1530"), quantity, choices);
+	}
+
+	static String refusalCode(Runnable call) {
+		try {
+			call.run();
+		} catch (TradingException e) {
+			return e.getCode();
+		}
+		throw new AssertionError("not refused");
+	}
+
+	static PlanRequest gttPlan(String broker, EntryType type, Product product, Validity validity) {
+		return new PlanRequest(broker, "NSE:INFY", Side.LONG, type, type == EntryType.LIMIT ? new BigDecimal("1400") : null,
+				new BigDecimal("1380"), new BigDecimal("1460"), null,
+				new EntryChoices(product, Variety.GTT, validity, validity == Validity.TTL ? 5 : null, null));
+	}
+
+	// ---------------------------------------------------------------- the order book
+
+	@Test
+	void theOrderBookIsTodaysOrdersAndOlderLiveOnesWithTheirPlans() {
+		PlanRequest request = new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.MARKET, null,
+				new BigDecimal("1490"), new BigDecimal("1530"), 10);
+		TradePlan plan = TradePlan.decided(USER, request, new Decision(true, 10, new BigDecimal("1500"),
+				new BigDecimal("100"), List.of()), NOW);
+		ReflectionTestUtils.setField(plan, "id", 3L);
+		BrokerOrder entry = BrokerOrder.pending(plan, OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null,
+				plan.entryOptions(), NOW);
+		ReflectionTestUtils.setField(entry, "id", 11L);
+		entry.moveTo(OrderStatus.OPEN, null, null, null, NOW);
+		entry.moveTo(OrderStatus.FILLED, new BigDecimal("1500.5"), "COMPLETE", null, NOW);
+		BrokerOrder stop = BrokerOrder.pending(plan, OrderRole.STOP, OrderSide.SELL, OrderType.SL_M, null,
+				new BigDecimal("1490"), plan.closingOptions(), NOW);
+		ReflectionTestUtils.setField(stop, "id", 12L);
+		// Midnight in the trading zone (IST), as an instant: 18:30 UTC the day before.
+		when(orders.book(eq(USER), eq(Instant.parse("2026-12-17T18:30:00Z")), any(), any()))
+				.thenReturn(List.of(stop, entry));
+		when(plans.findAllById(any())).thenReturn(List.of(plan));
+
+		List<TradingDtos.BookOrder> book = service.orders(USER);
+
+		assertThat(book).extracting(TradingDtos.BookOrder::id).containsExactly(12L, 11L);
+		TradingDtos.BookOrder filled = book.get(1);
+		assertThat(filled.filledQuantity()).isEqualTo(10);
+		assertThat(filled.averagePrice()).isEqualByComparingTo("1500.5");
+		assertThat(filled.planId()).isEqualTo(3L);
+		assertThat(filled.planStatus()).isEqualTo(PlanStatus.PENDING_ENTRY);
+		assertThat(filled.viaGtt()).isFalse();
+		assertThat(book.getFirst().filledQuantity()).isZero();
+		assertThat(book.getFirst().triggerPrice()).isEqualByComparingTo("1490");
+	}
+
+	@Test
+	void anOrderOfSomeoneElseHasNoJournalHere() {
+		when(orders.findByIdAndUserId(11L, USER)).thenReturn(Optional.empty());
+
+		assertThatThrownBy(() -> service.orderEvents(USER, 11L)).isInstanceOfSatisfying(TradingException.class,
+				e -> assertThat(e.getCode()).isEqualTo("ORDER_NOT_FOUND"));
+	}
+
+	@Test
+	void aGttEntryIsALimitHeldOvernightAtABrokerWithGtts() {
+		assertThat(refusalCode(() -> service.resolve(gttPlan("PAPER", EntryType.LIMIT, Product.CNC, Validity.DAY))))
+				.isEqualTo("NOT_SUPPORTED_BY_BROKER");
+		assertThat(refusalCode(() -> service.resolve(gttPlan("ZERODHA", EntryType.MARKET, Product.CNC, Validity.DAY))))
+				.isEqualTo("GTT_NEEDS_LIMIT");
+		assertThat(refusalCode(() -> service.resolve(gttPlan("ZERODHA", EntryType.LIMIT, Product.MIS, Validity.DAY))))
+				.isEqualTo("GTT_NOT_INTRADAY");
+		assertThat(refusalCode(() -> service.resolve(gttPlan("ZERODHA", EntryType.LIMIT, Product.CNC, Validity.IOC))))
+				.isEqualTo("INVALID_CHOICES");
+		assertThat(service.resolve(gttPlan("ZERODHA", EntryType.LIMIT, Product.CNC, Validity.DAY)).choices().variety())
+				.isEqualTo(Variety.GTT);
+	}
+
+	@Test
+	void aGttEntryMayBeFarFromThePriceAndIsSentWithIt() {
+		PlanRequest regular = new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.LIMIT, new BigDecimal("1400"),
+				new BigDecimal("1380"), new BigDecimal("1460"), null, new EntryChoices(Product.CNC, Variety.REGULAR,
+						Validity.DAY, null, null));
+		assertThat(failed(service.check(USER, ROLES, regular))).contains("PRICE_BAND"); // 6.67% from 1500
+
+		Decision gtt = service.check(USER, ROLES, gttPlan("ZERODHA", EntryType.LIMIT, Product.CNC, Validity.DAY));
+		assertThat(gtt.approved()).as(gtt.failures().toString()).isTrue();
+
+		service.submit(USER, ROLES, gttPlan("ZERODHA", EntryType.LIMIT, Product.CNC, Validity.DAY), null);
+		assertThat(judged).isEqualByComparingTo("1500");
+		assertThat(tick).isEqualByComparingTo("0.05");
+	}
+
+	@Test
+	void aPlanWithoutChoicesGetsTheBrokersDefaults() {
+		EntryChoices equity = service.resolve(zerodhaPlan(null)).choices();
+		EntryChoices futures = service.resolve(choosing("ZERODHA", "NFO:NIFTY26DECFUT", null, null)).choices();
+		EntryChoices paper = service.resolve(choosing("PAPER", "NSE:INFY", null, null)).choices();
+
+		assertThat(equity).isEqualTo(new EntryChoices(Product.CNC, Variety.REGULAR, Validity.DAY, null, null));
+		assertThat(futures.product()).isEqualTo(Product.NRML);
+		assertThat(paper).isEqualTo(new EntryChoices(Product.CNC, Variety.REGULAR, Validity.DAY, null, null));
+	}
+
+	@Test
+	void aSubmittedPlanKeepsItsChoices() {
+		PlanView view = service.submit(USER, ROLES, choosing("ZERODHA", "NSE:INFY", 10,
+				new EntryChoices(null, Variety.ICEBERG, Validity.TTL, 30, 2)), null);
+
+		assertThat(view.product()).isEqualTo(Product.CNC);
+		assertThat(view.entryVariety()).isEqualTo(Variety.ICEBERG);
+		assertThat(view.entryValidity()).isEqualTo(Validity.TTL);
+		assertThat(view.entryValidityMinutes()).isEqualTo(30);
+		assertThat(view.icebergLegs()).isEqualTo(2);
+	}
+
+	@Test
+	void aCoverOrAuctionOrderCannotBeAPlansEntry() {
+		for (Variety variety : List.of(Variety.CO, Variety.AUCTION)) {
+			assertThat(refusalCode(() -> service.check(USER, ROLES, choosing("ZERODHA", "NSE:INFY", null,
+					new EntryChoices(Product.MIS, variety, null, null, null))))).isEqualTo("VARIETY_NOT_FOR_PLANS");
+		}
+		assertThat(calls).isEmpty();
+	}
+
+	@Test
+	void anIntradayPlanIsCheckedAgainstTodaysTimesAtEveryBroker() {
+		EntryChoices mis = new EntryChoices(Product.MIS, null, null, null, null);
+
+		// NOW is 10:30 IST: intraday entries are open until 15:00.
+		Decision zerodha = service.check(USER, ROLES, choosing("ZERODHA", "NSE:INFY", null, mis));
+		assertThat(zerodha.checks()).filteredOn(c -> c.code().equals("MIS_CUTOFF")).singleElement()
+				.satisfies(c -> {
+					assertThat(c.passed()).isTrue();
+					assertThat(c.message()).contains("15:00", "15:15", "15:25");
+				});
+		assertThat(service.resolve(choosing("PAPER", "NSE:INFY", null, mis)).choices().product()).isEqualTo(Product.MIS);
+		assertThat(service.check(USER, ROLES, choosing("ZERODHA", "NSE:INFY", null, null)).checks())
+				.noneMatch(c -> c.code().equals("MIS_CUTOFF"));
+	}
+
+	/** Nothing is decided, and Zerodha is not even asked for a price, for a plan its broker would refuse. */
+	@Test
+	void whatTheBrokerWouldRefuseIsNotDecided() {
+		List<PlanRequest> refused = List.of(
+				choosing("ZERODHA", "NFO:NIFTY26DECFUT", null, new EntryChoices(Product.CNC, null, null, null, null)),
+				choosing("ZERODHA", "NSE:INFY", null, new EntryChoices(Product.NRML, null, null, null, null)),
+				choosing("ZERODHA", "NSE:INFY", null, new EntryChoices(null, Variety.ICEBERG, null, null, 51)),
+				choosing("PAPER", "NSE:INFY", null, new EntryChoices(null, null, Validity.IOC, null, null)),
+				choosing("PAPER", "NSE:INFY", null, new EntryChoices(null, Variety.AMO, null, null, null)));
+
+		for (PlanRequest plan : refused) {
+			assertThat(refusalCode(() -> service.check(USER, ROLES, plan))).as(plan.toString())
+					.isEqualTo("NOT_SUPPORTED_BY_BROKER");
+		}
+		assertThat(refusalCode(() -> service.check(USER, ROLES, choosing("ZERODHA", "NSE:INFY", 1,
+				new EntryChoices(null, Variety.ICEBERG, null, null, 2))))).isEqualTo("ICEBERG_TOO_SMALL");
+		assertThat(calls).isEmpty();
+	}
+
+	/** Choices that do not fit together, whichever the broker: they would never be stored. */
+	@Test
+	void choicesThatDoNotFitTogetherAreRefusedAtEveryBroker() {
+		for (String broker : List.of("ZERODHA", "PAPER")) {
+			for (EntryChoices choices : List.of(new EntryChoices(null, null, Validity.TTL, null, null),
+					new EntryChoices(null, null, Validity.DAY, 5, null), new EntryChoices(null, null, null, 5, null),
+					new EntryChoices(null, Variety.ICEBERG, null, null, null))) {
+				assertThat(refusalCode(() -> service.check(USER, ROLES, choosing(broker, "NSE:INFY", null, choices))))
+						.as(broker + " " + choices).isEqualTo("INVALID_CHOICES");
+			}
+		}
+		assertThat(calls).isEmpty();
+	}
+
+	@Test
+	void theTicketIsOfferedWhatTheBrokerCanDo() {
+		BrokerChoices zerodha = service.choices("zerodha");
+		BrokerChoices paper = service.choices("PAPER");
+
+		assertThat(zerodha.simulated()).isFalse();
+		assertThat(zerodha.products()).containsExactly(Product.CNC, Product.MIS, Product.NRML, Product.MTF);
+		assertThat(zerodha.defaultProduct()).containsEntry("NSE", Product.CNC).containsEntry("BSE", Product.CNC)
+				.containsEntry("NFO", Product.NRML).containsEntry("MCX", Product.NRML);
+		assertThat(zerodha.varieties()).containsExactly(Variety.REGULAR, Variety.AMO, Variety.ICEBERG, Variety.GTT);
+		assertThat(zerodha.validities()).containsExactly(Validity.DAY, Validity.IOC, Validity.TTL);
+		assertThat(zerodha.note()).contains("MIS");
+
+		assertThat(paper.simulated()).isTrue();
+		assertThat(paper.products()).containsExactly(Product.values());
+		assertThat(paper.varieties()).containsExactly(Variety.REGULAR);
+		assertThat(paper.validities()).containsExactly(Validity.DAY);
+		assertThat(refusalCode(() -> service.choices("FYERS"))).isEqualTo("BROKER_NOT_AVAILABLE");
+	}
+
+	// ---------------------------------------------------------------- the instrument list
+
+	@Test
+	void aZerodhaPlanIsCheckedAgainstZerodhasInstrumentList() {
+		Decision listed = service.check(USER, ROLES, zerodhaPlan(null));
+		assertThat(listed.approved()).as(listed.failures().toString()).isTrue();
+		assertThat(listed.checks()).extracting(Check::code).contains("LISTED", "TICK_SIZE");
+
+		Decision offTick = service.check(USER, ROLES, new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.MARKET,
+				null, new BigDecimal("1490.03"), new BigDecimal("1530"), null));
+		assertThat(failed(offTick)).containsExactly("TICK_SIZE");
+
+		infy = new Listing.NotListed("NSE:INFY is not on Zerodha's list of instruments.");
+		assertThat(failed(service.check(USER, ROLES, zerodhaPlan(null)))).containsExactly("LISTED");
+	}
+
+	@Test
+	void aSubmittedZerodhaPlanIsSizedInWholeLots() {
+		infy = new Listing.Listed("Zerodha", new BigDecimal("0.05"), 7, null);
+
+		service.submit(USER, ROLES, zerodhaPlan(null), null);
+
+		assertThat(submitted.quantity() % 7).isZero();
+		assertThat(submitted.quantity()).isPositive();
+	}
+
+	@Test
+	void aPaperPlanIsNotCheckedAgainstAnyList() {
+		paperPrices.update("NSE:INFY", new BigDecimal("1000"));
+		Decision decision = service.check(USER, ROLES, new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET,
+				null, new BigDecimal("990"), new BigDecimal("1030"), null));
+
+		assertThat(decision.checks()).extracting(Check::code).doesNotContain("LISTED", "TICK_SIZE");
+		org.mockito.Mockito.verifyNoInteractions(instruments);
+	}
+
+	// ---------------------------------------------------------------- positions and converting
+
+	/** An open long of 10 at Zerodha in {@code product}, filled at 1480 at {@code filledAt}. */
+	TradePlan openAtZerodha(Product product, String instrument, Instant filledAt) {
+		PlanRequest request = new PlanRequest("ZERODHA", instrument, Side.LONG, EntryType.MARKET, null,
+				new BigDecimal("1450"), new BigDecimal("1550"), 10,
+				new EntryChoices(product, Variety.REGULAR, Validity.DAY, null, null));
+		TradePlan plan = TradePlan.decided(USER, request,
+				new Decision(true, 10, new BigDecimal("1480"), new BigDecimal("300"), List.of()), null, filledAt);
+		ReflectionTestUtils.setField(plan, "id", 5L);
+		plan.entryFilled(new BigDecimal("1480"), filledAt);
+		when(plans.findByIdAndUserId(5L, USER)).thenReturn(Optional.of(plan));
+		when(plans.findByUserIdAndStatusInOrderByIdDesc(eq(USER), any())).thenReturn(List.of(plan));
+		return plan;
+	}
+
+	@Test
+	void anIntradayPositionConvertsToTheProductItIsHeldOvernightIn() {
+		openAtZerodha(Product.MIS, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
+
+		service.convert(USER, 5L, Product.CNC);
+
+		org.mockito.Mockito.verify(manager).convert(USER, 5L, Product.CNC);
+		assertThatThrownBy(() -> service.convert(USER, 5L, Product.NRML)) // shares are held as CNC
+				.hasFieldOrPropertyWithValue("code", "CONVERT_NOT_ALLOWED");
+		assertThatThrownBy(() -> service.convert(USER, 5L, Product.MIS))
+				.hasFieldOrPropertyWithValue("code", "SAME_PRODUCT");
+	}
+
+	@Test
+	void onlyIntradayConvertsToOrFromAHoldingProduct() {
+		openAtZerodha(Product.CNC, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
+
+		assertThatThrownBy(() -> service.convert(USER, 5L, Product.NRML))
+				.hasFieldOrPropertyWithValue("code", "CONVERT_NOT_ALLOWED");
+		service.convert(USER, 5L, Product.MIS); // opened today, intraday entries still open
+		org.mockito.Mockito.verify(manager).convert(USER, 5L, Product.MIS);
+	}
+
+	@Test
+	void aPositionFromAnEarlierDayCannotBecomeIntraday() {
+		openAtZerodha(Product.CNC, "NSE:INFY", NOW.minus(Duration.ofDays(1)));
+
+		assertThatThrownBy(() -> service.convert(USER, 5L, Product.MIS))
+				.hasFieldOrPropertyWithValue("code", "CONVERT_NOT_ALLOWED");
+		org.mockito.Mockito.verifyNoInteractions(manager);
+	}
+
+	@Test
+	void positionsShowOursValuedAtTheLastPriceAndTheBrokersMarkedManagedOrNot() {
+		openAtZerodha(Product.MIS, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
+		zerodhaPositions = List.of(
+				new com.algotrade.orderservice.broker.BrokerPosition("NSE:INFY", Product.MIS, 10, new BigDecimal("1480"),
+						new BigDecimal("1500"), new BigDecimal("200"), false),
+				new com.algotrade.orderservice.broker.BrokerPosition("NSE:TCS", Product.CNC, 5, new BigDecimal("3000"),
+						new BigDecimal("3010"), new BigDecimal("50"), true));
+
+		TradingDtos.PositionsView view = service.positions(USER, "zerodha");
+
+		assertThat(view.plans()).singleElement().satisfies(p -> {
+			assertThat(p.lastPrice()).isEqualByComparingTo("1500");
+			assertThat(p.pnl()).isEqualByComparingTo("200"); // (1500 - 1480) × 10
+			assertThat(p.protection()).isEqualTo(TradingDtos.Protection.NONE);
+			assertThat(p.convertTargets()).containsExactly(Product.CNC);
+		});
+		assertThat(view.broker()).extracting(TradingDtos.BrokerPositionView::managed).containsExactly(true, false);
+		assertThat(view.brokerError()).isNull();
+	}
+
+	@Test
+	void positionsTheBrokerCannotGiveSayWhy() {
+		openAtZerodha(Product.MIS, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
+		zerodhaFails = new BrokerDataException(Reason.NOT_LOGGED_IN, "Log in to Zerodha again.");
+
+		TradingDtos.PositionsView view = service.positions(USER, "ZERODHA");
+
+		assertThat(view.plans()).singleElement().satisfies(p -> assertThat(p.lastPrice()).isNull());
+		assertThat(view.brokerError()).isEqualTo("Log in to Zerodha again.");
+		assertThat(view.priceError()).isEqualTo("Log in to Zerodha again.");
 	}
 }

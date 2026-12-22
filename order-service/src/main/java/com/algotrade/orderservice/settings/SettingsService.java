@@ -4,11 +4,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
@@ -22,14 +24,18 @@ import com.algotrade.orderservice.settings.SettingsSnapshot.Resolved;
 import com.algotrade.orderservice.settings.SettingsSnapshot.Slot;
 
 /**
- * Trading settings: platform defaults set by admins, and each trader's own values on top.
+ * Trading settings: values an admin sets for each role, and each trader's own values on top.
  * Rules, all checked here:
  * <ul>
- *   <li>every value stays within the setting's min..max; a platform default also within its guard rail
+ *   <li>there are no built-in values: until an admin sets a setting for a role, it is empty for
+ *       everyone holding that role (and the discipline engine refuses to trade without it)</li>
+ *   <li>a user holding several roles is held to the strictest of their roles' values</li>
+ *   <li>every value stays within the setting's min..max; an admin's value also within its guard rail
  *       (e.g. risk per trade at least 1%)</li>
  *   <li>a trader may set only settings marked trader-overridable</li>
- *   <li>pre-commitment ({@code discipline.precommit.enabled}): a trader's change that takes more risk
- *       applies from the next day (midnight, exchange time); a stricter change applies at once</li>
+ *   <li>pre-commitment ({@code discipline.precommit.enabled}, set by the admin per role, off when not
+ *       set): a trader's change that takes more risk applies from the next day (midnight, exchange
+ *       time); a stricter change applies at once</li>
  *   <li>nothing is updated or deleted: every change is a new row, so history is complete</li>
  * </ul>
  */
@@ -38,6 +44,7 @@ import com.algotrade.orderservice.settings.SettingsSnapshot.Slot;
 public class SettingsService {
 
 	static final String PRECOMMIT = "discipline.precommit.enabled";
+	private static final Pattern ROLE = Pattern.compile("ROLE_[A-Z][A-Z0-9_]{1,44}");
 	private static final int MAX_BROKERS = 20;
 	private static final Limit HISTORY = Limit.of(200);
 
@@ -56,44 +63,52 @@ public class SettingsService {
 		return definitions.findAllByOrderByDisplayOrder().stream().map(DefinitionView::of).toList();
 	}
 
+	/** The labels of these settings, in display order (for messages such as "not set yet: ..."). */
+	@Transactional(readOnly = true)
+	public List<String> labels(Collection<String> keys) {
+		return definitions.findAllByOrderByDisplayOrder().stream()
+				.filter(d -> keys.contains(d.getKey()))
+				.map(SettingDefinition::getLabel)
+				.toList();
+	}
+
 	// ---------------------------------------------------------------- a trader's own settings
 
 	/**
 	 * Every setting's value as it binds the user at {@code brokerCode} now, by key: what the
-	 * discipline engine enforces.
+	 * discipline engine enforces. A value is null when nobody set it.
 	 */
 	@Transactional(readOnly = true)
-	public Map<String, String> resolvedForTrader(long userId, String brokerCode) {
-		SettingsSnapshot snapshot = SettingsSnapshot.of(values.findPlatformAndUser(userId), clock.instant());
+	public Map<String, String> resolvedForTrader(long userId, Set<String> roles, String brokerCode) {
+		SettingsSnapshot snapshot = snapshotFor(userId, roles, clock.instant());
 		Map<String, String> resolved = new HashMap<>();
 		for (SettingDefinition d : definitions.findAll()) {
 			String scope = d.getScopeType() == ScopeType.BROKER ? brokerCode : SettingDefinition.ALL;
-			resolved.put(d.getKey(), snapshot.forTrader(d, scope).value());
+			resolved.put(d.getKey(), snapshot.forTrader(d, scope, roles).value());
 		}
 		return resolved;
 	}
 
-
 	/** Every setting as it applies to the user, at all brokers and at each of {@code brokers}. */
 	@Transactional(readOnly = true)
-	public List<SettingView> forTrader(long userId, Collection<String> brokers) {
+	public List<SettingView> forTrader(long userId, Set<String> roles, Collection<String> brokers) {
 		List<String> scopes = scopes(brokers);
-		SettingsSnapshot snapshot = SettingsSnapshot.of(values.findPlatformAndUser(userId), clock.instant());
+		SettingsSnapshot snapshot = snapshotFor(userId, roles, clock.instant());
 		return definitions.findAllByOrderByDisplayOrder().stream()
-				.map(d -> traderView(d, snapshot, scopes))
+				.map(d -> traderView(d, snapshot, scopes, roles))
 				.toList();
 	}
 
-	public SettingView setOwn(long userId, String key, String scope, String value, String reason) {
+	public SettingView setOwn(long userId, Set<String> roles, String key, String scope, String value, String reason) {
 		SettingDefinition definition = overridable(key);
-		return changeOwn(userId, definition, SettingRules.scope(definition, scope),
+		return changeOwn(userId, roles, definition, SettingRules.scope(definition, scope),
 				SettingRules.normalize(definition, value), reason);
 	}
 
-	/** Removes the user's value at {@code scope} (and any pending change there): the platform's applies. */
-	public SettingView clearOwn(long userId, String key, String scope, String reason) {
+	/** Removes the user's value at {@code scope} (and any pending change there): their roles' value applies. */
+	public SettingView clearOwn(long userId, Set<String> roles, String key, String scope, String reason) {
 		SettingDefinition definition = overridable(key);
-		return changeOwn(userId, definition, SettingRules.scope(definition, scope), null, reason);
+		return changeOwn(userId, roles, definition, SettingRules.scope(definition, scope), null, reason);
 	}
 
 	@Transactional(readOnly = true)
@@ -104,28 +119,30 @@ public class SettingsService {
 		return rows.stream().map(HistoryEntry::of).toList();
 	}
 
-	private SettingView changeOwn(long userId, SettingDefinition definition, String scope, String value,
-			String reason) {
+	private SettingView changeOwn(long userId, Set<String> roles, SettingDefinition definition, String scope,
+			String value, String reason) {
 		Instant now = clock.instant();
-		SettingsSnapshot before = SettingsSnapshot.of(values.findPlatformAndUser(userId), now);
+		SettingsSnapshot before = snapshotFor(userId, roles, now);
 		Slot slot = before.user(definition.getKey(), scope);
 		if (value == null && slot.value() == null && slot.pending() == null) {
-			return traderView(definition, before, List.of(scope)); // nothing to clear
+			return traderView(definition, before, List.of(scope), roles); // nothing to clear
 		}
 
 		SettingValue change = SettingValue.user(userId, definition.getKey(), scope, value, now, blankToNull(reason), now);
-		String current = before.forTrader(definition, scope).value();
-		String next = before.with(change).forTrader(definition, scope).value();
-		if (SettingRules.loosens(definition, current, next) && precommitted(before)) {
+		String current = before.forTrader(definition, scope, roles).value();
+		String next = before.with(change).forTrader(definition, scope, roles).value();
+		if (current != null && next != null && SettingRules.loosens(definition, current, next)
+				&& precommitted(before, roles)) {
 			change = SettingValue.user(userId, definition.getKey(), scope, value, nextDay(now), blankToNull(reason), now);
 		}
 		values.save(change);
-		return traderView(definition, before.with(change), List.of(scope));
+		return traderView(definition, before.with(change), List.of(scope), roles);
 	}
 
-	private boolean precommitted(SettingsSnapshot snapshot) {
+	/** Pre-commitment is on only where an admin switched it on for one of the user's roles. */
+	private boolean precommitted(SettingsSnapshot snapshot, Set<String> roles) {
 		return definitions.findById(PRECOMMIT)
-				.map(d -> Boolean.parseBoolean(snapshot.forTrader(d, SettingDefinition.ALL).value()))
+				.map(d -> Boolean.parseBoolean(snapshot.forTrader(d, SettingDefinition.ALL, roles).value()))
 				.orElse(false);
 	}
 
@@ -134,29 +151,38 @@ public class SettingsService {
 		return today.plusDays(1).atStartOfDay(clock.getZone()).toInstant();
 	}
 
-	// ---------------------------------------------------------------- platform defaults (admin)
+	private SettingsSnapshot snapshotFor(long userId, Set<String> roles, Instant now) {
+		List<SettingValue> rows = roles.isEmpty() ? values.findByUserIdOrderById(userId)
+				: values.findForUser(userId, roles);
+		return SettingsSnapshot.of(rows, now);
+	}
 
+	// ---------------------------------------------------------------- role defaults (admin)
+
+	/** Every setting as the admin set it for {@code role}: empty where nothing is set yet. */
 	@Transactional(readOnly = true)
-	public List<SettingView> forPlatform(Collection<String> brokers) {
+	public List<SettingView> forRole(String role, Collection<String> brokers) {
+		String roleCode = roleCode(role);
 		List<String> scopes = scopes(brokers);
-		SettingsSnapshot snapshot = SettingsSnapshot.of(values.findPlatform(), clock.instant());
+		SettingsSnapshot snapshot = SettingsSnapshot.of(values.findByRoleCodeOrderById(roleCode), clock.instant());
 		return definitions.findAllByOrderByDisplayOrder().stream()
-				.map(d -> platformView(d, snapshot, scopes))
+				.map(d -> roleView(d, snapshot, scopes, roleCode))
 				.toList();
 	}
 
-	/** Admin changes apply at once (no pre-commitment): they set the starting point for everyone. */
-	public SettingView setPlatform(long adminId, String key, String scope, String value, String reason) {
+	/** An admin's value applies at once (no pre-commitment): it sets the starting point for the role. */
+	public SettingView setForRole(long adminId, String role, String key, String scope, String value, String reason) {
 		SettingDefinition definition = find(key);
 		String normalized = SettingRules.normalize(definition, value);
 		SettingRules.requireWithinGuard(definition, normalized);
-		return changePlatform(adminId, definition, SettingRules.scope(definition, scope), normalized, reason);
+		return changeRole(adminId, roleCode(role), definition, SettingRules.scope(definition, scope), normalized,
+				reason);
 	}
 
-	/** Back to the product's default (or, for one broker, to the platform's all-brokers value). */
-	public SettingView clearPlatform(long adminId, String key, String scope, String reason) {
+	/** Empties the role's value (for one broker: back to the role's all-brokers value). */
+	public SettingView clearForRole(long adminId, String role, String key, String scope, String reason) {
 		SettingDefinition definition = find(key);
-		return changePlatform(adminId, definition, SettingRules.scope(definition, scope), null, reason);
+		return changeRole(adminId, roleCode(role), definition, SettingRules.scope(definition, scope), null, reason);
 	}
 
 	public DefinitionView setOverridable(long adminId, String key, boolean traderOverridable) {
@@ -171,61 +197,64 @@ public class SettingsService {
 	}
 
 	@Transactional(readOnly = true)
-	public List<HistoryEntry> platformHistory(String key) {
+	public List<HistoryEntry> roleHistory(String role, String key) {
+		String roleCode = roleCode(role);
 		List<SettingValue> rows = key == null || key.isBlank()
-				? values.findByUserIdIsNullOrderByIdDesc(HISTORY)
-				: values.findByUserIdIsNullAndSettingKeyOrderByIdDesc(key, HISTORY);
+				? values.findByRoleCodeOrderByIdDesc(roleCode, HISTORY)
+				: values.findByRoleCodeAndSettingKeyOrderByIdDesc(roleCode, key, HISTORY);
 		return rows.stream().map(HistoryEntry::of).toList();
 	}
 
-	private SettingView changePlatform(long adminId, SettingDefinition definition, String scope, String value,
-			String reason) {
+	private SettingView changeRole(long adminId, String roleCode, SettingDefinition definition, String scope,
+			String value, String reason) {
 		Instant now = clock.instant();
-		SettingsSnapshot before = SettingsSnapshot.of(values.findPlatform(), now);
-		if (value == null && before.platform(definition.getKey(), scope).value() == null) {
-			return platformView(definition, before, List.of(scope)); // nothing to clear
+		SettingsSnapshot before = SettingsSnapshot.of(values.findByRoleCodeOrderById(roleCode), now);
+		if (value == null && before.role(roleCode, definition.getKey(), scope).value() == null) {
+			return roleView(definition, before, List.of(scope), roleCode); // nothing to clear
 		}
-		SettingValue change = SettingValue.platform(definition.getKey(), scope, value, now, adminId,
+		SettingValue change = SettingValue.role(roleCode, definition.getKey(), scope, value, now, adminId,
 				blankToNull(reason), now);
 		values.save(change);
-		return platformView(definition, before.with(change), List.of(scope));
+		return roleView(definition, before.with(change), List.of(scope), roleCode);
 	}
 
 	// ---------------------------------------------------------------- views
 
-	private static SettingView traderView(SettingDefinition d, SettingsSnapshot snapshot, List<String> scopes) {
+	private static SettingView traderView(SettingDefinition d, SettingsSnapshot snapshot, List<String> scopes,
+			Set<String> roles) {
 		List<ScopeValue> result = new ArrayList<>();
 		for (String scope : scopesOf(d, scopes)) {
-			Resolved now = snapshot.forTrader(d, scope);
+			Resolved now = snapshot.forTrader(d, scope, roles);
 			Slot own = snapshot.user(d.getKey(), scope);
-			Resolved inherited = inheritedForTrader(d, snapshot, scope);
-			result.add(new ScopeValue(scope, now.value(), now.source(), now.sourceScope(), own.value(),
-					inherited.value(), inherited.source(), own.pending()));
+			Resolved inherited = inheritedForTrader(d, snapshot, scope, roles);
+			result.add(new ScopeValue(scope, now.value(), now.source(), now.sourceScope(), now.sourceRole(),
+					own.value(), inherited.value(), inherited.source(), inherited.sourceRole(), own.pending()));
 		}
 		return new SettingView(DefinitionView.of(d), result);
 	}
 
 	/** What applies at {@code scope} without the trader's own value there. */
-	private static Resolved inheritedForTrader(SettingDefinition d, SettingsSnapshot snapshot, String scope) {
+	private static Resolved inheritedForTrader(SettingDefinition d, SettingsSnapshot snapshot, String scope,
+			Set<String> roles) {
 		if (d.isTraderOverridable() && !scope.equals(SettingDefinition.ALL)) {
 			String all = snapshot.user(d.getKey(), SettingDefinition.ALL).value();
 			if (all != null) {
-				return new Resolved(all, Source.USER, SettingDefinition.ALL);
+				return new Resolved(all, Source.USER, SettingDefinition.ALL, null);
 			}
 		}
-		return snapshot.forPlatform(d, scope);
+		return snapshot.forRoles(d, scope, roles);
 	}
 
-	private static SettingView platformView(SettingDefinition d, SettingsSnapshot snapshot, List<String> scopes) {
+	private static SettingView roleView(SettingDefinition d, SettingsSnapshot snapshot, List<String> scopes,
+			String roleCode) {
 		List<ScopeValue> result = new ArrayList<>();
 		for (String scope : scopesOf(d, scopes)) {
-			Resolved now = snapshot.forPlatform(d, scope);
-			Slot own = snapshot.platform(d.getKey(), scope);
-			Resolved inherited = scope.equals(SettingDefinition.ALL)
-					? new Resolved(d.getDefaultValue(), Source.DEFAULT, null)
-					: snapshot.forPlatform(d, SettingDefinition.ALL);
-			result.add(new ScopeValue(scope, now.value(), now.source(), now.sourceScope(), own.value(),
-					inherited.value(), inherited.source(), own.pending()));
+			Resolved now = snapshot.forRole(d, scope, roleCode);
+			Slot own = snapshot.role(roleCode, d.getKey(), scope);
+			Resolved inherited = scope.equals(SettingDefinition.ALL) ? Resolved.NONE
+					: snapshot.forRole(d, SettingDefinition.ALL, roleCode);
+			result.add(new ScopeValue(scope, now.value(), now.source(), now.sourceScope(), now.sourceRole(),
+					own.value(), inherited.value(), inherited.source(), inherited.sourceRole(), own.pending()));
 		}
 		return new SettingView(DefinitionView.of(d), result);
 	}
@@ -251,6 +280,13 @@ public class SettingsService {
 
 	// ---------------------------------------------------------------- lookups
 
+	private static String roleCode(String role) {
+		if (role == null || !ROLE.matcher(role.trim()).matches()) {
+			throw SettingsException.invalid("ROLE_INVALID", "Choose a role, e.g. ROLE_TRADER.");
+		}
+		return role.trim();
+	}
+
 	private SettingDefinition find(String key) {
 		return definitions.findById(key)
 				.orElseThrow(() -> SettingsException.notFound("SETTING_NOT_FOUND", "No setting " + key));
@@ -260,7 +296,7 @@ public class SettingsService {
 		SettingDefinition definition = find(key);
 		if (!definition.isTraderOverridable()) {
 			throw SettingsException.forbidden("SETTING_LOCKED",
-					definition.getLabel() + " is set by the platform; traders cannot change it.");
+					definition.getLabel() + " is set by the admin; traders cannot change it.");
 		}
 		return definition;
 	}

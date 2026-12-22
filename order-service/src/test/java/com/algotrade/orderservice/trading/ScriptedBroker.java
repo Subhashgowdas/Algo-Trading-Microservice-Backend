@@ -13,10 +13,16 @@ import java.util.Optional;
 import com.algotrade.orderservice.broker.BrokerAdapter;
 import com.algotrade.orderservice.broker.BrokerCapabilities;
 import com.algotrade.orderservice.broker.BrokerOrderReport;
+import com.algotrade.orderservice.broker.CancelRequest;
+import com.algotrade.orderservice.broker.ConvertRequest;
 import com.algotrade.orderservice.broker.ErrorCategory;
+import com.algotrade.orderservice.broker.ModifyRequest;
 import com.algotrade.orderservice.broker.OrderRequest;
 import com.algotrade.orderservice.broker.OrderUpdateListener;
+import com.algotrade.orderservice.broker.Product;
 import com.algotrade.orderservice.broker.SendResult;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 
 /**
  * A broker that does what the test says: accept, refuse, time out (with the order placed or
@@ -43,6 +49,12 @@ public class ScriptedBroker implements BrokerAdapter {
 	public final Map<String, BrokerOrderReport> book = new LinkedHashMap<>();
 	public final List<OrderRequest> placed = new ArrayList<>();
 	public final List<String> cancels = new ArrayList<>();
+	public final List<CancelRequest> cancelRequests = new ArrayList<>();
+	public final List<ModifyRequest> modifies = new ArrayList<>();
+	/** The broker takes changes but its book keeps the old prices (a change that never applies). */
+	public boolean changesNotApplied;
+	/** The price and trigger of each order in the book: tag → {limit, trigger}. */
+	private final Map<String, BigDecimal[]> prices = new LinkedHashMap<>();
 	public OrderUpdateListener listener;
 	public boolean lookupsFail;
 	public boolean cancelsTimeOut;
@@ -60,12 +72,14 @@ public class ScriptedBroker implements BrokerAdapter {
 
 	@Override
 	public BrokerCapabilities capabilities() {
-		return new BrokerCapabilities(EnumSet.allOf(OrderType.class), false);
+		return new BrokerCapabilities(EnumSet.allOf(OrderType.class), EnumSet.allOf(Variety.class),
+				EnumSet.allOf(Product.class), EnumSet.allOf(Validity.class), false);
 	}
 
 	@Override
 	public SendResult place(OrderRequest request) {
 		placed.add(request);
+		prices.put(request.tag(), new BigDecimal[] { request.limitPrice(), request.triggerPrice() });
 		Next next = script.isEmpty() ? Next.ACCEPT : script.poll();
 		String id = "B" + (++sequence);
 		return switch (next) {
@@ -83,9 +97,48 @@ public class ScriptedBroker implements BrokerAdapter {
 		};
 	}
 
+	private final Deque<Next> convertScript = new ArrayDeque<>();
+	public final List<ConvertRequest> converts = new ArrayList<>();
+	/** The broker's net position per instrument and product ("NSE:INFY|CNC"), moved by conversions. */
+	public final Map<String, Integer> positions = new LinkedHashMap<>();
+	public boolean positionsFail;
+
+	public ScriptedBroker thenConvert(Next... next) {
+		convertScript.addAll(List.of(next));
+		return this;
+	}
+
 	@Override
-	public SendResult cancel(long userId, String brokerOrderId) {
+	public SendResult convert(ConvertRequest request) {
+		converts.add(request);
+		Next next = convertScript.isEmpty() ? Next.ACCEPT : convertScript.poll();
+		if (next == Next.ACCEPT || next == Next.TIMEOUT_PLACED) {
+			int signed = request.side() == com.algotrade.orderservice.trading.OrderSide.BUY ? request.quantity()
+					: -request.quantity();
+			positions.merge(request.instrument() + "|" + request.from(), -signed, Integer::sum);
+			positions.merge(request.instrument() + "|" + request.to(), signed, Integer::sum);
+		}
+		return switch (next) {
+			case ACCEPT -> new SendResult.Accepted(request.instrument());
+			case REJECT -> new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "Insufficient funds to convert");
+			case TIMEOUT_PLACED, TIMEOUT_LOST -> new SendResult.Unknown("read timed out");
+			case THROW -> throw new IllegalStateException("socket closed");
+		};
+	}
+
+	@Override
+	public Optional<Integer> positionQuantity(long userId, String instrument, Product product) {
+		if (positionsFail) {
+			throw new IllegalStateException("broker unreachable");
+		}
+		return Optional.of(positions.getOrDefault(instrument + "|" + product, 0));
+	}
+
+	@Override
+	public SendResult cancel(CancelRequest request) {
+		String brokerOrderId = request.brokerOrderId();
 		cancels.add(brokerOrderId);
+		cancelRequests.add(request);
 		if (cancelsTimeOut) {
 			return new SendResult.Unknown("read timed out");
 		}
@@ -96,6 +149,26 @@ public class ScriptedBroker implements BrokerAdapter {
 		}
 		push(entry.getKey(), OrderStatus.CANCELLED, null);
 		return new SendResult.Accepted(brokerOrderId);
+	}
+
+	@Override
+	public SendResult modify(ModifyRequest request) {
+		modifies.add(request);
+		Next next = script.isEmpty() ? Next.ACCEPT : script.poll();
+		Map.Entry<String, BrokerOrderReport> entry = book.entrySet().stream()
+				.filter(e -> e.getValue().brokerOrderId().equals(request.brokerOrderId())).findFirst().orElse(null);
+		boolean open = entry != null && entry.getValue().status() == OrderStatus.OPEN;
+		if (open && !changesNotApplied && (next == Next.ACCEPT || next == Next.TIMEOUT_PLACED)) {
+			prices.put(entry.getKey(), new BigDecimal[] { request.limitPrice(), request.triggerPrice() });
+			book.put(entry.getKey(), report(entry.getValue().brokerOrderId(), entry.getKey(), OrderStatus.OPEN, null));
+		}
+		return switch (next) {
+			case ACCEPT -> open ? new SendResult.Accepted(request.brokerOrderId())
+					: new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "Order is not open");
+			case REJECT -> new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "Trigger price is too far");
+			case TIMEOUT_PLACED, TIMEOUT_LOST -> new SendResult.Unknown("read timed out");
+			case THROW -> throw new IllegalStateException("socket closed");
+		};
 	}
 
 	@Override
@@ -120,9 +193,15 @@ public class ScriptedBroker implements BrokerAdapter {
 		listener.onUpdate(CODE, TradingHarness.USER, now);
 	}
 
+	/** The broker's book shows new prices for the order with this tag, without saying so yet. */
+	public void reprice(String tag, String limit, String trigger) {
+		prices.put(tag, new BigDecimal[] { limit == null ? null : new BigDecimal(limit), trigger == null ? null : new BigDecimal(trigger) });
+	}
+
 	/** Reports the order's current state again (a duplicate or late message). */
 	public void resend(String tag) {
-		listener.onUpdate(CODE, TradingHarness.USER, book.get(tag));
+		BrokerOrderReport now = book.get(tag);
+		listener.onUpdate(CODE, TradingHarness.USER, report(now.brokerOrderId(), tag, now.status(), now.fillPrice()));
 	}
 
 	/** Reports a state without changing the book (a stale or out-of-order message). */
@@ -131,8 +210,9 @@ public class ScriptedBroker implements BrokerAdapter {
 				report(book.get(tag).brokerOrderId(), tag, status, price == null ? null : new BigDecimal(price)));
 	}
 
-	private static BrokerOrderReport report(String id, String tag, OrderStatus status, BigDecimal price) {
+	private BrokerOrderReport report(String id, String tag, OrderStatus status, BigDecimal price) {
+		BigDecimal[] now = prices.getOrDefault(tag, new BigDecimal[2]);
 		return new BrokerOrderReport(id, tag, status, price, status.name(), status == OrderStatus.CANCELLED
-				? "Cancelled" : null);
+				? "Cancelled" : null, null, now[0], now[1]);
 	}
 }

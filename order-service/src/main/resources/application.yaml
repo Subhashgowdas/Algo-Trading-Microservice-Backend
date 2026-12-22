@@ -59,7 +59,7 @@ app:
     zerodha:
       enabled: false                             # needs a Kite session source (next step); plans for ZERODHA are refused until then
       base-url: https://api.kite.trade
-      product: CNC                               # delivery: no auto square-off at 15:20 (MIS would cancel our stops)
+      product: CNC                               # equity plans that name no product (CNC or MTF); derivatives: NRML
       market-protection: "-1"                    # Kite refuses API MARKET and SL-M orders without it; -1 = Zerodha picks the band
       connect-timeout: 3s
       read-timeout: 7s                           # an unanswered send is UNKNOWN and looked up by tag, never resent
@@ -67,6 +67,10 @@ app:
         url: wss://ws.kite.trade
         check-every: 5000                        # ms: open or close sockets as orders go live or settle
         poll-every: 30s                          # read the order book anyway (and always right after a reconnect)
+  instruments:                                   # the broker's instrument list (Zerodha's, for searching stocks and contracts)
+    fresh-from: "08:30"                         # Zerodha's new list is out by then (IST); the first search after it loads it again
+    min-rows: 1000                               # a smaller list is taken as broken: the previous one is kept
+    retry-after: 5m                              # after a failed load, wait this long before a search tries again
   broker-service:                                # where Zerodha sessions come from (internal API)
     url: ${BROKER_SERVICE_URL:http://localhost:8082}
     internal-api-key: ${INTERNAL_API_KEY:}      # same value as broker-service; required once Zerodha is enabled

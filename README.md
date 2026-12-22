@@ -6,7 +6,7 @@ Spring Boot 4 / Java 25 microservices. This page takes a fresh checkout to a run
 | --- | --- | --- |
 | `auth-service` | Users, login, registration, access and refresh tokens; publishes its token keys | 8081 |
 | `broker-service` | Broker accounts (Zerodha), encrypted broker credentials, orders and market data | 8082 |
-| `order-service` | Trading settings (platform defaults and each trader's own rules), the discipline engine ("no plan, no order"), the order manager (broker-neutral order lifecycle, never-resend recovery, kill switches, a replayable journal) and the paper broker; live brokers come next | 8083 |
+| `order-service` | Trading settings (the admin's rules per role and each trader's own rules), the discipline engine ("no plan, no order"), the order manager (broker-neutral order lifecycle, never-resend recovery, kill switches, a replayable journal) and the paper broker; live brokers come next | 8083 |
 | `algotrade-security-starter` | Shared library: token checks, ProblemDetail errors, request ids, CORS | – |
 | `algotrade-email-starter` | Shared library: email with provider failover (Gmail, Brevo, SES), templates, health (`algotrade.email.*`) | – |
 | `common-cache-infrastructure` | Shared library: Redis cache | – |
@@ -54,11 +54,41 @@ psql -h localhost -U postgres -d algotrade_auth_db -f "auth-service/scripts/SQL 
 existing one: the next number, the date (dd-mm-yy) and what it does, with the same in its first line.
 
 ```
-order-service/scripts/SQL scripts/04_19-12-26_add_product_to_orders.sql
+order-service/scripts/SQL scripts/08_20-12-26_add_note_to_trade_plans.sql
 
--- 19/12/26 · order-service · add product (CNC/MIS) to broker_orders
-ALTER TABLE broker_orders ADD COLUMN product VARCHAR(10);
+-- 20/12/26 · order-service · add a note to trade plans
+ALTER TABLE trade_plans ADD COLUMN note VARCHAR(200);
 ```
+
+Change files so far (run after 01-03):
+
+| File | What it does |
+|---|---|
+| `order-service/.../04_19-12-26_trading_rules_per_role.sql` | trading rules are set by the admin per role (`role_code`); no built-in values; old platform values are removed |
+| `order-service/.../05_19-12-26_remove_trade_plan_reason.sql` | drops `trade_plans.reason` ("Why this trade?" is gone) |
+| `order-service/.../06_19-12-26_instrument_list.sql` | `instruments` and `instrument_lists` (Zerodha's instrument list) and the `pg_trgm` search index |
+| `order-service/.../07_19-12-26_order_variety_product_validity.sql` | orders keep their variety, product and validity (and TTL minutes, iceberg legs, disclosed quantity, auction number); plans keep their product and how the entry is placed; the `SL` order type. Stored rows become regular CNC DAY orders |
+| `order-service/.../08_20-12-26_order_changes.sql` | changing an order at the broker: each change is a row of its own in `order_changes` (its key, the new price, Sent/Accepted/Unknown/Done/Failed); orders count their changes (`modify_count`, Kite allows 25) |
+| `order-service/.../09_21-12-26_watchlists.sql` | the trading page's watchlists: five lists per user, up to 50 instruments or indices each, in the user's order (`watchlist_items`) |
+| `order-service/.../10_21-12-26_intraday_square_off.sql` | a position may close for one more reason: `SQUARE_OFF`, AlgoTrade's exit of an intraday (MIS) position before the broker squares it off |
+| `order-service/.../11_21-12-26_gtt.sql` | GTTs: a plan's entry may be a GTT; each GTT a plan keeps at Zerodha is a row of `gtt_triggers` (entry, or a position's stop and target as one two-leg GTT); an order a GTT placed points at it (`broker_orders.gtt_id`); plans keep the price and tick they were decided at |
+| `order-service/.../12_22-12-26_order_book.sql` | indexes for the order book: a user's orders newest first, and one order's journal |
+| `order-service/.../13_22-12-26_convert_position.sql` | where a position's conversion between products stands (MIS to CNC or NRML, and back) |
+| `order-service/.../14_22-12-26_baskets.sql` | saved baskets and their items (each a plan's ticket as JSONB, then the plan and entry order it placed) |
+
+**The first admin.** Sign-up never offers Admin. Register normally, then give that account the role by hand:
+
+```bash
+psql -h localhost -U postgres -d algotrade_auth_db -v email=me@example.com \
+     -f "auth-service/scripts/SQL scripts/grant_admin_role.sql"
+```
+
+Log in again afterwards: the new token carries the admin permissions.
+
+**Trading rules.** Nothing is set to begin with. The admin opens Trading defaults, picks a role and sets its
+values; until every rule is set for a user's role, that user's trading calls answer 409 `RULES_NOT_SET`. A user
+with several roles is held to the strictest value among them. Pre-commitment (a trader's looser change waits until
+the next day) is off unless the admin switches it on for a role.
 
 Run it on your database the same way. The services do not change tables themselves: at startup JPA checks the
 entities against the tables (`ddl-auto: validate`) and the service stops if a file was not run.
@@ -136,9 +166,37 @@ For load balancers and containers: `/actuator/health/liveness` (the process is a
 (also checks the database and Redis; DOWN means: send no traffic).
 
 **Zerodha orders are not live yet.** order-service has the Zerodha (Kite Connect v3) adapter and Kite's order stream, tested
-against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrderFlowTest`, `KiteOrderStreamTest`). They are off
+against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrderChoicesContractTest`, `ZerodhaOrderFlowTest`,
+`KiteOrderStreamTest`). They are off
 (`app.brokers.zerodha.enabled: false`); switched on, plans with `"brokerCode":"ZERODHA"` are placed at Zerodha.
 
+- **Instrument list:** the order ticket searches Zerodha's list of everything tradable (`GET /instruments`, about
+  100,000 stocks, futures and options). order-service downloads it with the searching trader's own Zerodha login, in
+  the background, the first time someone searches after 08:30 IST (`app.instruments.fresh-from`), and replaces
+  the whole list in one transaction (a few seconds); the old list answers meanwhile. "Load now" in the search box
+  (`POST /api/instruments/refresh`) loads it at once. A list that arrives broken or with fewer than 1,000 rows is
+  not saved. Without a Zerodha login today the search says so; with Zerodha off there is no list to load.
+  The ticket warns when a price is not on the instrument's tick (e.g. 0.05) or a quantity is not a whole number of
+  lots, and does not send such a plan to Zerodha. The engine checks the same on the server for every Zerodha plan,
+  against today's list: `LISTED` (on the list and not expired), `TICK_SIZE` (entry, stop and target on the tick) and
+  `QUANTITY` (whole lots; a plan sized by the engine is rounded down to whole lots). Without today's list the plan
+  fails `LISTED` and the list starts loading with your login: check again a moment later. Paper plans have no list.
+- **Watchlists and prices** (the trading page): `GET /api/watchlists`, `POST /api/watchlists/{1-5}/items`
+  (`{"instrument":"NSE:INFY"}`), `DELETE /api/watchlists/{n}/items?instrument=...`, `PUT /api/watchlists/{n}/order`.
+  Prices: `GET /api/market/quotes?i=NSE:INFY&i=NSE:NIFTY 50` (at most 60) and `GET /api/market/indices` (NIFTY 50,
+  NIFTY BANK, SENSEX): last price and the day's change from Kite's `/quote/ohlc`, all in one request, kept 2 s and
+  never asked more than once a second; the page polls every 2 s. Without a Zerodha login today (or with Zerodha
+  off) the paper price book's prices show, with `loginNeeded`; when Kite does not answer, the last prices serve for
+  30 s. Indices are named as Kite names them, spaces and all, and are never traded. These need only `broker:read`:
+  they place nothing. Market data does not need the static IP; only placing orders does.
+- **Changing a plan** (`POST /api/trading/plans/{id}/change`, with `clientKey` and the prices that change): a waiting
+  entry can change its limit, stop and target; an open position its stop and target. A change may only make the trade
+  safer: it never raises the risk or the money set aside, the stop of a position only moves closer to the price, and
+  the reward to risk and the price band still hold. A stop or target change, and an entry limit change, is sent to
+  Kite (`PUT /orders/:variety/:order_id`) as a change of its own, with its own key, and is trusted only once the order
+  book or the order stream shows the new price; until then the old price holds and a second change waits. A change
+  with no answer is looked up like an order, never sent again. An entry that fills before its change applies fills at
+  the old price, and the journal says so. Iceberg entries cannot be changed (cancel and place again).
 - **Sessions:** order-service reads the day's Kite session from broker-service's internal API,
   `GET /internal/v1/broker-sessions/ZERODHA/users/{id}`, with the header `X-Internal-Key`. Set the same
   `INTERNAL_API_KEY` (at least 32 characters, `openssl rand -base64 32`) in `broker-service/.env` and `order-service/.env`.
@@ -152,7 +210,67 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
   cooldowns and re-entry waits count across brokers. `GET /api/trading/status?broker=ZERODHA` shows the limits on Zerodha's funds.
   `GET /api/trading/brokers` lists where plans can go: `PAPER`, then each live broker switched on here; the
   trading screen offers exactly these.
-- **Orders:** CNC (delivery) only. MARKET and SL-M orders are sent with `market_protection`, which Kite requires for API orders.
+- **Orders:** a plan's entry chooses, under "More" on the ticket (`GET /api/trading/brokers/{code}/choices` lists what
+  that broker offers):
+  - product: CNC (delivery; the default on NSE and BSE), MTF (margin) or NRML (futures, options, currency, commodity;
+    their default) or MIS (intraday). Zerodha squares MIS off at 15:25 (equity), 15:26 (F&O) and, by default here,
+    23:30 (MCX), and cancels the plan's stop and target with it; so AlgoTrade closes an open MIS position
+    at market 10 minutes earlier (15:15 for equity) and cancels a waiting MIS entry, and new MIS entries stop 15
+    minutes before that (the engine's `MIS_CUTOFF` check: 15:00 for equity). Paper does the same. The times are
+    `app.trading.intraday.square-off.<EXCHANGE>` (e.g. `NSE: "15:25"`), `exit-before` (10m) and `entries-stop` (15m):
+    Zerodha may move them on volatile days, so set them when its bulletin does. Converting a position between MIS and
+    CNC comes with the positions screen.
+  - variety: regular, AMO (sent now, placed when the market opens; cancelled as AMO until it reaches the exchange,
+    then as regular), iceberg (2 to 50 legs) or GTT (Zerodha only: the entry waits at Zerodha, for up to a year,
+    until the price reaches it, then a limit order at that price is placed for the day; a LIMIT entry, not MIS,
+    validity DAY; the price band does not apply to it).
+  - validity: DAY, IOC, or TTL (1 to 375 minutes).
+
+  **Stop and target.** A position held overnight (CNC, NRML, MTF) at Zerodha gets its stop and target as one
+  two-leg GTT (OCO: when one fires, the other stops), so they last past the close, where day orders would be
+  cancelled. A GTT places limit orders only, so the stop leg's limit is `app.trading.gtt.stop-limit-percent` (1%)
+  beyond the stop, rounded to the tick; a gap past even that leaves it unfilled, and after `stop-fill-wait` (30 s)
+  AlgoTrade cancels it and closes at market. An intraday (MIS) position, or one at a broker without GTTs (paper),
+  gets a regular SL-M stop and LIMIT target for the day. If the GTT is refused, the day orders go instead; if it ends
+  at the broker without firing, it is placed again. Each GTT is stored before it is sent and never re-sent: with no
+  answer it is looked for in Zerodha's GTT list at 2, 5, 15 and 30 s. An active one is read every
+  `check-every` (5 s); when it fires, the order it placed is followed by Zerodha's order id. Changing the stop or
+  target of such a position changes the GTT; an exit deletes it before the market order goes. `GET /api/trading/gtts`
+  lists your GTTs; the trading page shows them under GTT.
+
+  **Order book.** `GET /api/trading/orders` lists today's orders (midnight IST on) and older ones still live, newest
+  first, with their plan; `GET /api/trading/orders/{id}/events` is one order's journal. The trading page shows them
+  under Orders, refreshed every 3 s with the data's age: filter by status; change or cancel a waiting entry, change
+  a stop or target, exit the position (a stop or target is never cancelled on its own), or repeat a plan's ticket.
+
+  **Positions and holdings.** `GET /api/trading/positions?broker=` lists AlgoTrade's open positions (its open
+  plans) valued at the last price, with how each is protected (GTT, day orders, none) and what it can be converted
+  to; at a live broker it also lists the broker's own positions, each marked as managed here or placed outside
+  AlgoTrade. Those outside are only shown: every order here goes through a plan. `GET /api/trading/holdings?broker=`
+  is the demat account (a live broker only). `POST /api/trading/plans/{id}/convert` with `{"product":"CNC"}`
+  converts an open position: intraday (MIS) to the product it is held overnight in (CNC for shares, NRML for
+  futures and options), or back to MIS on the day it opened, before intraday entries close. Its stop and target
+  come off first, so none is left working in the old product; the conversion goes once (Zerodha: `PUT
+  /portfolio/positions`), then they are placed again in the new product (a GTT when held overnight), or in the old
+  one if the broker refuses. An unanswered conversion is never re-sent: the broker's positions are read 2, 5, 15 and
+  30 s later to settle it. An exit asked for meanwhile drops a conversion not yet sent, or waits for one that was.
+  The trading page shows all of this under Positions.
+
+  **Baskets.** `/api/trading/baskets` keeps your saved baskets: a name, a broker, and up to 20 plans in order (GET
+  lists them, POST creates, PUT saves one whole, DELETE removes it; plans it placed stay). `POST .../{id}/check`
+  places nothing: each item is decided alone, as the engine would now, and those it would take are priced together
+  (Zerodha: `POST /margins/basket`, counting open positions, so a hedge shows its benefit; paper: each entry's full
+  value) against your free funds. `POST .../{id}/place` with `{"clientKey":"..."}` places the items in order, each
+  a plan of its own under every rule (Kite has no endpoint that places a basket), and stops at the first one
+  refused or failed: the rest are not sent, so a hedge is never left half placed without you seeing it. An item
+  whose plan from an earlier placing is still waiting or open is skipped; the same key again places nothing twice.
+  The trading page shows them under Baskets, with the same ticket as a single plan to add items.
+
+  The exit is a market order in the plan's product. A plan that Zerodha would refuse (CNC on
+  NFO, NRML on NSE, TTL without minutes, ...) is refused before anything is decided. The adapter can also send SL
+  orders, cover orders and auction orders (all tested against the simulated Kite), but a plan's entry cannot be one.
+  Paper simulates regular DAY orders only. MARKET and SL-M orders are sent with `market_protection`, which Kite
+  requires for API orders.
 
 ## 5. Manual test
 
@@ -187,10 +305,16 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8082/api/v1/brokers
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8082/api/v1/broker/accounts
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8081/api/auth/sessions             # signed-in browsers
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" localhost:8081/api/auth/sessions/<sessionId>
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "localhost:8083/api/admin/settings?role=ROLE_TRADER"  # admin: one role's rules (empty until set)
+curl -s -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"value":"2"}' \
+     "localhost:8083/api/admin/settings/risk.perTrade.percent?role=ROLE_TRADER"          # admin: set it for the role, at once
 curl -s -H "Authorization: Bearer $TOKEN" "localhost:8083/api/settings/me?brokers=ZERODHA,FYERS"  # trading rules that apply to you
+curl -s -H "Authorization: Bearer $TOKEN" "localhost:8083/api/instruments/search?q=nifty%2024000%20ce"  # search Zerodha's instrument list
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8083/api/instruments/status            # when the list was loaded, or why it was not
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8083/api/trading/brokers/ZERODHA/choices  # products, varieties and validities a plan can choose there
 curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
      -d '{"prices":[{"instrument":"NSE:INFY","price":1500}]}' localhost:8083/api/paper/prices   # set a simulated price
-PLAN='{"instrument":"NSE:INFY","side":"LONG","entryType":"MARKET","stopPrice":1490,"targetPrice":1530,"reason":"breakout above range","clientKey":"ticket-0001"}'
+PLAN='{"instrument":"NSE:INFY","side":"LONG","entryType":"MARKET","stopPrice":1490,"targetPrice":1530,"clientKey":"ticket-0001"}'
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$PLAN" \
      localhost:8083/api/trading/plans/check        # every discipline check, and the quantity sized to your tightest limit
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$PLAN" \
@@ -200,6 +324,8 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8083/api/trading/status     
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8083/api/trading/plans/<id>/events   # the plan's journal
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8083/api/trading/plans/<id>/journal-check  # rebuild the plan from its journal and compare
 curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:8083/api/trading/plans/<id>/exit   # close at the last price (cancel: /cancel)
+curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"stopPrice":1492.5,"clientKey":"chg-0001abcd"}' \
+     localhost:8083/api/trading/plans/<id>/change # move the stop closer (entryPrice, targetPrice the same way)
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"reason":"three losses"}' \
      localhost:8083/api/trading/kill-switch        # your kill switch: no new entries, waiting entries cancelled
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" localhost:8083/api/trading/kill-switch  # release (from tomorrow with pre-commitment on)
@@ -224,10 +350,29 @@ curl -s -b cookies.txt -X POST localhost:8081/api/auth/logout
 | Broker login callback with a missing, reused or foreign `state` | 400, `"code":"BROKER_LOGIN_STATE_INVALID"` (start the broker login again) |
 | Trade plan that breaks a rule | 200 with `"status":"REJECTED"` and the failed checks; the rejected plan stays in the journal |
 | Plan with no simulated price yet | the `PRICE_AVAILABLE` check fails (set one with `PUT /api/paper/prices`) |
+| Plan or status while the admin has not set every rule for your role | 409, `"code":"RULES_NOT_SET"`, naming the rules still empty |
+| Admin value outside the guard rail (e.g. risk per trade 0.5%) | 400, `"code":"OUTSIDE_GUARD_RAIL"`; a trader's own value may go lower |
 | Plan for a live broker that is not switched on (e.g. `"brokerCode":"FYERS"`) | 400, `"code":"BROKER_NOT_AVAILABLE"` |
+| Plan whose orders the broker would refuse (CNC on NFO, NRML on NSE, IOC or AMO on Paper) | 400, `"code":"NOT_SUPPORTED_BY_BROKER"` with the reason; nothing decided |
+| Plan entry as a cover or auction order | 400, `"code":"VARIETY_NOT_FOR_PLANS"` |
+| GTT entry at market, as MIS, or not DAY | 400, `"code":"GTT_NEEDS_LIMIT"`, `"GTT_NOT_INTRADAY"` or `"INVALID_CHOICES"`; on Paper `"NOT_SUPPORTED_BY_BROKER"` |
+| Change of a position whose GTT has fired (its order is at the exchange) | 409, `"code":"GTT_FIRED"`; exit instead |
+| Convert between two holding products (CNC to NRML), to the wrong one (NRML for shares), or to MIS for a position from an earlier day | 400, `"code":"CONVERT_NOT_ALLOWED"` |
+| Convert to MIS after intraday entries close, or from MIS once AlgoTrade is squaring it off | 400, `"code":"CONVERT_TOO_LATE"` |
+| Basket name already used (any case), more than 50 baskets, or an item id the basket does not have | 409 `"NAME_TAKEN"`, 409 `"BASKET_LIMIT"`, 400 `"ITEM_NOT_FOUND"` |
+| Convert or change a position already being converted | 409, `"code":"CONVERT_IN_PROGRESS"`; a stop or target whose GTT fired: `"GTT_FIRED"` |
+| MIS plan after intraday entries close (15:00 for equity), or on an exchange with no square-off time set | the `MIS_CUTOFF` check fails |
+| TTL without minutes, minutes without TTL, iceberg without legs | 400, `"code":"INVALID_CHOICES"` |
+| Iceberg with fewer units than legs | 400, `"code":"ICEBERG_TOO_SMALL"` (a quantity sized by the engine: the `ICEBERG_LEGS` check fails) |
+| ZERODHA plan for a symbol not on today's list, or an expired contract | the `LISTED` check fails |
+| ZERODHA plan with a price off the tick, or a quantity that is not whole lots | the `TICK_SIZE` or `QUANTITY` check fails |
 | ZERODHA plan without today's Zerodha login | 409, `"code":"BROKER_LOGIN_REQUIRED"`; nothing decided or placed |
 | ZERODHA plan while Kite or broker-service does not answer | 503, `"code":"BROKER_DATA_UNAVAILABLE"`; nothing decided or placed |
 | ZERODHA plan for a symbol Kite does not know | the `PRICE_AVAILABLE` check fails |
+| Change that raises the risk or the money set aside, widens a position's stop, or breaks reward to risk or the band | 409, `"code":"CHANGE_REFUSED"`, naming the checks that failed |
+| Change while one is on its way, or the order is not yet open at the broker or is being cancelled | 409, `CHANGE_IN_PROGRESS`, `ORDER_NOT_SETTLED` or `ORDER_CANCELLING` |
+| Change of an order already changed 25 times, or of an iceberg entry | 409, `MODIFY_LIMIT` or `ICEBERG_NOT_CHANGEABLE` |
+| Change of a closed plan; entry price of a filled or market entry; the same prices again | 409 `NOT_CHANGEABLE`; 400 `ENTRY_FILLED`, `MARKET_ENTRY` or `NOTHING_TO_CHANGE` |
 | Price gaps through a stop | the stop fills at the new price, not the stop price: the loss is larger, as it is in the market |
 | Reset the paper account with plans open | 409, `"code":"POSITIONS_OPEN"` |
 | Same `clientKey` sent twice (double click, retry) | the first plan again; nothing placed twice. A key must be 8-64 of `A-Z a-z 0-9 _ -`, else 400 |

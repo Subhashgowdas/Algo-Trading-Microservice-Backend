@@ -8,6 +8,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -18,13 +19,28 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.algotrade.orderservice.broker.BrokerData;
+import com.algotrade.orderservice.broker.BrokerAdapter;
+import com.algotrade.orderservice.broker.BrokerCapabilities;
 import com.algotrade.orderservice.broker.BrokerDataException;
+import com.algotrade.orderservice.broker.Brokers;
+import com.algotrade.orderservice.broker.EntryChoices;
+import com.algotrade.orderservice.broker.GttBroker;
+import com.algotrade.orderservice.broker.OrderOptions;
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.discipline.AccountState;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.DisciplineEngine;
+import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.Intraday;
+import com.algotrade.orderservice.discipline.Listing;
+import com.algotrade.orderservice.discipline.PlanChange;
+import com.algotrade.orderservice.instruments.InstrumentService;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.discipline.TradingRules;
+import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.killswitch.KillSwitch;
 import com.algotrade.orderservice.killswitch.KillSwitchService;
 import com.algotrade.orderservice.killswitch.KillSwitchView;
@@ -64,6 +80,7 @@ public class TradingService {
 	private final PaperAccounts accounts;
 	private final PaperPriceBook prices;
 	private final PaperExchange paper;
+	private final InstrumentService instruments;
 	private final OrderManager manager;
 	private final KillSwitchService killSwitches;
 	private final TradePlanRepository plans;
@@ -73,11 +90,23 @@ public class TradingService {
 	private final TransactionTemplate read;
 	private final TransactionTemplate write;
 	private final Map<String, BrokerData> live;
+	private final Brokers brokers;
+	private final IntradayHours intraday;
+	private final GttTriggerRepository gtts;
+
+	/** The entry varieties a plan may use; CO and AUCTION do not fit a plan (see {@link #resolve}). */
+	static final List<Variety> PLAN_VARIETIES = List.of(Variety.REGULAR, Variety.AMO, Variety.ICEBERG, Variety.GTT);
+	private static final List<String> EXCHANGES = List.of("NSE", "BSE", "NFO", "BFO", "MCX", "CDS", "BCD");
 
 	public TradingService(SettingsService settings, AccountStateService states, PaperAccounts accounts,
 			PaperPriceBook prices, PaperExchange paper, OrderManager manager, KillSwitchService killSwitches,
 			TradePlanRepository plans, BrokerOrderRepository orders, OrderEventRepository events, Clock clock,
-			PlatformTransactionManager transactionManager, List<BrokerData> brokerData) {
+			PlatformTransactionManager transactionManager, List<BrokerData> brokerData, Brokers brokers,
+			InstrumentService instruments, IntradayHours intraday, GttTriggerRepository gtts) {
+		this.intraday = intraday;
+		this.gtts = gtts;
+		this.brokers = brokers;
+		this.instruments = instruments;
 		this.settings = settings;
 		this.states = states;
 		this.accounts = accounts;
@@ -104,19 +133,161 @@ public class TradingService {
 	// ---------------------------------------------------------------- plans
 
 	/** What the engine would decide, without placing anything (the ticket's live preview). */
-	public Decision check(long userId, PlanRequest request) {
+	public Decision check(long userId, Set<String> roles, PlanRequest asked) {
+		PlanRequest request = resolve(asked);
+		TradingRules rules = rulesFor(userId, roles, request.brokerCode());
 		Live data = liveData(userId, request.brokerCode(), request.instrument());
-		return write.execute(status -> decide(userId, accounts.locked(userId), request, data));
+		return write.execute(status -> decide(userId, accounts.locked(userId), request, rules, data));
 	}
 
 	/**
 	 * Decides the plan; an approved plan sets its money aside and sends its entry. The same
 	 * {@code clientKey} again returns the first plan, placing nothing.
 	 */
-	public PlanView submit(long userId, PlanRequest request, String clientKey) {
+	public PlanView submit(long userId, Set<String> roles, PlanRequest asked, String clientKey) {
+		PlanRequest request = resolve(asked);
+		TradingRules rules = rulesFor(userId, roles, request.brokerCode());
 		Live data = liveData(userId, request.brokerCode(), request.instrument());
-		long planId = manager.submit(userId, request, clientKey, account -> decide(userId, account, request, data));
+		BigDecimal judged = data == null || data.quote() == null ? null : data.quote().lastPrice();
+		BigDecimal tick = data != null && data.listing() instanceof Listing.Listed listed ? listed.tickSize() : null;
+		long planId = manager.submit(userId, request, clientKey, judged, tick,
+				account -> decide(userId, account, request, rules, data));
 		return freshView(userId, planId);
+	}
+
+	/** The plan with its choices filled in and checked against its broker (see {@link #resolve}). */
+	public PlanRequest resolved(PlanRequest asked) {
+		return resolve(asked);
+	}
+
+	/** Money free for new positions: the paper account's cash, or the live broker's funds. */
+	public BigDecimal freeFunds(long userId, String brokerCode) {
+		Live data = liveData(userId, brokerCode, null);
+		return data != null ? data.funds() : write.execute(status -> accounts.locked(userId).getCash());
+	}
+
+	/**
+	 * The margin a live broker blocks for {@code orders} together, or null when it cannot price a
+	 * basket. (Paper has no margin: its entries set aside their full value.)
+	 */
+	public com.algotrade.orderservice.broker.BasketMargin basketMargin(long userId, String brokerCode,
+			List<com.algotrade.orderservice.broker.MarginOrder> orders) {
+		BrokerData data = live.get(brokerCode);
+		if (data == null) {
+			throw TradingException.invalid("BROKER_NOT_AVAILABLE", brokerCode + " is not switched on here.");
+		}
+		try {
+			return data.basketMargin(userId, orders).orElse(null);
+		} catch (BrokerDataException e) {
+			if (e.reason() == BrokerDataException.Reason.NOT_LOGGED_IN) {
+				throw TradingException.conflict("BROKER_LOGIN_REQUIRED", e.getMessage());
+			}
+			throw TradingException.unavailable("BROKER_DATA_UNAVAILABLE", e.getMessage());
+		}
+	}
+
+	/** What a plan may choose at {@code brokerCode}: what the ticket offers. */
+	public TradingDtos.BrokerChoices choices(String brokerCode) {
+		BrokerAdapter adapter = adapter(brokerCode);
+		BrokerCapabilities can = adapter.capabilities();
+		List<Product> products = java.util.Arrays.stream(Product.values())
+				.filter(can.products()::contains)
+				.toList();
+		Map<String, Product> defaults = new java.util.LinkedHashMap<>();
+		EXCHANGES.forEach(exchange -> defaults.put(exchange, adapter.defaultProduct(exchange + ":X")));
+		String note = can.simulated()
+				? "Paper simulates regular orders valid for the day. " + intraday.describe()
+				: can.products().contains(Product.MIS) ? intraday.describe() : null;
+		return new TradingDtos.BrokerChoices(adapter.code(), can.simulated(), products, defaults,
+				PLAN_VARIETIES.stream().filter(can.varieties()::contains).toList(),
+				java.util.Arrays.stream(Validity.values()).filter(can.validities()::contains).toList(), note);
+	}
+
+	/**
+	 * The plan with its choices filled in and checked against its broker, or a 400 that says why
+	 * not. Nothing is decided for a plan whose orders the broker would refuse.
+	 * <ul>
+	 *   <li>product: the plan's, else the broker's default for the exchange (Zerodha: CNC for equity,
+	 *       NRML otherwise); MIS is checked against today's intraday times by the engine</li>
+	 *   <li>entry: REGULAR, AMO, ICEBERG or GTT (default REGULAR), validity DAY unless chosen. A GTT
+	 *       entry (a broker with GTTs) is a LIMIT, not intraday, and its order is valid for the day it
+	 *       fires; it waits at the broker for up to a year. A cover
+	 *       order brings its own stop at the broker, and an auction order sells holdings into an
+	 *       exchange auction: neither can be a plan's entry</li>
+	 *   <li>stop, target and exit: regular DAY orders in the plan's product</li>
+	 * </ul>
+	 */
+	PlanRequest resolve(PlanRequest request) {
+		BrokerAdapter adapter = adapter(request.brokerCode());
+		BrokerCapabilities can = adapter.capabilities();
+		EntryChoices asked = request.choices();
+		Variety variety = asked.variety() == null ? Variety.REGULAR : asked.variety();
+		if (!PLAN_VARIETIES.contains(variety)) {
+			throw TradingException.invalid("VARIETY_NOT_FOR_PLANS", "A plan's entry is REGULAR, AMO, ICEBERG or GTT. A cover"
+					+ " order brings its own stop at the broker and an auction order sells holdings into an exchange"
+					+ " auction: neither fits a plan.");
+		}
+		Product product = asked.product() == null ? adapter.defaultProduct(request.instrument()) : asked.product();
+		Validity validity = asked.validity() == null ? Validity.DAY : asked.validity();
+		if ((validity == Validity.TTL) != (asked.validityMinutes() != null)) {
+			throw TradingException.invalid("INVALID_CHOICES", validity == Validity.TTL
+					? "A TTL entry needs its minutes." : "Minutes go with TTL validity only.");
+		}
+		if (variety == Variety.ICEBERG && asked.icebergLegs() == null) {
+			throw TradingException.invalid("INVALID_CHOICES", "An iceberg entry needs its number of legs.");
+		}
+		if (variety == Variety.ICEBERG && request.quantity() != null
+				&& request.quantity() < asked.icebergLegs()) {
+			throw TradingException.invalid("ICEBERG_TOO_SMALL", "An iceberg order needs at least one unit per leg.");
+		}
+		if (variety == Variety.GTT) {
+			if (!(adapter instanceof GttBroker) || !can.varieties().contains(Variety.GTT)) {
+				throw TradingException.invalid("NOT_SUPPORTED_BY_BROKER", brokerName(adapter.code()) + " has no GTT"
+						+ " orders. Choose a regular entry.");
+			}
+			if (request.entryType() != EntryType.LIMIT) {
+				throw TradingException.invalid("GTT_NEEDS_LIMIT", "A GTT entry waits for its price: give it a limit"
+						+ " entry price.");
+			}
+			if (product == Product.MIS) {
+				throw TradingException.invalid("GTT_NOT_INTRADAY", "A GTT can wait for days, but an intraday (MIS)"
+						+ " position must close the same day. Choose a delivery or carry-forward product.");
+			}
+			if (validity != Validity.DAY) {
+				throw TradingException.invalid("INVALID_CHOICES", "A GTT's order is valid for the day it fires: choose"
+						+ " DAY validity.");
+			}
+		}
+		EntryChoices resolved = new EntryChoices(product, variety, validity, asked.validityMinutes(),
+				variety == Variety.ICEBERG ? asked.icebergLegs() : null);
+		OrderType entryType = request.entryType() == EntryType.MARKET ? OrderType.MARKET : OrderType.LIMIT;
+		// A GTT places a regular limit order for the day when it fires: that is what the broker must accept.
+		OrderOptions entry = variety == Variety.GTT ? OrderOptions.regular(product) : resolved.entryOptions(product);
+		OrderOptions closing = OrderOptions.regular(product);
+		String name = brokerName(adapter.code());
+		java.util.Optional<String> refused = can.refusal(name, entryType, entry)
+				.or(() -> can.refusal(name, OrderType.SL_M, closing))
+				.or(() -> can.refusal(name, OrderType.LIMIT, closing))
+				.or(() -> adapter.refusal(request.instrument(), entryType, entry))
+				.or(() -> adapter.refusal(request.instrument(), OrderType.SL_M, closing));
+		if (refused.isPresent()) {
+			throw TradingException.invalid("NOT_SUPPORTED_BY_BROKER", refused.get());
+		}
+		return request.with(resolved);
+	}
+
+	private BrokerAdapter adapter(String brokerCode) {
+		String code = brokerCode == null ? "" : brokerCode.trim().toUpperCase(Locale.ROOT);
+		return brokers.find(code).orElseThrow(
+				() -> TradingException.invalid("BROKER_NOT_AVAILABLE", code + " is not switched on here."));
+	}
+
+	private static String brokerName(String code) {
+		return switch (code) {
+			case PaperExchange.CODE -> "Paper";
+			case "ZERODHA" -> "Zerodha";
+			default -> code;
+		};
 	}
 
 	/** Closes an open position at market. Always allowed: limits and the kill switch stop entries, never exits. */
@@ -127,6 +298,204 @@ public class TradingService {
 		}
 		manager.exit(userId, planId);
 		return freshView(userId, planId);
+	}
+
+	/**
+	 * New prices for a waiting or open plan, reviewed by the engine on the broker's price (see
+	 * {@link DisciplineEngine#reviewChange}): a change may lower the risk, never raise it.
+	 */
+	public PlanView change(long userId, Set<String> roles, long planId, TradingDtos.ChangeBody body) {
+		TradePlan plan = read.execute(status -> plan0(userId, planId));
+		TradingRules rules = rulesFor(userId, roles, plan.getBrokerCode());
+		Live data = liveData(userId, plan.getBrokerCode(), plan.getInstrument());
+		Quote quote = data == null ? prices.quote(plan.getInstrument()).orElse(null) : data.quote();
+		Listing listing = data == null ? null : data.listing();
+		manager.change(userId, planId, body.entryPrice(), body.stopPrice(), body.targetPrice(), body.clientKey(),
+				quote == null ? null : quote.lastPrice(),
+				current -> DisciplineEngine.reviewChange(new PlanChange(current.getSide(), current.getEntryType(),
+						current.getStatus() == PlanStatus.OPEN, current.getEntryPrice(), current.getEntryFillPrice(),
+						current.getStopPrice(), current.getTargetPrice(), current.getQuantity(), current.getRiskAmount(),
+						current.getBlockedAmount(), body.entryPrice(), body.stopPrice(), body.targetPrice(),
+						current.isGttEntry()),
+						rules, quote, listing, clock.instant()));
+		return freshView(userId, planId);
+	}
+
+	/**
+	 * Converts an open position's product: intraday (MIS) to the product it would be held overnight in
+	 * (CNC for shares, NRML for futures and options), or back to MIS on the day it was opened, before
+	 * intraday entries close. Its stop and target go back in the new product.
+	 */
+	public PlanView convert(long userId, long planId, Product to) {
+		TradePlan plan = read.execute(status -> plan0(userId, planId));
+		TradingException blocked = convertBlock(plan, to, clock.instant());
+		if (blocked != null) {
+			throw blocked;
+		}
+		manager.convert(userId, planId, to);
+		return freshView(userId, planId);
+	}
+
+	/** Why {@code plan} cannot become {@code to} now (null: it can). */
+	private TradingException convertBlock(TradePlan plan, Product to, Instant now) {
+		if (plan.getStatus() != PlanStatus.OPEN) {
+			return TradingException.conflict("NOT_OPEN", "Only an open position can be converted; this one is "
+					+ plan.getStatus() + ".");
+		}
+		if (to == plan.getProduct()) {
+			return TradingException.invalid("SAME_PRODUCT", "The position is " + to + " already.");
+		}
+		if (to != Product.MIS && plan.getProduct() != Product.MIS) {
+			return TradingException.invalid("CONVERT_NOT_ALLOWED", "Only an intraday (MIS) position converts to "
+					+ to + "; this one is " + plan.getProduct() + ".");
+		}
+		BrokerAdapter adapter = brokers.find(plan.getBrokerCode()).orElse(null);
+		if (adapter == null) {
+			return TradingException.invalid("BROKER_NOT_AVAILABLE", plan.getBrokerCode() + " is not switched on here.");
+		}
+		if (to != Product.MIS && to != adapter.defaultProduct(plan.getInstrument())) {
+			return TradingException.invalid("CONVERT_NOT_ALLOWED", plan.getInstrument() + " is held overnight as "
+					+ adapter.defaultProduct(plan.getInstrument()) + ", not " + to + ".");
+		}
+		BrokerCapabilities can = adapter.capabilities();
+		OrderOptions options = OrderOptions.regular(to);
+		java.util.Optional<String> refused = can.refusal(brokerName(adapter.code()), OrderType.LIMIT, options)
+				.or(() -> adapter.refusal(plan.getInstrument(), OrderType.LIMIT, options));
+		if (refused.isPresent()) {
+			return TradingException.invalid("NOT_SUPPORTED_BY_BROKER", refused.get());
+		}
+		Intraday hours = intraday.on(plan.getInstrument(), now).orElse(null);
+		if (to == Product.MIS) {
+			Instant dayStart = LocalDate.ofInstant(now, clock.getZone()).atStartOfDay(clock.getZone()).toInstant();
+			if (plan.getEntryFilledAt() == null || plan.getEntryFilledAt().isBefore(dayStart)) {
+				return TradingException.invalid("CONVERT_NOT_ALLOWED", "Only a position opened today can become"
+						+ " intraday (MIS).");
+			}
+			if (hours == null || !now.isBefore(hours.entriesUntil())) {
+				return TradingException.invalid("CONVERT_TOO_LATE", "Intraday entries are closed for "
+						+ plan.getInstrument() + " now, so it cannot become MIS.");
+			}
+		} else if (hours != null && !now.isBefore(hours.exitAt())) {
+			return TradingException.invalid("CONVERT_TOO_LATE", "The intraday position is being squared off; it is"
+					+ " too late to convert it.");
+		}
+		return null;
+	}
+
+	/** The products {@code plan} can be converted to now (none while it is closing or converting). */
+	private List<Product> convertTargets(TradePlan plan, Instant now) {
+		if (plan.isExitRequested() || plan.isConvertRequested()) {
+			return List.of();
+		}
+		Product to = plan.getProduct() == Product.MIS
+				? brokers.find(plan.getBrokerCode()).map(a -> a.defaultProduct(plan.getInstrument())).orElse(null)
+				: Product.MIS;
+		return to != null && convertBlock(plan, to, now) == null ? List.of(to) : List.of();
+	}
+
+	/**
+	 * Open positions. AlgoTrade's own are its open plans (every one of them in {@code brokerCode},
+	 * or at every broker when null), valued at the last price. A live broker's own list is read too:
+	 * it shows positions made outside AlgoTrade as well, marked as not managed here.
+	 */
+	public TradingDtos.PositionsView positions(long userId, String brokerCode) {
+		String code = brokerCode == null || brokerCode.isBlank() ? null : brokerCode.trim().toUpperCase(Locale.ROOT);
+		Instant now = clock.instant();
+		record Read(List<TradePlan> open, Map<Long, List<BrokerOrder>> orders, Map<Long, List<GttTrigger>> gtts) {}
+		Read found = read.execute(status -> {
+			List<TradePlan> open = plans.findByUserIdAndStatusInOrderByIdDesc(userId, EnumSet.of(PlanStatus.OPEN))
+					.stream().filter(p -> code == null || code.equals(p.getBrokerCode())).toList();
+			List<Long> ids = open.stream().map(TradePlan::getId).toList();
+			return new Read(open,
+					ids.isEmpty() ? Map.of() : orders.findByPlanIdInOrderById(ids).stream()
+							.collect(Collectors.groupingBy(BrokerOrder::getPlanId)),
+					ids.isEmpty() ? Map.of() : gtts.findByPlanIdInOrderById(ids).stream()
+							.collect(Collectors.groupingBy(GttTrigger::getPlanId)));
+		});
+		Map<String, BigDecimal> last = new java.util.HashMap<>();
+		String priceError = null;
+		Map<String, List<String>> liveInstruments = found.open().stream()
+				.filter(p -> !PAPER.equals(p.getBrokerCode()))
+				.collect(Collectors.groupingBy(TradePlan::getBrokerCode,
+						Collectors.mapping(TradePlan::getInstrument, Collectors.toList())));
+		for (TradePlan p : found.open()) {
+			if (PAPER.equals(p.getBrokerCode())) {
+				prices.quote(p.getInstrument()).ifPresent(q -> last.put(PAPER + "|" + p.getInstrument(), q.lastPrice()));
+			}
+		}
+		for (var entry : liveInstruments.entrySet()) {
+			BrokerData data = live.get(entry.getKey());
+			if (data == null) {
+				continue;
+			}
+			try {
+				data.dayQuotes(userId, entry.getValue().stream().distinct().toList())
+						.forEach((instrument, q) -> last.put(entry.getKey() + "|" + instrument, q.lastPrice()));
+			} catch (BrokerDataException e) {
+				priceError = e.getMessage();
+			}
+		}
+		List<TradingDtos.OwnPosition> own = found.open().stream().map(p -> {
+			BigDecimal price = last.get(p.getBrokerCode() + "|" + p.getInstrument());
+			BigDecimal pnl = price == null || p.getEntryFillPrice() == null ? null
+					: price.subtract(p.getEntryFillPrice()).multiply(BigDecimal.valueOf(p.getQuantity()))
+							.multiply(BigDecimal.valueOf(p.getSide() == Side.LONG ? 1 : -1));
+			return new TradingDtos.OwnPosition(p.getId(), p.getBrokerCode(), p.getInstrument(), p.getSide(),
+					p.getProduct(), p.getQuantity(), p.getEntryFillPrice(), price, pnl, p.getStopPrice(),
+					p.getTargetPrice(), protection(found.orders().getOrDefault(p.getId(), List.of()),
+							found.gtts().getOrDefault(p.getId(), List.of())),
+					p.getConvertTo(), p.isExitRequested(), convertTargets(p, now), p.getEntryFilledAt());
+		}).toList();
+		List<TradingDtos.BrokerPositionView> theirs = List.of();
+		String brokerError = null;
+		if (code != null && !PAPER.equals(code)) {
+			BrokerData data = live.get(code);
+			if (data == null) {
+				throw TradingException.invalid("BROKER_NOT_AVAILABLE", code + " is not switched on here.");
+			}
+			try {
+				Set<String> managed = own.stream().map(o -> o.instrument() + "|" + o.product())
+						.collect(Collectors.toSet());
+				theirs = data.positions(userId).stream()
+						.map(b -> new TradingDtos.BrokerPositionView(b.instrument(), b.product(), b.quantity(),
+								b.averagePrice(), b.lastPrice(), b.pnl(), b.overnight(),
+								managed.contains(b.instrument() + "|" + b.product())))
+						.toList();
+			} catch (BrokerDataException e) {
+				brokerError = e.getMessage();
+			}
+		}
+		return new TradingDtos.PositionsView(now, own, theirs, brokerError, priceError);
+	}
+
+	private static TradingDtos.Protection protection(List<BrokerOrder> planOrders, List<GttTrigger> planGtts) {
+		boolean gtt = planGtts.stream().anyMatch(g -> g.getRole() == GttTrigger.Role.PROTECT
+				&& EnumSet.of(GttTrigger.State.PENDING_SEND, GttTrigger.State.UNKNOWN, GttTrigger.State.ACTIVE)
+						.contains(g.getState()));
+		if (gtt) {
+			return TradingDtos.Protection.GTT;
+		}
+		boolean stop = planOrders.stream().anyMatch(o -> o.getRole() == OrderRole.STOP
+				&& EnumSet.of(OrderStatus.PENDING_SEND, OrderStatus.UNKNOWN, OrderStatus.OPEN).contains(o.getStatus()));
+		return stop ? TradingDtos.Protection.ORDERS : TradingDtos.Protection.NONE;
+	}
+
+	/** The shares in a live broker's demat account (paper has none). */
+	public TradingDtos.HoldingsView holdings(long userId, String brokerCode) {
+		String code = brokerCode == null ? "" : brokerCode.trim().toUpperCase(Locale.ROOT);
+		Instant now = clock.instant();
+		if (PAPER.equals(code)) {
+			return new TradingDtos.HoldingsView(now, List.of(), null);
+		}
+		BrokerData data = live.get(code);
+		if (data == null) {
+			throw TradingException.invalid("BROKER_NOT_AVAILABLE", code + " is not switched on here.");
+		}
+		try {
+			return new TradingDtos.HoldingsView(now, data.holdings(userId), null);
+		} catch (BrokerDataException e) {
+			return new TradingDtos.HoldingsView(now, List.of(), e.getMessage());
+		}
 	}
 
 	public PlanView cancel(long userId, long planId) {
@@ -153,10 +522,41 @@ public class TradingService {
 						.toList();
 			}
 		};
+		List<Long> ids = found.stream().map(TradePlan::getId).toList();
 		Map<Long, List<BrokerOrder>> byPlan = found.isEmpty() ? Map.of()
-				: orders.findByPlanIdInOrderById(found.stream().map(TradePlan::getId).toList()).stream()
-						.collect(Collectors.groupingBy(BrokerOrder::getPlanId));
-		return found.stream().map(p -> PlanView.of(p, byPlan.getOrDefault(p.getId(), List.of()))).toList();
+				: orders.findByPlanIdInOrderById(ids).stream().collect(Collectors.groupingBy(BrokerOrder::getPlanId));
+		Map<Long, List<GttTrigger>> gttsByPlan = found.isEmpty() ? Map.of()
+				: gtts.findByPlanIdInOrderById(ids).stream().collect(Collectors.groupingBy(GttTrigger::getPlanId));
+		return found.stream().map(p -> PlanView.of(p, byPlan.getOrDefault(p.getId(), List.of()),
+				gttsByPlan.getOrDefault(p.getId(), List.of()))).toList();
+	}
+
+	/** The order book: today's orders (in the trading zone) and older ones still live, newest first. */
+	@Transactional(readOnly = true)
+	public List<TradingDtos.BookOrder> orders(long userId) {
+		Instant dayStart = LocalDate.ofInstant(clock.instant(), clock.getZone()).atStartOfDay(clock.getZone())
+				.toInstant();
+		List<BrokerOrder> found = orders.book(userId, dayStart,
+				EnumSet.of(OrderStatus.PENDING_SEND, OrderStatus.UNKNOWN, OrderStatus.OPEN), Limit.of(500));
+		Map<Long, TradePlan> byId = found.isEmpty() ? Map.of()
+				: plans.findAllById(found.stream().map(BrokerOrder::getPlanId).distinct().toList()).stream()
+						.collect(Collectors.toMap(TradePlan::getId, p -> p));
+		return found.stream().filter(o -> byId.containsKey(o.getPlanId()))
+				.map(o -> TradingDtos.BookOrder.of(o, byId.get(o.getPlanId()))).toList();
+	}
+
+	/** One order's journal: every state it went through, with the broker's words. */
+	@Transactional(readOnly = true)
+	public List<EventView> orderEvents(long userId, long orderId) {
+		orders.findByIdAndUserId(orderId, userId)
+				.orElseThrow(() -> TradingException.notFound("ORDER_NOT_FOUND", "No order " + orderId));
+		return events.findByOrderIdAndUserIdOrderById(orderId, userId).stream().map(EventView::of).toList();
+	}
+
+	/** The user's GTTs, newest first: live ones and the last that fired, ended or were deleted. */
+	@Transactional(readOnly = true)
+	public List<TradingDtos.GttView> gtts(long userId) {
+		return gtts.findByUserIdOrderByIdDesc(userId, Limit.of(50)).stream().map(TradingDtos.GttView::of).toList();
 	}
 
 	@Transactional(readOnly = true)
@@ -175,20 +575,17 @@ public class TradingService {
 	}
 
 	/** The discipline status at the paper broker, the kill switch, and the paper account. */
-	public StatusView status(long userId) {
-		return status(userId, PAPER);
-	}
 
 	/**
 	 * The discipline status at one broker and its account: the paper account, or a live broker's
 	 * funds (no starting capital there).
 	 */
-	public StatusView status(long userId, String brokerCode) {
+	public StatusView status(long userId, Set<String> roles, String brokerCode) {
 		String broker = brokerCode == null || brokerCode.isBlank() ? PAPER : brokerCode.trim().toUpperCase(Locale.ROOT);
+		TradingRules rules = rulesFor(userId, roles, broker);
 		Live data = liveData(userId, broker, null);
 		return write.execute(tx -> {
 			PaperAccount account = accounts.locked(userId);
-			TradingRules rules = rulesFor(userId, broker);
 			BigDecimal cash = data == null ? account.getCash() : data.funds();
 			AccountState state = states.stateOf(userId, cash, broker, rules.dailyLossPerBroker() ? broker : null, null)
 					.withKillSwitch(killSwitches.activeReason(userId));
@@ -208,8 +605,14 @@ public class TradingService {
 	}
 
 	/** Off at once when pre-commitment is off; otherwise from the next day. */
-	public KillSwitchView releaseKillSwitch(long userId) {
-		boolean precommit = "true".equalsIgnoreCase(settings.resolvedForTrader(userId, PAPER).get(PRECOMMIT));
+	@Transactional(readOnly = true)
+	public KillSwitchView killSwitch(long userId) {
+		return killSwitches.view(userId);
+	}
+
+	/** Off at once unless an admin switched pre-commitment on for one of the user's roles. */
+	public KillSwitchView releaseKillSwitch(long userId, Set<String> roles) {
+		boolean precommit = "true".equalsIgnoreCase(settings.resolvedForTrader(userId, roles, PAPER).get(PRECOMMIT));
 		killSwitches.release(userId, userId, !precommit);
 		return killSwitches.view(userId);
 	}
@@ -266,18 +669,21 @@ public class TradingService {
 	// ---------------------------------------------------------------- helpers
 
 	/** {@code data} null: the paper broker, judged on its price book and the paper account. */
-	private Decision decide(long userId, PaperAccount account, PlanRequest request, Live data) {
-		TradingRules rules = rulesFor(userId, request.brokerCode());
+	private Decision decide(long userId, PaperAccount account, PlanRequest request, TradingRules rules, Live data) {
 		BigDecimal cash = data == null ? account.getCash() : data.funds();
 		Quote quote = data == null ? prices.quote(request.instrument()).orElse(null) : data.quote();
 		AccountState state = states.stateOf(userId, cash, request.brokerCode(),
 				rules.dailyLossPerBroker() ? request.brokerCode() : null, request.instrument())
 				.withKillSwitch(killSwitches.activeReason(userId));
-		return DisciplineEngine.decide(request, rules, state, quote, clock.instant());
+		Instant now = clock.instant();
+		Intraday hours = request.choices().product() == Product.MIS
+				? intraday.on(request.instrument(), now).orElse(null) : null;
+		return DisciplineEngine.decide(request, rules, state, quote, data == null ? null : data.listing(), hours, now);
 	}
 
 	/** A live broker's price (null: it has none) and free funds, read outside any transaction. */
-	private record Live(Quote quote, BigDecimal funds) {}
+	/** A live broker's price and free funds, and what its instrument list says about the instrument. */
+	private record Live(Quote quote, BigDecimal funds, Listing listing) {}
 
 	/**
 	 * Null for the paper broker. For a live one: its data now, or a refusal that says why.
@@ -294,7 +700,8 @@ public class TradingService {
 		}
 		try {
 			Quote quote = instrument == null ? null : data.quote(userId, instrument).orElse(null);
-			return new Live(quote, data.availableFunds(userId, instrument));
+			BigDecimal funds = data.availableFunds(userId, instrument);
+			return new Live(quote, funds, instruments.listing(userId, brokerCode, instrument));
 		} catch (BrokerDataException e) {
 			if (e.reason() == BrokerDataException.Reason.NOT_LOGGED_IN) {
 				throw TradingException.conflict("BROKER_LOGIN_REQUIRED", e.getMessage());
@@ -303,8 +710,19 @@ public class TradingService {
 		}
 	}
 
-	private TradingRules rulesFor(long userId, String brokerCode) {
-		return TradingRules.from(settings.resolvedForTrader(userId, brokerCode)::get);
+	/**
+	 * The rules binding the user at {@code brokerCode}: their own values, else their roles'. Until an
+	 * admin has set every rule for the user's role, nothing can be checked or placed (409 RULES_NOT_SET).
+	 */
+	private TradingRules rulesFor(long userId, Set<String> roles, String brokerCode) {
+		Map<String, String> values = settings.resolvedForTrader(userId, roles, brokerCode);
+		List<String> missing = TradingRules.KEYS.stream().filter(key -> values.get(key) == null).toList();
+		if (!missing.isEmpty()) {
+			throw TradingException.conflict("RULES_NOT_SET", "Your trading rules are not set yet ("
+					+ String.join(", ", settings.labels(missing))
+					+ "). An admin sets them for your role in Trading defaults.");
+		}
+		return TradingRules.from(values::get);
 	}
 
 	/** The plan as the database has it now, after the manager's work. */
@@ -318,7 +736,7 @@ public class TradingService {
 	}
 
 	private PlanView view(TradePlan plan) {
-		return PlanView.of(plan, orders.findByPlanIdOrderById(plan.getId()));
+		return PlanView.of(plan, orders.findByPlanIdOrderById(plan.getId()), gtts.findByPlanIdOrderById(plan.getId()));
 	}
 
 	private static AccountView accountView(PaperAccount account, AccountState state) {

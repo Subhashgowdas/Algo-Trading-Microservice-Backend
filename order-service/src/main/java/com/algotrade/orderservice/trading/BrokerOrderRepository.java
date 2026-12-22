@@ -19,6 +19,31 @@ public interface BrokerOrderRepository extends JpaRepository<BrokerOrder, Long> 
 
 	List<BrokerOrder> findByPlanIdOrderById(long planId);
 
+	/** The order book: a user's orders made since {@code since}, and older ones still live; newest first. */
+	@Query("""
+			select o from BrokerOrder o
+			where o.userId = :userId and (o.createdAt >= :since or o.status in :live)
+			order by o.id desc
+			""")
+	List<BrokerOrder> book(long userId, Instant since, Collection<OrderStatus> live, Limit limit);
+
+	Optional<BrokerOrder> findByIdAndUserId(long id, long userId);
+
+	/** An order known by the broker's id (one a GTT placed carries no tag of ours). */
+	Optional<BrokerOrder> findFirstByBrokerCodeAndBrokerOrderId(String brokerCode, String brokerOrderId);
+
+	/** Open stop orders that a GTT placed before {@code before} and that have not filled. */
+	@Query("""
+			select o.id from BrokerOrder o
+			where o.status = com.algotrade.orderservice.trading.OrderStatus.OPEN
+			  and o.role = com.algotrade.orderservice.trading.OrderRole.STOP
+			  and o.gttId is not null
+			  and o.cancelRequestedAt is null
+			  and o.sentAt <= :before
+			order by o.id
+			""")
+	List<Long> gttStopsUnfilled(Instant before, Limit limit);
+
 	List<BrokerOrder> findByPlanIdInOrderById(Collection<Long> planIds);
 
 	List<BrokerOrder> findByPlanIdAndStatusIn(long planId, Collection<OrderStatus> statuses);

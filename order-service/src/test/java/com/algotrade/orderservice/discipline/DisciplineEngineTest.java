@@ -55,9 +55,9 @@ class DisciplineEngineTest {
 	@Test
 	void noPlanNoOrder() {
 		Decision decision = decide(new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET, null, bd("98"),
-				bd("101"), null, "fomo"), FRESH, PRICE_100);
+				bd("101"), null), FRESH, PRICE_100);
 
-		assertThat(failed(decision)).containsExactlyInAnyOrder("PLAN_REASON", "REWARD_TO_RISK");
+		assertThat(failed(decision)).containsExactly("REWARD_TO_RISK");
 	}
 
 	@Test
@@ -133,7 +133,7 @@ class DisciplineEngineTest {
 		Decision decision = decide(longPlan(null), FRESH, PRICE_100);
 
 		assertThat(decision.checks()).extracting(Check::layer).isSortedAccordingTo(Enum::compareTo);
-		assertThat(decision.checks()).hasSize(16);
+		assertThat(decision.checks()).hasSize(15);
 		assertThat(decision.checks().getFirst().code()).isEqualTo("KILL_SWITCH");
 	}
 
@@ -151,6 +151,83 @@ class DisciplineEngineTest {
 
 	// ---------------------------------------------------------------- helpers
 
+	// ---------------------------------------------------------------- the broker's instrument list
+
+	static final Listing NIFTY_FUT = new Listing.Listed("Zerodha", bd("0.05"), 75, java.time.LocalDate.parse("2026-12-29"));
+
+	private static Decision decide(PlanRequest plan, Listing listing) {
+		return DisciplineEngine.decide(plan, DEFAULTS, FRESH, PRICE_100, listing, NOW);
+	}
+
+	@Test
+	void aListedInstrumentIsSizedInWholeLots() {
+		// The largest position allows 1,600 at ₹100: 21 lots of 75 is 1,575.
+		Decision decision = decide(longPlan(null), NIFTY_FUT);
+
+		assertThat(decision.approved()).as(decision.failures().toString()).isTrue();
+		assertThat(decision.quantity()).isEqualTo(1575);
+		assertThat(check(decision, "QUANTITY").message()).contains("21 lots of 75");
+		assertThat(check(decision, "LISTED").message()).contains("tick 0.05, lot 75");
+		assertThat(check(decision, "TICK_SIZE").passed()).isTrue();
+	}
+
+	@Test
+	void notEvenOneLotIsRefused() {
+		Decision decision = decide(longPlan(null), new Listing.Listed("Zerodha", bd("0.05"), 2000, null));
+
+		assertThat(decision.quantity()).isZero();
+		assertThat(failed(decision)).containsExactly("QUANTITY");
+		assertThat(check(decision, "QUANTITY").message()).contains("Not even 1 lot of 2000").contains("1600");
+	}
+
+	@Test
+	void aPlannedQuantityMustBeWholeLots() {
+		assertThat(failed(decide(longPlan(100), NIFTY_FUT))).containsExactly("QUANTITY");
+		assertThat(check(decide(longPlan(100), NIFTY_FUT), "QUANTITY").message()).contains("use 75 or 150");
+		assertThat(check(decide(longPlan(50), NIFTY_FUT), "QUANTITY").message()).contains("use 75.");
+		assertThat(decide(longPlan(150), NIFTY_FUT).approved()).isTrue();
+	}
+
+	@Test
+	void pricesMustBeOnTheTick() {
+		Decision decision = decide(plan(Side.LONG, EntryType.LIMIT, "99.03", "97.01", "105", null), NIFTY_FUT);
+
+		assertThat(failed(decision)).containsExactly("TICK_SIZE");
+		assertThat(check(decision, "TICK_SIZE").message()).contains("entry 99.03", "stop 97.01").doesNotContain("target");
+		assertThat(decide(plan(Side.LONG, EntryType.LIMIT, "99.05", "97.1", "105", null), NIFTY_FUT).approved()).isTrue();
+	}
+
+	@Test
+	void anInstrumentNotOnTheListOrWithoutTodaysListIsRefused() {
+		Decision notListed = decide(longPlan(null), new Listing.NotListed("NSE:INFYY is not on Zerodha's list of instruments."));
+		Decision noList = decide(longPlan(null), new Listing.Unavailable("Zerodha's instrument list for today is loading."));
+
+		assertThat(failed(notListed)).containsExactly("LISTED");
+		assertThat(check(notListed, "LISTED").message()).contains("INFYY");
+		assertThat(failed(noList)).containsExactly("LISTED");
+		assertThat(notListed.checks()).extracting(Check::code).doesNotContain("TICK_SIZE");
+	}
+
+	@Test
+	void paperHasNoListAndNoListChecks() {
+		assertThat(decide(longPlan(null), (Listing) null).checks()).extracting(Check::code)
+				.doesNotContain("LISTED", "TICK_SIZE");
+	}
+
+	@Test
+	void anIcebergNeedsAtLeastOneUnitPerLeg() {
+		var iceberg = new com.algotrade.orderservice.broker.EntryChoices(null,
+				com.algotrade.orderservice.broker.Variety.ICEBERG, null, null, 4);
+		PlanRequest three = longPlan(3).with(iceberg);
+		PlanRequest twoLots = longPlan(150).with(iceberg);
+
+		assertThat(failed(decide(three, (Listing) null))).containsExactly("ICEBERG_LEGS");
+		assertThat(decide(longPlan(4).with(iceberg), (Listing) null).approved()).isTrue();
+		assertThat(failed(decide(twoLots, NIFTY_FUT))).containsExactly("ICEBERG_LEGS");
+		assertThat(check(decide(twoLots, NIFTY_FUT), "ICEBERG_LEGS").message()).contains("4 lots").contains("has 2");
+		assertThat(decide(longPlan(300).with(iceberg), NIFTY_FUT).approved()).isTrue();
+	}
+
 	private static Decision decide(PlanRequest plan, AccountState state, Quote quote) {
 		return DisciplineEngine.decide(plan, DEFAULTS, state, quote, NOW);
 	}
@@ -162,7 +239,7 @@ class DisciplineEngineTest {
 	private static PlanRequest plan(Side side, EntryType type, String entry, String stop, String target,
 			Integer quantity) {
 		return new PlanRequest("PAPER", "NSE:INFY", side, type, entry == null ? null : bd(entry), bd(stop), bd(target),
-				quantity, "Breakout above the 20-day high on volume");
+				quantity);
 	}
 
 	private static java.util.List<String> failed(Decision decision) {
@@ -171,6 +248,33 @@ class DisciplineEngineTest {
 
 	private static Check check(Decision decision, String code) {
 		return decision.checks().stream().filter(c -> c.code().equals(code)).findFirst().orElseThrow();
+	}
+
+	// ---------------------------------------------------------------- intraday (MIS)
+
+	@Test
+	void anIntradayEntryOnlyWhileThereIsTimeBeforeOurExit() {
+		PlanRequest mis = longPlan(null).with(new com.algotrade.orderservice.broker.EntryChoices(
+				com.algotrade.orderservice.broker.Product.MIS, null, null, null, null));
+		// NOW is 10:30 IST.
+		Intraday today = new Intraday(Instant.parse("2026-12-17T09:30:00Z"), Instant.parse("2026-12-17T09:45:00Z"),
+				Instant.parse("2026-12-17T09:55:00Z"));
+
+		Decision open = DisciplineEngine.decide(mis, DEFAULTS, FRESH, PRICE_100, null, today, NOW);
+		assertThat(open.approved()).as(open.failures().toString()).isTrue();
+		assertThat(check(open, "MIS_CUTOFF").message()).isEqualTo("Intraday entries are open until 15:00."
+				+ " AlgoTrade closes it at 15:15, before the broker's 15:25 square-off.");
+
+		Decision late = DisciplineEngine.decide(mis, DEFAULTS, FRESH,
+				new Quote("NSE:INFY", bd("100"), Instant.parse("2026-12-17T09:30:00Z")), null, today,
+				Instant.parse("2026-12-17T09:30:00Z"));
+		assertThat(late.approved()).isFalse();
+		assertThat(check(late, "MIS_CUTOFF").passed()).isFalse();
+		assertThat(check(late, "MIS_CUTOFF").message()).startsWith("Intraday entries closed at 15:00.");
+
+		assertThat(check(DisciplineEngine.decide(mis, DEFAULTS, FRESH, PRICE_100, null, null, NOW), "MIS_CUTOFF")
+				.passed()).isFalse();
+		assertThat(decide(longPlan(null), FRESH, PRICE_100).checks()).noneMatch(c -> c.code().equals("MIS_CUTOFF"));
 	}
 
 	static BigDecimal bd(String value) {

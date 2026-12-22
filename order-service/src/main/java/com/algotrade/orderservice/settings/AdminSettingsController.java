@@ -32,21 +32,22 @@ public class AdminSettingsController {
 		this.settings = settings;
 	}
 
+	/** The values set for {@code role} (e.g. ROLE_TRADER); empty where nothing is set yet. */
 	@GetMapping
-	public List<SettingView> platform(@RequestParam(required = false) List<String> brokers) {
-		return settings.forPlatform(brokers);
+	public List<SettingView> forRole(@RequestParam String role, @RequestParam(required = false) List<String> brokers) {
+		return settings.forRole(role, brokers);
 	}
 
 	@PutMapping("/{key}")
 	public SettingView set(@AuthenticationPrincipal AuthenticatedUser admin, @PathVariable String key,
-			@Valid @RequestBody SetValueRequest request) {
-		return settings.setPlatform(admin.userId(), key, request.scope(), request.value(), request.reason());
+			@RequestParam String role, @Valid @RequestBody SetValueRequest request) {
+		return settings.setForRole(admin.userId(), role, key, request.scope(), request.value(), request.reason());
 	}
 
 	@DeleteMapping("/{key}")
 	public SettingView reset(@AuthenticationPrincipal AuthenticatedUser admin, @PathVariable String key,
-			@RequestParam(required = false) String scope) {
-		return settings.clearPlatform(admin.userId(), key, scope, null);
+			@RequestParam String role, @RequestParam(required = false) String scope) {
+		return settings.clearForRole(admin.userId(), role, key, scope, null);
 	}
 
 	@PutMapping("/{key}/overridable")
@@ -56,7 +57,7 @@ public class AdminSettingsController {
 	}
 
 	@GetMapping("/history")
-	public List<HistoryEntry> history(@RequestParam(required = false) String key) {
-		return settings.platformHistory(key);
+	public List<HistoryEntry> history(@RequestParam String role, @RequestParam(required = false) String key) {
+		return settings.roleHistory(role, key);
 	}
 }

@@ -48,7 +48,8 @@ class OrderStatusTest {
 
 	@Test
 	void anOrderRefusesAnIllegalMoveAndChangesNothing() {
-		BrokerOrder order = BrokerOrder.pending(plan(), OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null, NOW);
+		BrokerOrder order = BrokerOrder.pending(plan(), OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null,
+				com.algotrade.orderservice.broker.OrderOptions.regular(com.algotrade.orderservice.broker.Product.CNC), NOW);
 		assertThat(order.moveTo(OrderStatus.FILLED, new BigDecimal("100"), "COMPLETE", null, NOW)).isTrue();
 
 		assertThat(order.moveTo(OrderStatus.OPEN, null, "OPEN", "late", NOW)).isFalse();
@@ -98,6 +99,6 @@ class OrderStatusTest {
 
 	private static PlanRequest request() {
 		return new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET, null, new BigDecimal("98"),
-				new BigDecimal("104"), 10, "a reason here");
+				new BigDecimal("104"), 10);
 	}
 }

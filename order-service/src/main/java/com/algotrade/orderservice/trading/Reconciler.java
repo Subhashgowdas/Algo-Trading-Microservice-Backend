@@ -13,6 +13,8 @@ import org.springframework.data.domain.Limit;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import com.algotrade.orderservice.config.GttProperties;
+
 /**
  * Keeps our order book in step with the brokers'.
  * <ul>
@@ -21,6 +23,11 @@ import org.springframework.stereotype.Component;
  *       found, it was never sent.</li>
  *   <li><b>Every second</b>, UNKNOWN orders whose next lookup is due (2, 5, 15, 30 s after
  *       sending), sends abandoned for 30 s, and cancels not confirmed after 5 s.</li>
+ *   <li><b>GTTs</b>: an active one is read every few seconds (it may have fired or ended); one
+ *       whose send had no answer is looked for; a stop that a GTT placed and that has not filled in
+ *       time is cancelled and the position closed at market.</li>
+ *   <li><b>Conversions</b>: one sent with no answer is settled from the broker's positions (2, 5,
+ *       15, 30 s after sending); on start-up, one not sent yet goes on.</li>
  * </ul>
  */
 @Component
@@ -32,11 +39,20 @@ public class Reconciler {
 
 	private final OrderManager manager;
 	private final BrokerOrderRepository orders;
+	private final OrderChangeRepository changes;
+	private final GttTriggerRepository gtts;
+	private final TradePlanRepository plans;
+	private final GttProperties gttSettings;
 	private final Clock clock;
 
-	public Reconciler(OrderManager manager, BrokerOrderRepository orders, Clock clock) {
+	public Reconciler(OrderManager manager, BrokerOrderRepository orders, OrderChangeRepository changes,
+			GttTriggerRepository gtts, TradePlanRepository plans, GttProperties gttSettings, Clock clock) {
+		this.plans = plans;
 		this.manager = manager;
 		this.orders = orders;
+		this.changes = changes;
+		this.gtts = gtts;
+		this.gttSettings = gttSettings;
 		this.clock = clock;
 	}
 
@@ -45,6 +61,17 @@ public class Reconciler {
 		List<Long> unsettled = orders.unsettled();
 		for (Long id : unsettled) {
 			manager.lookup(id, true);
+		}
+		List<Long> changing = changes.unsettled();
+		for (Long id : changing) {
+			manager.verifyChange(id);
+		}
+		for (Long id : gtts.live()) {
+			manager.checkGtt(id);
+		}
+		for (Long id : plans.converting()) {
+			manager.verifyConvert(id, true);
+			manager.resumeConvert(id);
 		}
 		manager.markReady();
 		if (!unsettled.isEmpty()) {
@@ -63,6 +90,18 @@ public class Reconciler {
 		}
 		for (Long id : orders.cancelsUnconfirmed(now.minus(CANCEL_CONFIRM), BATCH)) {
 			manager.lookup(id, false);
+		}
+		for (Long id : changes.dueForCheck(now, BATCH)) {
+			manager.verifyChange(id);
+		}
+		for (Long id : gtts.dueForCheck(now, BATCH)) {
+			manager.checkGtt(id);
+		}
+		for (Long id : orders.gttStopsUnfilled(now.minus(gttSettings.stopFillWait()), BATCH)) {
+			manager.gttStopOverdue(id);
+		}
+		for (Long id : plans.convertsDue(now, BATCH)) {
+			manager.verifyConvert(id, false);
 		}
 	}
 }

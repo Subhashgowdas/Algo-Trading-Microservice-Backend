@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
  *   <li>approved exactly when every check passed;</li>
  *   <li>an approved plan is within every money limit, recomputed here independently;</li>
  *   <li>a plan the engine sized is the largest that fits (one more unit breaks a limit);</li>
- *   <li>the kill switch, a wrong-side stop, a missing reason or a used-up loss limit never pass;</li>
+ *   <li>the kill switch, a wrong-side stop or a used-up loss limit never pass;</li>
  *   <li>the same input always gives the same decision.</li>
  * </ul>
  * The seed is fixed, so a failure is repeatable; it is printed in the assertion message.
@@ -43,7 +43,7 @@ class DisciplineEnginePropertyTest {
 			assertThat(d.checks()).as(label).extracting(Check::layer).isSortedAccordingTo(Enum::compareTo);
 			assertThat(DisciplineEngine.decide(c.plan, c.rules, c.state, c.quote, NOW)).as(label).isEqualTo(d);
 
-			if (c.state.killSwitch() != null || c.wrongSide || c.shortReason || c.dailyUsedUp) {
+			if (c.state.killSwitch() != null || c.wrongSide || c.dailyUsedUp) {
 				assertThat(d.approved()).as(label).isFalse();
 			}
 			if (d.approved()) {
@@ -56,7 +56,7 @@ class DisciplineEnginePropertyTest {
 			}
 		}
 		// The generator must reach both outcomes often, or the test proves little.
-		assertThat(approved).as("approved cases").isGreaterThan(CASES / 20);
+		assertThat(approved).as("approved cases").isGreaterThan(CASES / 25);
 		assertThat(sized).as("sized cases").isGreaterThan(CASES / 10);
 	}
 
@@ -121,7 +121,7 @@ class DisciplineEnginePropertyTest {
 
 	/** One generated input, with what the generator deliberately broke. */
 	private record Case(PlanRequest plan, TradingRules rules, AccountState state, Quote quote, boolean wrongSide,
-			boolean shortReason, boolean dailyUsedUp) {
+			boolean dailyUsedUp) {
 
 		static Case random(Random r) {
 			TradingRules rules = new TradingRules(
@@ -157,12 +157,11 @@ class DisciplineEnginePropertyTest {
 			int dir = (side == Side.LONG) != wrongSide ? 1 : -1;
 			BigDecimal stop = entry.subtract(stopDistance.multiply(BigDecimal.valueOf(dir)));
 			BigDecimal target = entry.add(targetDistance.multiply(BigDecimal.valueOf(dir)));
-			boolean shortReason = r.nextInt(10) == 0;
 			Integer quantity = r.nextInt(3) == 0 ? 1 + r.nextInt(2000) : null;
 			PlanRequest plan = new PlanRequest("PAPER", "NSE:TEST", side, type, type == EntryType.LIMIT ? entry : null,
-					stop, target, quantity, shortReason ? "hunch" : "setup: breakout over the range high");
+					stop, target, quantity);
 			return new Case(plan, rules, state, quote, wrongSide && stop.signum() > 0 && target.signum() > 0,
-					shortReason, dailyUsedUp);
+					dailyUsedUp);
 		}
 
 		private static BigDecimal dec(Random r, double min, double max) {

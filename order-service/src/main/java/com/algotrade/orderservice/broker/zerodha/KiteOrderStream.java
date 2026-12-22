@@ -218,9 +218,7 @@ public class KiteOrderStream {
 			log.warn("Kite stream for user {}: order message not understood: {}", userId, e.getMessage());
 			return;
 		}
-		if (report.tag() == null) {
-			return; // not one of ours (placed on Kite directly)
-		}
+		// Untagged too: an order a GTT placed carries no tag; the order manager knows it by its id.
 		hand(userId, report);
 	}
 
@@ -236,8 +234,11 @@ public class KiteOrderStream {
 		link.pollNow = false;
 		Map<String, BrokerOrder> byTag = theirs.stream()
 				.collect(Collectors.toMap(BrokerOrder::getTag, Function.identity(), (a, b) -> a));
+		Map<String, BrokerOrder> byId = theirs.stream().filter(o -> o.getBrokerOrderId() != null)
+				.collect(Collectors.toMap(BrokerOrder::getBrokerOrderId, Function.identity(), (a, b) -> a));
 		for (BrokerOrderReport report : book) {
-			BrokerOrder ours = report.tag() == null ? null : byTag.get(report.tag());
+			BrokerOrder ours = report.tag() != null ? byTag.get(report.tag())
+					: report.brokerOrderId() == null ? null : byId.get(report.brokerOrderId());
 			// Orders still being sent or looked up are the reconciler's; here: news about open ones.
 			if (ours != null && ours.getStatus() == OrderStatus.OPEN && report.status() != OrderStatus.OPEN) {
 				hand(userId, report);

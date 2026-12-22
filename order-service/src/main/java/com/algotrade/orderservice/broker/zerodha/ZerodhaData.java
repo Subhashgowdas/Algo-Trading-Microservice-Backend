@@ -4,13 +4,23 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.algotrade.orderservice.broker.BrokerData;
+import com.algotrade.orderservice.broker.MarginOrder;
+import com.algotrade.orderservice.broker.BasketMargin;
+
 import com.algotrade.orderservice.broker.BrokerDataException;
+import com.algotrade.orderservice.broker.BrokerHolding;
+import com.algotrade.orderservice.broker.BrokerPosition;
+import com.algotrade.orderservice.broker.Product;
 import com.algotrade.orderservice.broker.BrokerDataException.Reason;
+import com.algotrade.orderservice.broker.DayQuote;
 import com.algotrade.orderservice.broker.zerodha.KiteClient.Reply;
 import com.algotrade.orderservice.discipline.Quote;
 
@@ -24,6 +34,10 @@ import tools.jackson.databind.JsonNode;
  *       asks the engine as the trader types.</li>
  *   <li>Funds: {@code GET /user/margins/equity} (MCX: {@code commodity}), the segment's {@code net}:
  *       what is free after everything already used. Kept for {@link #FUNDS_FOR}.</li>
+ *   <li>Day quotes: {@code GET /quote/ohlc?i=..&i=..}, last price and {@code ohlc.close} (the previous
+ *       day's close), all instruments in one request. Kept for {@link #DAY_QUOTE_FOR}, and never asked
+ *       more than once a second: the watchlist polls every 2 s. When Kite does not answer, what was
+ *       read in the last {@link #DAY_QUOTE_STALE_FOR} is given instead.</li>
  * </ul>
  * No session, or one Kite refuses: NOT_LOGGED_IN. Anything else that is not a clear answer:
  * UNAVAILABLE. Never a made-up number.
@@ -32,6 +46,13 @@ public class ZerodhaData implements BrokerData {
 
 	static final Duration QUOTE_FOR = Duration.ofSeconds(1);
 	static final Duration FUNDS_FOR = Duration.ofSeconds(2);
+	static final Duration DAY_QUOTE_FOR = Duration.ofSeconds(2);
+	static final Duration DAY_QUOTE_STALE_FOR = Duration.ofSeconds(30);
+	/** Positions and holdings are read at most this often per user (the screen polls them). */
+	static final Duration PORTFOLIO_FOR = Duration.ofSeconds(3);
+	static final Duration DAY_QUOTE_GAP = Duration.ofSeconds(1);
+	/** Kite answers up to 1000 instruments per call; the watchlist asks far fewer. */
+	static final int DAY_QUOTE_BATCH = 500;
 
 	private record Kept<T>(T value, Instant until) {}
 
@@ -40,6 +61,11 @@ public class ZerodhaData implements BrokerData {
 	private final Clock clock;
 	private final Map<String, Kept<Optional<Quote>>> quotes = new ConcurrentHashMap<>();
 	private final Map<String, Kept<BigDecimal>> funds = new ConcurrentHashMap<>();
+	private final Map<Long, Kept<List<BrokerPosition>>> positions = new ConcurrentHashMap<>();
+	private final Map<Long, Kept<List<BrokerHolding>>> holdings = new ConcurrentHashMap<>();
+	/** Per instrument; an empty value: Kite does not know it. */
+	private final Map<String, Kept<Optional<DayQuote>>> dayQuotes = new ConcurrentHashMap<>();
+	private Instant lastDayQuoteCall = Instant.EPOCH;
 
 	public ZerodhaData(ZerodhaProperties properties, KiteSessions sessions, Clock clock) {
 		this.kite = new KiteClient(properties);
@@ -90,6 +116,176 @@ public class ZerodhaData implements BrokerData {
 		BigDecimal value = new BigDecimal(net.asString());
 		funds.put(key, new Kept<>(value, now.plus(FUNDS_FOR)));
 		return value;
+	}
+
+	@Override
+	public synchronized Map<String, DayQuote> dayQuotes(long userId, Collection<String> instruments) {
+		Instant now = clock.instant();
+		List<String> missing = instruments.stream().distinct().filter(i -> {
+			Kept<Optional<DayQuote>> kept = dayQuotes.get(i);
+			return kept == null || !now.isBefore(kept.until());
+		}).toList();
+		boolean tooSoon = now.isBefore(lastDayQuoteCall.plus(DAY_QUOTE_GAP));
+		if (!missing.isEmpty() && !(tooSoon && allKept(missing, now))) {
+			lastDayQuoteCall = now;
+			try {
+				for (int from = 0; from < missing.size(); from += DAY_QUOTE_BATCH) {
+					List<String> batch = missing.subList(from, Math.min(missing.size(), from + DAY_QUOTE_BATCH));
+					JsonNode data = call(userId, session -> kite.get(session, "/quote/ohlc", "i", batch), "prices");
+					for (String instrument : batch) {
+						dayQuotes.put(instrument, new Kept<>(dayQuote(instrument, data.path(instrument), now),
+								now.plus(DAY_QUOTE_FOR)));
+					}
+				}
+			} catch (BrokerDataException e) {
+				if (e.reason() != Reason.UNAVAILABLE || !allKept(missing, now)) {
+					throw e;
+				}
+			}
+		}
+		Map<String, DayQuote> result = new LinkedHashMap<>();
+		for (String instrument : instruments) {
+			Kept<Optional<DayQuote>> kept = dayQuotes.get(instrument);
+			if (kept != null) {
+				kept.value().ifPresent(q -> result.put(instrument, q));
+			}
+		}
+		return result;
+	}
+
+	/** Every one of them read from Kite in the last {@link #DAY_QUOTE_STALE_FOR}. */
+	private boolean allKept(List<String> instruments, Instant now) {
+		return instruments.stream().allMatch(i -> {
+			Kept<Optional<DayQuote>> kept = dayQuotes.get(i);
+			return kept != null && now.isBefore(kept.until().minus(DAY_QUOTE_FOR).plus(DAY_QUOTE_STALE_FOR));
+		});
+	}
+
+	private static Optional<DayQuote> dayQuote(String instrument, JsonNode entry, Instant now) {
+		if (!entry.isObject()) {
+			return Optional.empty();
+		}
+		BigDecimal last = positive(entry.path("last_price"));
+		if (last == null) {
+			return Optional.empty();
+		}
+		return Optional.of(new DayQuote(instrument, last, positive(entry.path("ohlc").path("close")), now));
+	}
+
+	/** {@code GET /portfolio/positions}: the net positions of the day (open, carried, or closed today). */
+	@Override
+	public List<BrokerPosition> positions(long userId) {
+		Instant now = clock.instant();
+		Kept<List<BrokerPosition>> kept = positions.get(userId);
+		if (kept != null && now.isBefore(kept.until())) {
+			return kept.value();
+		}
+		JsonNode net = call(userId, session -> kite.get(session, "/portfolio/positions"), "positions").path("net");
+		List<BrokerPosition> found = new java.util.ArrayList<>();
+		for (JsonNode p : net) {
+			Product product = product(KiteClient.text(p.path("product")));
+			String instrument = instrument(p);
+			if (product == null || instrument == null) {
+				continue; // a product AlgoTrade does not trade (cover, bracket)
+			}
+			found.add(new BrokerPosition(instrument, product, p.path("quantity").asInt(), decimal(p.path("average_price")),
+					decimal(p.path("last_price")), decimal(p.path("pnl")), p.path("overnight_quantity").asInt() != 0));
+		}
+		List<BrokerPosition> value = List.copyOf(found);
+		positions.put(userId, new Kept<>(value, now.plus(PORTFOLIO_FOR)));
+		return value;
+	}
+
+	/**
+	 * {@code POST /margins/basket?consider_positions=true&mode=compact}: the orders priced together,
+	 * with the open positions counted (a new leg that hedges one needs less). {@code initial} is
+	 * without the hedge benefit, {@code final} with it.
+	 */
+	@Override
+	public Optional<BasketMargin> basketMargin(long userId, List<MarginOrder> orders) {
+		if (orders.isEmpty()) {
+			return Optional.of(new BasketMargin(BigDecimal.ZERO, BigDecimal.ZERO, List.of()));
+		}
+		List<Map<String, Object>> body = new java.util.ArrayList<>();
+		for (MarginOrder o : orders) {
+			int colon = o.instrument().indexOf(':');
+			if (colon <= 0) {
+				throw new BrokerDataException(Reason.UNAVAILABLE, "Not an instrument: " + o.instrument());
+			}
+			Map<String, Object> order = new java.util.LinkedHashMap<>();
+			order.put("exchange", o.instrument().substring(0, colon));
+			order.put("tradingsymbol", o.instrument().substring(colon + 1));
+			order.put("transaction_type", o.side().name());
+			order.put("variety", "regular");
+			order.put("product", o.product().name());
+			order.put("order_type", switch (o.type()) {
+				case SL_M -> "SL-M";
+				default -> o.type().name();
+			});
+			order.put("quantity", o.quantity());
+			order.put("price", o.price() == null ? 0 : o.price());
+			order.put("trigger_price", o.triggerPrice() == null ? 0 : o.triggerPrice());
+			body.add(order);
+		}
+		JsonNode data = call(userId,
+				session -> kite.postJson(session, "/margins/basket?consider_positions=true&mode=compact", body),
+				"basket margin");
+		BigDecimal separate = decimal(data.path("initial").path("total"));
+		BigDecimal combined = decimal(data.path("final").path("total"));
+		if (separate == null || combined == null) {
+			throw new BrokerDataException(Reason.UNAVAILABLE, "Zerodha's basket margin could not be read.");
+		}
+		List<BigDecimal> each = new java.util.ArrayList<>();
+		for (JsonNode o : data.path("orders")) {
+			BigDecimal total = decimal(o.path("total"));
+			each.add(total == null ? BigDecimal.ZERO : total);
+		}
+		return Optional.of(new BasketMargin(separate, combined, List.copyOf(each)));
+	}
+
+	/** {@code GET /portfolio/holdings}: shares in the demat account, and those bought awaiting delivery. */
+	@Override
+	public List<BrokerHolding> holdings(long userId) {
+		Instant now = clock.instant();
+		Kept<List<BrokerHolding>> kept = holdings.get(userId);
+		if (kept != null && now.isBefore(kept.until())) {
+			return kept.value();
+		}
+		JsonNode data = call(userId, session -> kite.get(session, "/portfolio/holdings"), "holdings");
+		List<BrokerHolding> found = new java.util.ArrayList<>();
+		for (JsonNode h : data) {
+			String instrument = instrument(h);
+			if (instrument == null) {
+				continue;
+			}
+			found.add(new BrokerHolding(instrument, h.path("quantity").asInt(), h.path("t1_quantity").asInt(),
+					decimal(h.path("average_price")), decimal(h.path("last_price")), decimal(h.path("pnl")),
+					decimal(h.path("day_change_percentage"))));
+		}
+		List<BrokerHolding> value = List.copyOf(found);
+		holdings.put(userId, new Kept<>(value, now.plus(PORTFOLIO_FOR)));
+		return value;
+	}
+
+	private static String instrument(JsonNode node) {
+		String exchange = KiteClient.text(node.path("exchange"));
+		String symbol = KiteClient.text(node.path("tradingsymbol"));
+		return exchange == null || symbol == null ? null : exchange + ":" + symbol;
+	}
+
+	static Product product(String kite) {
+		if (kite == null) {
+			return null;
+		}
+		try {
+			return Product.valueOf(kite.trim().toUpperCase(java.util.Locale.ROOT));
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
+	}
+
+	private static BigDecimal decimal(JsonNode node) {
+		return node.isNumber() ? new BigDecimal(node.asString()) : null;
 	}
 
 	private JsonNode call(long userId, java.util.function.Function<KiteSession, Reply> request, String what) {

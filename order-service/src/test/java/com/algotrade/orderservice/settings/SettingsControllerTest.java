@@ -20,6 +20,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -71,11 +72,11 @@ class SettingsControllerTest {
 
 	@Test
 	void anyTraderCanReadTheirSettings() throws Exception {
-		when(settings.forTrader(eq(7L), any())).thenReturn(List.of());
+		when(settings.forTrader(eq(7L), any(), any())).thenReturn(List.of());
 
 		mockMvc.perform(get("/api/settings/me?brokers=ZERODHA,FYERS").header("Authorization", token("profile")))
 				.andExpect(status().isOk());
-		verify(settings).forTrader(7L, List.of("ZERODHA", "FYERS"));
+		verify(settings).forTrader(7L, Set.of("ROLE_TRADER"), List.of("ZERODHA", "FYERS"));
 	}
 
 	@Test
@@ -83,28 +84,29 @@ class SettingsControllerTest {
 		mockMvc.perform(put("/api/settings/me/risk.perTrade.percent").header("Authorization", token("profile"))
 				.contentType(MediaType.APPLICATION_JSON).content("{\"value\":\"1\"}"))
 				.andExpect(status().isForbidden());
-		verify(settings, never()).setOwn(anyLong(), anyString(), any(), anyString(), any());
+		verify(settings, never()).setOwn(anyLong(), any(), anyString(), any(), anyString(), any());
 
 		mockMvc.perform(put("/api/settings/me/risk.perTrade.percent").header("Authorization", token("profile settings:own"))
 				.contentType(MediaType.APPLICATION_JSON).content("{\"value\":\"1\",\"userId\":99}"))
 				.andExpect(status().isOk());
-		verify(settings).setOwn(eq(7L), eq("risk.perTrade.percent"), isNull(), eq("1"), isNull());
+		verify(settings).setOwn(eq(7L), eq(Set.of("ROLE_TRADER")), eq("risk.perTrade.percent"), isNull(), eq("1"), isNull());
 	}
 
 	@Test
-	void platformDefaultsNeedSettingsDefaultsEvenToRead() throws Exception {
-		mockMvc.perform(get("/api/admin/settings").header("Authorization", token("profile settings:own")))
+	void roleDefaultsNeedSettingsDefaultsEvenToRead() throws Exception {
+		mockMvc.perform(get("/api/admin/settings?role=ROLE_TRADER").header("Authorization", token("profile settings:own")))
 				.andExpect(status().isForbidden());
-		mockMvc.perform(get("/api/admin/settings").header("Authorization", token("profile settings:defaults")))
+		mockMvc.perform(get("/api/admin/settings?role=ROLE_TRADER").header("Authorization", token("profile settings:defaults")))
 				.andExpect(status().isOk());
+		verify(settings).forRole("ROLE_TRADER", null);
 	}
 
 	@Test
 	void refusalsCarryTheirCode() throws Exception {
-		when(settings.setPlatform(anyLong(), anyString(), any(), anyString(), any()))
+		when(settings.setForRole(anyLong(), anyString(), anyString(), any(), anyString(), any()))
 				.thenThrow(SettingsException.invalid("OUTSIDE_GUARD_RAIL", "too low"));
 
-		mockMvc.perform(put("/api/admin/settings/risk.perTrade.percent")
+		mockMvc.perform(put("/api/admin/settings/risk.perTrade.percent?role=ROLE_TRADER")
 				.header("Authorization", token("profile settings:defaults"))
 				.contentType(MediaType.APPLICATION_JSON).content("{\"value\":\"0.5\"}"))
 				.andExpect(status().isBadRequest())

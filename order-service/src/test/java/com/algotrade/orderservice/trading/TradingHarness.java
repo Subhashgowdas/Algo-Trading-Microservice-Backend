@@ -25,7 +25,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.algotrade.orderservice.broker.BrokerAdapter;
 import com.algotrade.orderservice.broker.Brokers;
+import com.algotrade.orderservice.broker.EntryChoices;
 import com.algotrade.orderservice.broker.OrderUpdateListener;
+import com.algotrade.orderservice.config.GttProperties;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.PlanRequest;
@@ -50,6 +52,8 @@ public class TradingHarness {
 	public final MutableClock clock = new MutableClock(Instant.parse("2026-12-17T05:00:00Z"), ZoneId.of("Asia/Kolkata"));
 	public final List<TradePlan> plans = new ArrayList<>();
 	public final List<BrokerOrder> orders = new ArrayList<>();
+	public final List<OrderChange> changes = new ArrayList<>();
+	public final List<GttTrigger> gtts = new ArrayList<>();
 	public final List<OrderEvent> events = new ArrayList<>();
 	public final List<PaperOrder> paperBook = new ArrayList<>();
 	public final PaperPriceBook prices = new PaperPriceBook(clock);
@@ -79,8 +83,8 @@ public class TradingHarness {
 
 		List<BrokerAdapter> adapters = new ArrayList<>(List.of(others));
 		adapters.add(paper);
-		manager = new OrderManager(new Brokers(adapters), planRepository(), orderRepository(), accounts, journal, clock,
-				transactions);
+		manager = new OrderManager(new Brokers(adapters), planRepository(), orderRepository(), changeRepository(),
+				gttRepository(), GttProperties.defaults(), accounts, journal, clock, transactions);
 		when(listener.getObject()).thenReturn(manager);
 		manager.markReady();
 	}
@@ -90,12 +94,36 @@ public class TradingHarness {
 	/** Submits an approved plan of {@code quantity} at {@code entry} (the engine's decision is given). */
 	public long submit(String broker, Side side, EntryType type, String entry, String stop, String target, int quantity,
 			String clientKey) {
+		return submit(broker, side, type, entry, stop, target, quantity, clientKey, EntryChoices.NONE);
+	}
+
+	/** The same, with the entry's product, variety and validity as chosen (null: regular CNC for the day). */
+	public long submit(String broker, Side side, EntryType type, String entry, String stop, String target, int quantity,
+			String clientKey, EntryChoices choices) {
 		PlanRequest request = new PlanRequest(broker, "NSE:INFY", side, type,
 				type == EntryType.LIMIT ? new BigDecimal(entry) : null, new BigDecimal(stop), new BigDecimal(target),
-				quantity, "a reason here");
+				quantity, choices);
 		BigDecimal risk = new BigDecimal(entry).subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
-		return manager.submit(USER, request, clientKey,
+		return manager.submit(USER, request, clientKey, new BigDecimal(entry), new BigDecimal("0.05"),
 				a -> new Decision(true, quantity, new BigDecimal(entry), risk, List.of()));
+	}
+
+	/** The same, judged at {@code last} (a GTT entry is sent with the last price). */
+	public long submitAt(String last, String broker, Side side, String entry, String stop, String target, int quantity,
+			EntryChoices choices) {
+		PlanRequest request = new PlanRequest(broker, "NSE:INFY", side, EntryType.LIMIT, new BigDecimal(entry),
+				new BigDecimal(stop), new BigDecimal(target), quantity, choices);
+		BigDecimal risk = new BigDecimal(entry).subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
+		return manager.submit(USER, request, null, new BigDecimal(last), new BigDecimal("0.05"),
+				a -> new Decision(true, quantity, new BigDecimal(entry), risk, List.of()));
+	}
+
+	public List<GttTrigger> gttsOf(long planId) {
+		return gtts.stream().filter(g -> g.getPlanId() == planId).toList();
+	}
+
+	public GttTrigger gtt(long planId, GttTrigger.Role role) {
+		return gttsOf(planId).stream().filter(g -> g.getRole() == role).reduce((a, b) -> b).orElseThrow();
 	}
 
 	/** Sets the paper price, which fills what it reaches. */
@@ -149,6 +177,41 @@ public class TradingHarness {
 				.filter(p -> p.getStatus() == call.getArgument(1)).toList());
 		when(repo.findByStatus(any())).thenAnswer(call -> plans.stream()
 				.filter(p -> p.getStatus() == call.getArgument(0)).toList());
+		when(repo.findByProductAndStatusIn(any(), any())).thenAnswer(call -> plans.stream()
+				.filter(p -> p.getProduct() == call.getArgument(0)
+						&& ((java.util.Collection<?>) call.getArgument(1)).contains(p.getStatus()))
+				.toList());
+		return repo;
+	}
+
+	/** Asks for new prices, with a review that passes (the engine's rules are tested on their own). */
+	public void change(long planId, String entry, String stop, String target, String clientKey) {
+		manager.change(USER, planId, entry == null ? null : new BigDecimal(entry), stop == null ? null : new BigDecimal(stop),
+				target == null ? null : new BigDecimal(target), clientKey, plan -> List.of());
+	}
+
+	public List<OrderChange> changesOf(long planId) {
+		return changes.stream().filter(c -> c.getPlanId() == planId).toList();
+	}
+
+	private OrderChangeRepository changeRepository() {
+		OrderChangeRepository repo = mock(OrderChangeRepository.class);
+		when(repo.save(any(OrderChange.class))).thenAnswer(call -> saved(changes, call.getArgument(0)));
+		when(repo.findById(anyLong())).thenAnswer(call -> find(changes, call.getArgument(0)));
+		when(repo.userIdOf(anyLong())).thenAnswer(call -> find(changes, call.getArgument(0)).map(OrderChange::getUserId));
+		when(repo.findByUserIdAndClientKey(anyLong(), anyString())).thenAnswer(call -> changes.stream()
+				.filter(c -> c.getUserId() == (long) call.getArgument(0) && c.getClientKey().equals(call.getArgument(1)))
+				.toList());
+		when(repo.findByPlanIdAndStateIn(anyLong(), any())).thenAnswer(call -> {
+			Collection<OrderChange.State> states = call.getArgument(1);
+			return changes.stream().filter(c -> c.getPlanId() == (long) call.getArgument(0) && states.contains(c.getState()))
+					.toList();
+		});
+		when(repo.findByOrderIdAndStateIn(anyLong(), any())).thenAnswer(call -> {
+			Collection<OrderChange.State> states = call.getArgument(1);
+			return changes.stream().filter(c -> c.getOrderId() == (long) call.getArgument(0) && states.contains(c.getState()))
+					.toList();
+		});
 		return repo;
 	}
 
@@ -160,6 +223,9 @@ public class TradingHarness {
 		when(repo.findByTag(anyString())).thenAnswer(call -> orders.stream()
 				.filter(o -> o.getTag().equals(call.getArgument(0))).findFirst());
 		when(repo.findByPlanIdOrderById(anyLong())).thenAnswer(call -> ordersOf(call.getArgument(0)));
+		when(repo.findFirstByBrokerCodeAndBrokerOrderId(anyString(), anyString())).thenAnswer(call -> orders.stream()
+				.filter(o -> o.getBrokerCode().equals(call.getArgument(0))
+						&& call.getArgument(1).equals(o.getBrokerOrderId())).findFirst());
 		when(repo.findByPlanIdAndStatusIn(anyLong(), any())).thenAnswer(call -> {
 			Collection<OrderStatus> statuses = call.getArgument(1);
 			return ordersOf(call.getArgument(0)).stream().filter(o -> statuses.contains(o.getStatus())).toList();
@@ -168,6 +234,23 @@ public class TradingHarness {
 			Collection<OrderStatus> statuses = call.getArgument(1);
 			return orders.stream().filter(o -> o.getBrokerCode().equals(call.getArgument(0))
 					&& statuses.contains(o.getStatus())).toList();
+		});
+		return repo;
+	}
+
+	private GttTriggerRepository gttRepository() {
+		GttTriggerRepository repo = mock(GttTriggerRepository.class);
+		when(repo.save(any(GttTrigger.class))).thenAnswer(call -> saved(gtts, call.getArgument(0)));
+		when(repo.findById(anyLong())).thenAnswer(call -> find(gtts, call.getArgument(0)));
+		when(repo.userIdOf(anyLong())).thenAnswer(call -> find(gtts, call.getArgument(0)).map(GttTrigger::getUserId));
+		when(repo.findByPlanIdOrderById(anyLong())).thenAnswer(call -> gttsOf(call.getArgument(0)));
+		when(repo.findByPlanIdAndStateIn(anyLong(), any())).thenAnswer(call -> {
+			Collection<GttTrigger.State> states = call.getArgument(1);
+			return gttsOf(call.getArgument(0)).stream().filter(g -> states.contains(g.getState())).toList();
+		});
+		when(repo.findByUserIdAndStateIn(anyLong(), any())).thenAnswer(call -> {
+			Collection<GttTrigger.State> states = call.getArgument(1);
+			return gtts.stream().filter(g -> states.contains(g.getState())).toList();
 		});
 		return repo;
 	}

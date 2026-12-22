@@ -112,6 +112,6 @@ class AccountStateServiceTest {
 
 	private static PlanRequest request(String broker, String instrument) {
 		return new PlanRequest(broker, instrument, Side.LONG, EntryType.MARKET, null, new BigDecimal("98"),
-				new BigDecimal("104"), 100, "a reason here");
+				new BigDecimal("104"), 100);
 	}
 }

@@ -1,6 +1,6 @@
 package com.algotrade.orderservice.settings;
 
-/** Where a resolved value came from: the trader, the platform default, or the product's default. */
+/** Where a resolved value came from: the trader's own value, or the admin's value for one of their roles. */
 public enum Source {
-	USER, PLATFORM, DEFAULT
+	USER, ROLE
 }

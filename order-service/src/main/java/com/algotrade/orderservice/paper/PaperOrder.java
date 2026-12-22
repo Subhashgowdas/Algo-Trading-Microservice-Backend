@@ -100,7 +100,8 @@ public class PaperOrder {
 	/**
 	 * The price this order fills at if the last price is {@code last}, or null if it does not fill:
 	 * MARKET at the last price; LIMIT at its limit once reached (never better); SL_M at the last
-	 * price once the trigger is crossed, so a gap past a stop loses more, as in the market.
+	 * price once the trigger is crossed, so a gap past a stop loses more, as in the market; SL once the
+	 * trigger is crossed, at the last price if it is no worse than the limit (a gap past it does not fill).
 	 */
 	BigDecimal fillPriceAt(BigDecimal last) {
 		return switch (type) {
@@ -108,6 +109,10 @@ public class PaperOrder {
 			case LIMIT -> switch (side) {
 				case BUY -> last.compareTo(limitPrice) <= 0 ? limitPrice : null;
 				case SELL -> last.compareTo(limitPrice) >= 0 ? limitPrice : null;
+			};
+			case SL -> switch (side) {
+				case SELL -> last.compareTo(triggerPrice) <= 0 && last.compareTo(limitPrice) >= 0 ? last : null;
+				case BUY -> last.compareTo(triggerPrice) >= 0 && last.compareTo(limitPrice) <= 0 ? last : null;
 			};
 			case SL_M -> switch (side) {
 				case SELL -> last.compareTo(triggerPrice) <= 0 ? last : null;
@@ -119,6 +124,17 @@ public class PaperOrder {
 	void filled(BigDecimal price, Instant now) {
 		status = Status.FILLED;
 		fillPrice = price;
+		updatedAt = now;
+	}
+
+	/** New prices for an open order (a change, as at a broker). */
+	void repriced(BigDecimal limit, BigDecimal trigger, Instant now) {
+		if (limit != null) {
+			limitPrice = limit;
+		}
+		if (trigger != null) {
+			triggerPrice = trigger;
+		}
 		updatedAt = now;
 	}
 

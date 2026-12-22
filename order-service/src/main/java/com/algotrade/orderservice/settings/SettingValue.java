@@ -39,6 +39,10 @@ public class SettingValue {
 	@Column(name = "user_id")
 	private Long userId;
 
+	/** ROLE rows: the role the admin set it for, e.g. ROLE_TRADER. */
+	@Column(name = "role_code", length = 50)
+	private String roleCode;
+
 	@Column(name = "setting_key", nullable = false, length = 80)
 	private String settingKey;
 
@@ -60,10 +64,11 @@ public class SettingValue {
 	@Column(name = "created_at", nullable = false)
 	private Instant createdAt;
 
-	private SettingValue(OwnerType ownerType, Long userId, String settingKey, String scopeKey, String value,
+	private SettingValue(OwnerType ownerType, Long userId, String roleCode, String settingKey, String scopeKey, String value,
 			Instant effectiveFrom, long changedBy, String reason, Instant createdAt) {
 		this.ownerType = ownerType;
 		this.userId = userId;
+		this.roleCode = roleCode;
 		this.settingKey = settingKey;
 		this.scopeKey = scopeKey;
 		this.value = value;
@@ -73,13 +78,13 @@ public class SettingValue {
 		this.createdAt = createdAt;
 	}
 
-	public static SettingValue platform(String key, String scope, String value, Instant effectiveFrom, long adminId,
-			String reason, Instant now) {
-		return new SettingValue(OwnerType.PLATFORM, null, key, scope, value, effectiveFrom, adminId, reason, now);
+	public static SettingValue role(String roleCode, String key, String scope, String value, Instant effectiveFrom,
+			long adminId, String reason, Instant now) {
+		return new SettingValue(OwnerType.ROLE, null, roleCode, key, scope, value, effectiveFrom, adminId, reason, now);
 	}
 
 	public static SettingValue user(long userId, String key, String scope, String value, Instant effectiveFrom,
 			String reason, Instant now) {
-		return new SettingValue(OwnerType.USER, userId, key, scope, value, effectiveFrom, userId, reason, now);
+		return new SettingValue(OwnerType.USER, userId, null, key, scope, value, effectiveFrom, userId, reason, now);
 	}
 }

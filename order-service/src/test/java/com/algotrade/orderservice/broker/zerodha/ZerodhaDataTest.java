@@ -4,6 +4,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.havingExactly;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.AfterAll;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
 
 import com.algotrade.orderservice.broker.BrokerDataException;
 import com.algotrade.orderservice.broker.BrokerDataException.Reason;
+import com.algotrade.orderservice.broker.DayQuote;
 import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.support.MutableClock;
 import com.algotrade.orderservice.support.WireMocks;
@@ -215,5 +218,66 @@ class ZerodhaDataTest {
 
 		assertThatThrownBy(() -> withBrokenSessions.quote(7, "NSE:INFY")).isInstanceOfSatisfying(
 				BrokerDataException.class, e -> assertThat(e.reason()).isEqualTo(Reason.UNAVAILABLE));
+	}
+
+	// ---------------------------------------------------------------- day quotes (watchlist, index strip)
+
+	static final String OHLC = """
+			{"status":"success","data":{
+			 "NSE:INFY":{"instrument_token":408065,"last_price":1510.5,"ohlc":{"open":1500,"high":1515,"low":1495,"close":1500}},
+			 "NSE:NIFTY 50":{"instrument_token":256265,"last_price":25728.55,"ohlc":{"open":25700,"high":25750,"low":25650,"close":25660.25}}
+			}}""";
+
+	@Test
+	void allDayQuotesComeInOneCallWithThePreviousClose() {
+		kite.stubFor(get(urlPathEqualTo("/quote/ohlc")).willReturn(okJson(OHLC)));
+
+		Map<String, DayQuote> quotes = data.dayQuotes(7, List.of("NSE:INFY", "NSE:NIFTY 50", "NSE:NOSUCHCO"));
+
+		assertThat(quotes).containsOnlyKeys("NSE:INFY", "NSE:NIFTY 50");
+		assertThat(quotes.get("NSE:NIFTY 50")).isEqualTo(new DayQuote("NSE:NIFTY 50", new BigDecimal("25728.55"),
+				new BigDecimal("25660.25"), clock.instant()));
+		kite.verify(1, getRequestedFor(urlPathEqualTo("/quote/ohlc"))
+				.withQueryParam("i", havingExactly("NSE:INFY", "NSE:NIFTY 50", "NSE:NOSUCHCO")));
+	}
+
+	@Test
+	void dayQuotesAreKeptTwoSecondsAndOnlyWhatIsMissingIsAsked() {
+		kite.stubFor(get(urlPathEqualTo("/quote/ohlc")).willReturn(okJson(OHLC)));
+
+		data.dayQuotes(7, List.of("NSE:INFY"));
+		clock.advance(Duration.ofMillis(1500));
+		data.dayQuotes(7, List.of("NSE:INFY"));
+		kite.verify(1, getRequestedFor(urlPathEqualTo("/quote/ohlc")));
+
+		data.dayQuotes(7, List.of("NSE:INFY", "NSE:NIFTY 50"));
+		kite.verify(getRequestedFor(urlPathEqualTo("/quote/ohlc")).withQueryParam("i", havingExactly("NSE:NIFTY 50")));
+		clock.advance(Duration.ofSeconds(1));
+		data.dayQuotes(7, List.of("NSE:INFY", "NSE:NIFTY 50"));
+		kite.verify(3, getRequestedFor(urlPathEqualTo("/quote/ohlc")));
+	}
+
+	@Test
+	void whenKiteDoesNotAnswerTheLastPricesServeForThirtySecondsThenTheReasonIsGiven() {
+		kite.stubFor(get(urlPathEqualTo("/quote/ohlc")).willReturn(okJson(OHLC)));
+		data.dayQuotes(7, List.of("NSE:INFY"));
+		kite.stubFor(get(urlPathEqualTo("/quote/ohlc")).willReturn(aResponse().withStatus(429)
+				.withHeader("Content-Type", "application/json")
+				.withBody("{\"status\":\"error\",\"error_type\":\"NetworkException\",\"message\":\"Too many requests\"}")));
+
+		clock.advance(Duration.ofSeconds(5));
+		assertThat(data.dayQuotes(7, List.of("NSE:INFY")).get("NSE:INFY").at()).isBefore(clock.instant());
+		clock.advance(Duration.ofSeconds(30));
+		assertThatThrownBy(() -> data.dayQuotes(7, List.of("NSE:INFY"))).isInstanceOfSatisfying(
+				BrokerDataException.class, e -> assertThat(e.getMessage()).contains("too many requests"));
+	}
+
+	@Test
+	void dayQuotesWithoutALoginSaySo() {
+		session = Optional.empty();
+
+		assertThatThrownBy(() -> data.dayQuotes(7, List.of("NSE:INFY"))).isInstanceOfSatisfying(
+				BrokerDataException.class, e -> assertThat(e.reason()).isEqualTo(Reason.NOT_LOGGED_IN));
+		assertThat(kite.getAllServeEvents()).isEmpty();
 	}
 }

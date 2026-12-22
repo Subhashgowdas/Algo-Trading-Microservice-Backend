@@ -1,0 +1,13 @@
+package com.algotrade.orderservice.broker;
+
+import java.math.BigDecimal;
+
+/**
+ * A position as the broker holds it (Zerodha: the "net" positions), whoever placed its orders.
+ *
+ * @param quantity  net: positive long, negative short, 0 closed today
+ * @param overnight part of it was carried from an earlier day
+ * @param pnl       the broker's profit or loss on it (realised and open), may be null
+ */
+public record BrokerPosition(String instrument, Product product, int quantity, BigDecimal averagePrice,
+		BigDecimal lastPrice, BigDecimal pnl, boolean overnight) {}

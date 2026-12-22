@@ -2,7 +2,7 @@ package com.algotrade.orderservice.support;
 
 import java.util.Map;
 
-/** The platform's default trading settings (V1 migration), as the engine reads them. */
+/** A full set of trading settings (what an admin might set for a role), as the engine reads them. */
 public final class DefaultRules {
 
 	public static final Map<String, String> VALUES = Map.ofEntries(

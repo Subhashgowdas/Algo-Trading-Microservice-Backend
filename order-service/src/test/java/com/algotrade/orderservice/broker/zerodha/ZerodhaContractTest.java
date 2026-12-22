@@ -31,8 +31,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import com.algotrade.orderservice.broker.BrokerOrderReport;
+import com.algotrade.orderservice.broker.CancelRequest;
 import com.algotrade.orderservice.broker.ErrorCategory;
+import com.algotrade.orderservice.broker.OrderOptions;
 import com.algotrade.orderservice.broker.OrderRequest;
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.broker.SendResult;
 import com.algotrade.orderservice.trading.OrderSide;
 import com.algotrade.orderservice.trading.OrderStatus;
@@ -86,6 +91,11 @@ class ZerodhaContractTest {
 				limit == null ? null : new BigDecimal(limit), trigger == null ? null : new BigDecimal(trigger));
 	}
 
+	/** Cancelling a regular order that is open. */
+	static CancelRequest regular(String brokerOrderId) {
+		return new CancelRequest(USER, brokerOrderId, Variety.REGULAR, "OPEN");
+	}
+
 	static String error(String type, String message) {
 		return "{\"status\":\"error\",\"message\":\"" + message + "\",\"error_type\":\"" + type + "\",\"data\":null}";
 	}
@@ -122,7 +132,7 @@ class ZerodhaContractTest {
 
 		broker.place(request(OrderType.LIMIT, "1500.50", null));
 		broker.place(new OrderRequest(USER, "AT0ABC123XYZ46", "NFO:NIFTY26DECFUT", OrderSide.SELL, OrderType.SL_M, 75,
-				null, new BigDecimal("24100.00")));
+				null, new BigDecimal("24100.00"), OrderOptions.regular(Product.NRML)));
 
 		kite.verify(postRequestedFor(urlEqualTo("/orders/regular"))
 				.withFormParam("order_type", equalTo("LIMIT"))
@@ -158,7 +168,7 @@ class ZerodhaContractTest {
 
 		assertThat(broker.place(request(OrderType.MARKET, null, null)))
 				.isEqualTo(new SendResult.Rejected(ErrorCategory.SESSION_EXPIRED, "Not logged in to Zerodha today: log in first."));
-		assertThat(broker.cancel(USER, "151220000000000")).isInstanceOf(SendResult.Rejected.class);
+		assertThat(broker.cancel(regular("151220000000000"))).isInstanceOf(SendResult.Rejected.class);
 		assertThatThrownBy(() -> broker.findByTag(USER, "AT0ABC123XYZ45")).isInstanceOf(KiteException.class);
 		assertThat(kite.getAllServeEvents()).isEmpty();
 	}
@@ -249,7 +259,7 @@ class ZerodhaContractTest {
 		kite.stubFor(delete("/orders/regular/151220000000000")
 				.willReturn(okJson("{\"status\":\"success\",\"data\":{\"order_id\":\"151220000000000\"}}")));
 
-		assertThat(broker.cancel(USER, "151220000000000")).isEqualTo(new SendResult.Accepted("151220000000000"));
+		assertThat(broker.cancel(regular("151220000000000"))).isEqualTo(new SendResult.Accepted("151220000000000"));
 		kite.verify(1, deleteRequestedFor(urlEqualTo("/orders/regular/151220000000000"))
 				.withHeader("Authorization", equalTo("token kite_api_key:kite_access_token")));
 	}
@@ -260,10 +270,10 @@ class ZerodhaContractTest {
 				.withBody(error("OrderException", "Order cannot be cancelled as it is already COMPLETE."))));
 		kite.stubFor(delete("/orders/regular/2").willReturn(aResponse().withFixedDelay((int) READ_TIMEOUT.toMillis() + 700)));
 
-		assertThat(broker.cancel(USER, "1")).isEqualTo(new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER,
+		assertThat(broker.cancel(regular("1"))).isEqualTo(new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER,
 				"Order cannot be cancelled as it is already COMPLETE."));
-		assertThat(broker.cancel(USER, "2")).isInstanceOf(SendResult.Unknown.class);
-		assertThat(broker.cancel(USER, "../orders")).isInstanceOf(SendResult.Rejected.class);
+		assertThat(broker.cancel(regular("2"))).isInstanceOf(SendResult.Unknown.class);
+		assertThat(broker.cancel(regular("../orders"))).isInstanceOf(SendResult.Rejected.class);
 		kite.verify(1, deleteRequestedFor(urlEqualTo("/orders/regular/2")));
 	}
 

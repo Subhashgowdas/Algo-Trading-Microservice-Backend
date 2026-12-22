@@ -60,15 +60,12 @@ public class SettingDefinition {
 	@Column(name = "max_value", precision = 18, scale = 4)
 	private BigDecimal maxValue;
 
-	/** Guard rail: a platform default must also stay within guardMin..guardMax. */
+	/** Guard rail: an admin's value for a role must also stay within guardMin..guardMax. */
 	@Column(name = "guard_min", precision = 18, scale = 4)
 	private BigDecimal guardMin;
 
 	@Column(name = "guard_max", precision = 18, scale = 4)
 	private BigDecimal guardMax;
-
-	@Column(name = "default_value", nullable = false, length = 100)
-	private String defaultValue;
 
 	@Enumerated(EnumType.STRING)
 	@Column(name = "scope_type", nullable = false, length = 10)
@@ -95,7 +92,7 @@ public class SettingDefinition {
 
 	/** For tests and future seeding code; production rows come from migrations. */
 	public SettingDefinition(String key, Category category, ValueType valueType, String choices, BigDecimal minValue,
-			BigDecimal maxValue, BigDecimal guardMin, BigDecimal guardMax, String defaultValue, ScopeType scopeType,
+			BigDecimal maxValue, BigDecimal guardMin, BigDecimal guardMax, ScopeType scopeType,
 			boolean traderOverridable, Loosening loosening) {
 		this.key = key;
 		this.category = category;
@@ -107,7 +104,6 @@ public class SettingDefinition {
 		this.maxValue = maxValue;
 		this.guardMin = guardMin;
 		this.guardMax = guardMax;
-		this.defaultValue = defaultValue;
 		this.scopeType = scopeType;
 		this.traderOverridable = traderOverridable;
 		this.loosening = loosening;

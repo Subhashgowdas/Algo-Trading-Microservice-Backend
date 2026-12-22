@@ -43,19 +43,19 @@ public class SettingsController {
 	@GetMapping("/me")
 	public List<SettingView> mine(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) List<String> brokers) {
-		return settings.forTrader(user.userId(), brokers);
+		return settings.forTrader(user.userId(), user.roles(), brokers);
 	}
 
 	@PutMapping("/me/{key}")
 	public SettingView set(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable String key,
 			@Valid @RequestBody SetValueRequest request) {
-		return settings.setOwn(user.userId(), key, request.scope(), request.value(), request.reason());
+		return settings.setOwn(user.userId(), user.roles(), key, request.scope(), request.value(), request.reason());
 	}
 
 	@DeleteMapping("/me/{key}")
 	public SettingView clear(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable String key,
 			@RequestParam(required = false) String scope) {
-		return settings.clearOwn(user.userId(), key, scope, null);
+		return settings.clearOwn(user.userId(), user.roles(), key, scope, null);
 	}
 
 	@GetMapping("/me/history")

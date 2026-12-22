@@ -12,10 +12,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.algotrade.orderservice.broker.BrokerAdapter;
 import com.algotrade.orderservice.broker.BrokerCapabilities;
 import com.algotrade.orderservice.broker.BrokerOrderReport;
+import com.algotrade.orderservice.broker.CancelRequest;
+import com.algotrade.orderservice.broker.ConvertRequest;
+import com.algotrade.orderservice.broker.ModifyRequest;
 import com.algotrade.orderservice.broker.ErrorCategory;
 import com.algotrade.orderservice.broker.OrderRequest;
 import com.algotrade.orderservice.broker.OrderUpdateListener;
+import com.algotrade.orderservice.broker.Product;
 import com.algotrade.orderservice.broker.SendResult;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.trading.OrderStatus;
 import com.algotrade.orderservice.trading.OrderType;
 
@@ -32,7 +38,8 @@ public class PaperExchange implements BrokerAdapter {
 	public static final String CODE = "PAPER";
 
 	private static final BrokerCapabilities CAPABILITIES = new BrokerCapabilities(
-			EnumSet.of(OrderType.MARKET, OrderType.LIMIT, OrderType.SL_M), true);
+			EnumSet.of(OrderType.MARKET, OrderType.LIMIT, OrderType.SL_M), EnumSet.of(Variety.REGULAR),
+			EnumSet.allOf(Product.class), EnumSet.of(Validity.DAY), true); // a product changes nothing on paper
 
 	private final PaperOrderRepository book;
 	private final PaperPriceBook prices;
@@ -86,8 +93,16 @@ public class PaperExchange implements BrokerAdapter {
 		return new SendResult.Accepted(order.brokerOrderId());
 	}
 
+	/** Paper keeps one book: a position is re-booked in the new product at once. */
 	@Override
-	public SendResult cancel(long userId, String brokerOrderId) {
+	public SendResult convert(ConvertRequest request) {
+		return new SendResult.Accepted(request.instrument());
+	}
+
+	@Override
+	public SendResult cancel(CancelRequest request) {
+		long userId = request.userId();
+		String brokerOrderId = request.brokerOrderId();
 		Long id = parse(brokerOrderId);
 		if (id == null) {
 			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "No paper order " + brokerOrderId + ".");
@@ -111,6 +126,43 @@ public class PaperExchange implements BrokerAdapter {
 		}
 		publish(order);
 		return new SendResult.Accepted(order.brokerOrderId());
+	}
+
+	/** Changes an open order's prices; one the last price now reaches fills at once. */
+	@Override
+	public SendResult modify(ModifyRequest request) {
+		Long id = parse(request.brokerOrderId());
+		if (id == null) {
+			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "No paper order " + request.brokerOrderId() + ".");
+		}
+		record Changed(PaperOrder order, boolean wasOpen) {}
+		Changed changed = transactions.execute(status -> book.lock(id)
+				.filter(o -> o.getUserId() == request.userId())
+				.map(o -> {
+					if (o.getStatus() != PaperOrder.Status.OPEN) {
+						return new Changed(o, false);
+					}
+					o.repriced(request.limitPrice(), request.triggerPrice(), clock.instant());
+					BigDecimal last = prices.quote(o.getInstrument()).map(q -> q.lastPrice()).orElse(null);
+					BigDecimal fillAt = last == null ? null : o.fillPriceAt(last);
+					if (fillAt != null) {
+						o.filled(fillAt, clock.instant());
+					}
+					return new Changed(o, true);
+				})
+				.orElse(null));
+		if (changed == null) {
+			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "No paper order " + request.brokerOrderId() + ".");
+		}
+		if (!changed.wasOpen()) {
+			// As at a real broker: a filled or cancelled order cannot be changed.
+			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER,
+					"Order " + request.brokerOrderId() + " is " + changed.order().getStatus() + ".");
+		}
+		if (changed.order().getStatus() == PaperOrder.Status.FILLED) {
+			publish(changed.order());
+		}
+		return new SendResult.Accepted(changed.order().brokerOrderId());
 	}
 
 	@Override
@@ -154,7 +206,7 @@ public class PaperExchange implements BrokerAdapter {
 			case REJECTED -> OrderStatus.REJECTED;
 		};
 		return new BrokerOrderReport(order.brokerOrderId(), order.getTag(), status, order.getFillPrice(),
-				order.getStatus().name(), order.getMessage());
+				order.getStatus().name(), order.getMessage(), null, order.getLimitPrice(), order.getTriggerPrice());
 	}
 
 	private static Long parse(String brokerOrderId) {

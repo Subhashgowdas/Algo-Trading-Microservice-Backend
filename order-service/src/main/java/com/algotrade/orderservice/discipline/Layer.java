@@ -8,7 +8,7 @@ public enum Layer {
 	INSTRUMENT,
 	/** Money: risk per trade, position size, funds, open positions, loss budgets. */
 	CAPITAL,
-	/** The plan is a plan: a written reason and enough reward for the risk. */
+	/** The plan is worth taking: enough reward for the risk. */
 	PLAN,
 	/** Habits: entries per day, pause after a loss, losing streak, re-entry wait. */
 	BEHAVIOUR

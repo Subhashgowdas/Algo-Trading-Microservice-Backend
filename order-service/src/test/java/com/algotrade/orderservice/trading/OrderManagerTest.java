@@ -15,6 +15,12 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import com.algotrade.orderservice.broker.EntryChoices;
+import com.algotrade.orderservice.broker.OrderOptions;
+import com.algotrade.orderservice.broker.OrderRequest;
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
@@ -74,6 +80,42 @@ class OrderManagerTest {
 		assertThat(plan.getRealizedPnl()).isEqualByComparingTo("39"); // (104 − 100.10) × 10
 		assertThat(stop.getStatus()).isEqualTo(OrderStatus.CANCELLED);
 		assertThat(broker.cancels).containsExactly(stop.getBrokerOrderId());
+	}
+
+	// ---------------------------------------------------------------- product, variety, validity
+
+	@Test
+	void theEntryIsPlacedAsChosenAndItsStopAndTargetAsRegularOrdersOfTheSameProduct() {
+		long id = h.submit(ScriptedBroker.CODE, Side.LONG, EntryType.LIMIT, "99", "97", "105", 10, null,
+				new EntryChoices(Product.MTF, Variety.ICEBERG, Validity.TTL, 30, 2));
+
+		assertThat(broker.placed.get(0).options())
+				.isEqualTo(new OrderOptions(Variety.ICEBERG, Product.MTF, Validity.TTL, 30, null, 2, null));
+		assertThat(h.order(id, OrderRole.ENTRY).getVariety()).isEqualTo(Variety.ICEBERG);
+
+		broker.fill(h.order(id, OrderRole.ENTRY).getTag(), "99");
+
+		assertThat(broker.placed).hasSize(3);
+		assertThat(broker.placed.subList(1, 3)).extracting(OrderRequest::options)
+				.containsOnly(OrderOptions.regular(Product.MTF));
+		assertThat(h.order(id, OrderRole.STOP).options()).isEqualTo(OrderOptions.regular(Product.MTF));
+	}
+
+	@Test
+	void anAfterMarketEntryIsCancelledAsAfterMarket() {
+		long id = h.submit(ScriptedBroker.CODE, Side.LONG, EntryType.LIMIT, "99", "97", "105", 10, null,
+				new EntryChoices(null, Variety.AMO, null, null, null));
+		BrokerOrder entry = h.order(id, OrderRole.ENTRY);
+		String statusBefore = entry.getBrokerStatus(); // the cancel changes it
+
+		h.manager.cancel(TradingHarness.USER, id);
+
+		assertThat(broker.cancelRequests).singleElement().satisfies(request -> {
+			assertThat(request.brokerOrderId()).isEqualTo(entry.getBrokerOrderId());
+			assertThat(request.variety()).isEqualTo(Variety.AMO);
+			assertThat(request.brokerStatus()).isEqualTo(statusBefore);
+		});
+		assertThat(h.plan(id).getStatus()).isEqualTo(PlanStatus.CANCELLED);
 	}
 
 	// ---------------------------------------------------------------- duplicates
@@ -391,7 +433,7 @@ class OrderManagerTest {
 
 	private static PlanRequest request() {
 		return new PlanRequest(ScriptedBroker.CODE, "NSE:INFY", Side.LONG, EntryType.MARKET, null, new BigDecimal("98"),
-				new BigDecimal("104"), 10, "a reason here");
+				new BigDecimal("104"), 10);
 	}
 
 	private TradePlan acceptedPlan() {
@@ -406,7 +448,7 @@ class OrderManagerTest {
 
 	private BrokerOrder pendingEntry(TradePlan plan) {
 		BrokerOrder entry = BrokerOrder.pending(plan, OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null,
-				h.clock.instant());
+				plan.entryOptions(), h.clock.instant());
 		org.springframework.test.util.ReflectionTestUtils.setField(entry, "id", 901L);
 		h.orders.add(entry);
 		h.events.add(new OrderEvent(plan.getUserId(), plan.getId(), entry.getId(), "ORDER_CREATED", "", null,

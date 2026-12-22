@@ -36,6 +36,11 @@ public class ZerodhaConfig {
 	}
 
 	@Bean
+	ZerodhaInstruments zerodhaInstruments(ZerodhaProperties properties, KiteSessions sessions) {
+		return new ZerodhaInstruments(properties, sessions);
+	}
+
+	@Bean
 	ZerodhaData zerodhaData(ZerodhaProperties properties, KiteSessions sessions, Clock clock) {
 		return new ZerodhaData(properties, sessions, clock);
 	}

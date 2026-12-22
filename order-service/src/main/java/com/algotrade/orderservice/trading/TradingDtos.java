@@ -5,6 +5,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 
+import com.algotrade.orderservice.broker.EntryChoices;
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.DisciplineStatus;
 import com.algotrade.orderservice.discipline.EntryType;
@@ -44,48 +48,167 @@ public final class TradingDtos {
 			@NotNull @Positive @Digits(integer = 12, fraction = 2) BigDecimal stopPrice,
 			@NotNull @Positive @Digits(integer = 12, fraction = 2) BigDecimal targetPrice,
 			@Min(1) @Max(10_000_000) Integer quantity,
-			@Size(max = 500) String reason,
-			@Pattern(regexp = "[A-Za-z0-9_-]{8,64}", message = "8 to 64 letters, digits, - or _") String clientKey) {
+			@Pattern(regexp = "[A-Za-z0-9_-]{8,64}", message = "8 to 64 letters, digits, - or _") String clientKey,
+			Product product,
+			Variety variety,
+			Validity validity,
+			@Min(1) @Max(375) Integer validityMinutes,
+			@Min(2) @Max(50) Integer icebergLegs) {
 
-		PlanRequest toRequest() {
+		public PlanRequest toRequest() {
 			String broker = brokerCode == null || brokerCode.isBlank() ? TradingService.PAPER
 					: brokerCode.trim().toUpperCase(Locale.ROOT);
 			return new PlanRequest(broker, Instruments.normalize(instrument), side, entryType,
-					entryType == EntryType.LIMIT ? entryPrice : null, stopPrice, targetPrice, quantity, reason);
+					entryType == EntryType.LIMIT ? entryPrice : null, stopPrice, targetPrice, quantity,
+					new EntryChoices(product, variety, validity, validityMinutes, icebergLegs));
 		}
 	}
 
 	/**
+	 * New prices for a plan; leave out what stays. {@code entryPrice}: a waiting LIMIT entry only.
+	 * {@code clientKey}: made when the change is opened; sending it again changes nothing.
+	 */
+	public record ChangeBody(
+			@Positive @Digits(integer = 12, fraction = 2) BigDecimal entryPrice,
+			@Positive @Digits(integer = 12, fraction = 2) BigDecimal stopPrice,
+			@Positive @Digits(integer = 12, fraction = 2) BigDecimal targetPrice,
+			@NotNull @Pattern(regexp = "[A-Za-z0-9_-]{8,64}", message = "8 to 64 letters, digits, - or _") String clientKey) {}
+
+	/**
 	 * An order. {@code status} UNKNOWN: the broker did not answer and it is being checked by
 	 * {@code tag}; PENDING_SEND: being sent. {@code cancelRequested}: a cancel is on its way.
+	 * {@code modifyCount}: changes sent to the broker (it allows 25); {@code changePending}: one is on its way.
 	 */
 	public record OrderView(long id, OrderRole role, OrderSide side, OrderType type, int quantity,
 			BigDecimal limitPrice, BigDecimal triggerPrice, OrderStatus status, BigDecimal fillPrice, Instant filledAt,
-			String tag, String brokerOrderId, String statusMessage, boolean cancelRequested) {
+			String tag, String brokerOrderId, String statusMessage, boolean cancelRequested, int modifyCount,
+			boolean changePending) {
 
 		static OrderView of(BrokerOrder o) {
 			return new OrderView(o.getId(), o.getRole(), o.getSide(), o.getType(), o.getQuantity(), o.getLimitPrice(),
 					o.getTriggerPrice(), o.getStatus(), o.getFillPrice(), o.getFilledAt(), o.getTag(),
-					o.getBrokerOrderId(), o.getStatusMessage(), o.getCancelRequestedAt() != null);
+					o.getBrokerOrderId(), o.getStatusMessage(), o.getCancelRequestedAt() != null, o.getModifyCount(),
+					o.getChangeRequestedAt() != null);
 		}
 	}
+
+	/**
+	 * What a plan may choose at a broker: its products, the varieties and validities of its entry.
+	 * {@code defaultProduct}: what a plan naming none gets, by exchange (e.g. NSE: CNC, NFO: NRML).
+	 */
+	public record BrokerChoices(String brokerCode, boolean simulated, List<Product> products,
+			java.util.Map<String, Product> defaultProduct, List<Variety> varieties, List<Validity> validities,
+			String note) {}
 
 	/** A plan with the engine's checks and its orders. */
-	public record PlanView(long id, String brokerCode, String instrument, Side side, EntryType entryType,
-			BigDecimal entryPrice, BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal riskAmount,
-			String reason, PlanStatus status, BigDecimal entryFillPrice, Instant entryFilledAt, BigDecimal exitPrice,
-			ExitReason exitReason, Instant closedAt, BigDecimal realizedPnl, Instant createdAt, List<Check> checks,
-			List<OrderView> orders, String statusMessage, boolean exitRequested) {
+	/**
+	 * A GTT of a plan: its entry waiting at the broker, or the position's stop and target (PROTECT,
+	 * two legs: when one fires, the other stops).
+	 *
+	 * @param triggerPrice ENTRY: the entry; PROTECT: the stop
+	 * @param limitPrice   the limit of the order it places at that trigger
+	 * @param firedLeg     which order it placed when it fired, else null
+	 */
+	public record GttView(long id, long planId, String brokerCode, String instrument, GttTrigger.Role role,
+			OrderSide side, int quantity, Product product, BigDecimal triggerPrice, BigDecimal limitPrice,
+			BigDecimal targetTrigger, BigDecimal targetLimit, BigDecimal lastPrice, GttTrigger.State state,
+			String brokerGttId, String brokerStatus, String message, GttTrigger.Leg firedLeg, boolean deleteRequested,
+			Instant createdAt, Instant updatedAt) {
 
-		static PlanView of(TradePlan p, List<BrokerOrder> orders) {
-			return new PlanView(p.getId(), p.getBrokerCode(), p.getInstrument(), p.getSide(), p.getEntryType(),
-					p.getEntryPrice(), p.getStopPrice(), p.getTargetPrice(), p.getQuantity(), p.getRiskAmount(),
-					p.getReason(), p.getStatus(), p.getEntryFillPrice(), p.getEntryFilledAt(), p.getExitPrice(),
-					p.getExitReason(), p.getClosedAt(), p.getRealizedPnl(), p.getCreatedAt(),
-					p.getChecks().stream().map(PlanCheck::toCheck).toList(),
-					orders.stream().map(OrderView::of).toList(), p.getStatusMessage(), p.isExitRequested());
+		static GttView of(GttTrigger g) {
+			return new GttView(g.getId(), g.getPlanId(), g.getBrokerCode(), g.getInstrument(), g.getRole(), g.getSide(),
+					g.getQuantity(), g.getProduct(), g.getTriggerPrice(), g.getLimitPrice(), g.getTargetTrigger(),
+					g.getTargetLimit(), g.getLastPrice(), g.getState(), g.getBrokerGttId(), g.getBrokerStatus(),
+					g.getMessage(), g.getFiredLeg(), g.getDeleteRequestedAt() != null, g.getCreatedAt(), g.getUpdatedAt());
 		}
 	}
+
+	/**
+	 * One row of the order book: an order with what it belongs to. Orders are placed for plans: the
+	 * actions on a row (change, cancel, exit, repeat) go through its plan.
+	 *
+	 * @param filledQuantity the whole quantity once filled, else 0 (a partial fill is raised as an alert)
+	 * @param averagePrice   the fill price, once filled
+	 * @param viaGtt         a GTT placed it when it fired (it has no tag at the broker)
+	 */
+	public record BookOrder(long id, long planId, String brokerCode, String instrument, OrderRole role, OrderSide side,
+			OrderType type, int quantity, int filledQuantity, BigDecimal limitPrice, BigDecimal triggerPrice,
+			BigDecimal averagePrice, OrderStatus status, String brokerStatus, String statusMessage, String tag,
+			String brokerOrderId, Variety variety, Product product, Validity validity, Integer validityMinutes,
+			boolean viaGtt, boolean cancelRequested, boolean changePending, int modifyCount, Instant createdAt,
+			Instant sentAt, Instant filledAt, Instant updatedAt, PlanStatus planStatus, Side planSide,
+			boolean planExitRequested) {
+
+		static BookOrder of(BrokerOrder o, TradePlan p) {
+			return new BookOrder(o.getId(), o.getPlanId(), o.getBrokerCode(), o.getInstrument(), o.getRole(), o.getSide(),
+					o.getType(), o.getQuantity(), o.getStatus() == OrderStatus.FILLED ? o.getQuantity() : 0,
+					o.getLimitPrice(), o.getTriggerPrice(), o.getFillPrice(), o.getStatus(), o.getBrokerStatus(),
+					o.getStatusMessage(), o.getTag(), o.getBrokerOrderId(), o.getVariety(), o.getProduct(),
+					o.getValidity(), o.getValidityMinutes(), o.getGttId() != null, o.getCancelRequestedAt() != null,
+					o.getChangeRequestedAt() != null, o.getModifyCount(), o.getCreatedAt(), o.getSentAt(),
+					o.getFilledAt(), o.getUpdatedAt(), p.getStatus(), p.getSide(), p.isExitRequested());
+		}
+	}
+
+	public record PlanView(long id, String brokerCode, String instrument, Side side, EntryType entryType,
+			BigDecimal entryPrice, BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal riskAmount,
+			PlanStatus status, BigDecimal entryFillPrice, Instant entryFilledAt, BigDecimal exitPrice,
+			ExitReason exitReason, Instant closedAt, BigDecimal realizedPnl, Instant createdAt, List<Check> checks,
+			List<OrderView> orders, String statusMessage, boolean exitRequested, Product product,
+			Variety entryVariety, Validity entryValidity, Integer entryValidityMinutes, Integer icebergLegs,
+			List<GttView> gtts, Product convertTo) {
+
+		static PlanView of(TradePlan p, List<BrokerOrder> orders) {
+			return of(p, orders, List.of());
+		}
+
+		static PlanView of(TradePlan p, List<BrokerOrder> orders, List<GttTrigger> gtts) {
+			return new PlanView(p.getId(), p.getBrokerCode(), p.getInstrument(), p.getSide(), p.getEntryType(),
+					p.getEntryPrice(), p.getStopPrice(), p.getTargetPrice(), p.getQuantity(), p.getRiskAmount(),
+					p.getStatus(), p.getEntryFillPrice(), p.getEntryFilledAt(), p.getExitPrice(),
+					p.getExitReason(), p.getClosedAt(), p.getRealizedPnl(), p.getCreatedAt(),
+					p.getChecks().stream().map(PlanCheck::toCheck).toList(),
+					orders.stream().map(OrderView::of).toList(), p.getStatusMessage(), p.isExitRequested(), p.getProduct(),
+					p.getEntryVariety(), p.getEntryValidity(), p.getEntryValidityMinutes(), p.getIcebergLegs(),
+					gtts.stream().map(GttView::of).toList(), p.getConvertTo());
+		}
+	}
+
+	/** Converting an open position to another product. */
+	public record ConvertBody(@jakarta.validation.constraints.NotNull Product product) {}
+
+	/** How an open position is protected now: a GTT (lasts overnight), day orders, or nothing (in a change). */
+	public enum Protection { GTT, ORDERS, NONE }
+
+	/**
+	 * An AlgoTrade position: an open plan, valued at the last price.
+	 *
+	 * @param lastPrice      null when no price is known
+	 * @param pnl            unrealised, at the last price (null without one)
+	 * @param convertTo      a conversion on its way (null: none)
+	 * @param convertTargets the products it can be converted to now
+	 */
+	public record OwnPosition(long planId, String brokerCode, String instrument, Side side, Product product,
+			int quantity, BigDecimal entryPrice, BigDecimal lastPrice, BigDecimal pnl, BigDecimal stopPrice,
+			BigDecimal targetPrice, Protection protection, Product convertTo, boolean exitRequested,
+			List<Product> convertTargets, Instant openedAt) {}
+
+	/** A position as the broker holds it; {@code managed}: an AlgoTrade plan is open in it. */
+	public record BrokerPositionView(String instrument, Product product, int quantity, BigDecimal averagePrice,
+			BigDecimal lastPrice, BigDecimal pnl, boolean overnight, boolean managed) {}
+
+	/**
+	 * Open positions: AlgoTrade's own (open plans) and, for a live broker, what the broker shows.
+	 *
+	 * @param brokerError why the broker's positions could not be read (null: they were, or paper)
+	 * @param priceError  why the last prices could not be read (null: they were)
+	 */
+	public record PositionsView(Instant asOf, List<OwnPosition> plans, List<BrokerPositionView> broker,
+			String brokerError, String priceError) {}
+
+	/** The demat account's shares (a live broker only); {@code error}: why they could not be read. */
+	public record HoldingsView(Instant asOf, List<com.algotrade.orderservice.broker.BrokerHolding> holdings,
+			String error) {}
 
 	/** A journal line, with the state its plan or order moved to. */
 	public record EventView(long id, Long orderId, String type, String detail, Instant at, PlanStatus planStatus,

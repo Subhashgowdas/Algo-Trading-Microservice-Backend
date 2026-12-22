@@ -6,6 +6,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.algotrade.orderservice.broker.OrderOptions;
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Validity;
+import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.PlanRequest;
@@ -69,6 +73,26 @@ public class TradePlan {
 	@Column(name = "target_price", nullable = false, precision = 14, scale = 2)
 	private BigDecimal targetPrice;
 
+	/** The product of every order of the plan: an exit must close the same position. */
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 10)
+	private Product product;
+
+	/** How the entry is placed (stop and target: one GTT held overnight at a broker with GTTs, else regular DAY orders; the exit: a regular DAY order). */
+	@Enumerated(EnumType.STRING)
+	@Column(name = "entry_variety", nullable = false, length = 10)
+	private Variety entryVariety;
+
+	@Enumerated(EnumType.STRING)
+	@Column(name = "entry_validity", nullable = false, length = 5)
+	private Validity entryValidity;
+
+	@Column(name = "entry_validity_minutes")
+	private Integer entryValidityMinutes;
+
+	@Column(name = "iceberg_legs")
+	private Integer icebergLegs;
+
 	@Column(nullable = false)
 	private int quantity;
 
@@ -77,9 +101,6 @@ public class TradePlan {
 
 	@Column(name = "blocked_amount", nullable = false, precision = 16, scale = 2)
 	private BigDecimal blockedAmount;
-
-	@Column(nullable = false, length = 500)
-	private String reason;
 
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, length = 15)
@@ -119,6 +140,32 @@ public class TradePlan {
 	@Column(name = "exit_requested_why", length = 10)
 	private ExitReason exitRequestedWhy;
 
+	/** A conversion of the position to this product is on its way (null: none). */
+	@Enumerated(EnumType.STRING)
+	@Column(name = "convert_to", length = 10)
+	private Product convertTo;
+
+	@Column(name = "convert_requested_at")
+	private Instant convertRequestedAt;
+
+	/** Sent to the broker: the position is without its stop and target until the conversion settles. */
+	@Column(name = "convert_sent_at")
+	private Instant convertSentAt;
+
+	@Column(name = "convert_lookups", nullable = false)
+	private int convertLookups;
+
+	@Column(name = "convert_next_check_at")
+	private Instant convertNextCheckAt;
+
+	/** The last price the plan was decided at (a GTT is sent with it). */
+	@Column(name = "judged_price", precision = 14, scale = 4)
+	private BigDecimal judgedPrice;
+
+	/** The instrument's tick, when known (a GTT stop's limit is rounded to it). */
+	@Column(name = "tick_size", precision = 10, scale = 4)
+	private BigDecimal tickSize;
+
 	@ElementCollection
 	@CollectionTable(name = "plan_checks", joinColumns = @JoinColumn(name = "plan_id"))
 	@OrderColumn(name = "seq")
@@ -151,9 +198,15 @@ public class TradePlan {
 		plan.entryPrice = request.entryType() == EntryType.LIMIT ? request.entryPrice() : null;
 		plan.stopPrice = request.stopPrice();
 		plan.targetPrice = request.targetPrice();
+		// TradingService resolves the choices first; a request without them is a regular CNC DAY entry.
+		OrderOptions entry = request.choices().entryOptions(Product.CNC);
+		plan.product = entry.product();
+		plan.entryVariety = entry.variety();
+		plan.entryValidity = entry.validity();
+		plan.entryValidityMinutes = entry.validityMinutes();
+		plan.icebergLegs = entry.icebergLegs();
 		plan.quantity = decision.quantity();
 		plan.riskAmount = decision.riskAmount();
-		plan.reason = request.reason() == null ? "" : request.reason().trim();
 		plan.status = decision.approved() ? PlanStatus.PENDING_ENTRY : PlanStatus.REJECTED;
 		plan.blockedAmount = decision.approved()
 				? decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())).setScale(2, RoundingMode.HALF_UP)
@@ -162,6 +215,84 @@ public class TradePlan {
 		plan.createdAt = now;
 		plan.updatedAt = now;
 		return plan;
+	}
+
+	/** What the market looked like when it was decided: kept for the GTTs it may place. */
+	public void marketAt(BigDecimal judgedPrice, BigDecimal tickSize) {
+		this.judgedPrice = judgedPrice;
+		this.tickSize = tickSize;
+	}
+
+	/** Starts converting the open position to {@code to}: its stop and target come off first. */
+	public void requestConvert(Product to, Instant now) {
+		if (status != PlanStatus.OPEN) {
+			throw TradingException.conflict("NOT_OPEN", "Only an open position can be converted; plan " + id + " is "
+					+ status + ".");
+		}
+		if (exitRequestedAt != null) {
+			throw TradingException.conflict("EXIT_IN_PROGRESS", "Plan " + id + " is being closed.");
+		}
+		if (convertRequestedAt != null) {
+			throw TradingException.conflict("CONVERT_IN_PROGRESS", "Plan " + id + " is already being converted.");
+		}
+		if (to == product) {
+			throw TradingException.invalid("SAME_PRODUCT", "The position is " + product + " already.");
+		}
+		convertTo = to;
+		convertRequestedAt = now;
+		updatedAt = now;
+	}
+
+	public boolean isConvertRequested() {
+		return convertRequestedAt != null;
+	}
+
+	/** The conversion went to the broker (its outcome is not known yet). */
+	public boolean isConvertSent() {
+		return convertSentAt != null;
+	}
+
+	/** The conversion is being sent; if no answer comes, the broker's positions are read at {@code check}. */
+	public void convertSending(Instant check, Instant now) {
+		convertSentAt = now;
+		convertNextCheckAt = check;
+		updatedAt = now;
+	}
+
+	public void convertLookedUp(Instant next, Instant now) {
+		convertLookups++;
+		convertNextCheckAt = next;
+		updatedAt = now;
+	}
+
+	public void convertCheckAt(Instant next, Instant now) {
+		convertNextCheckAt = next;
+		updatedAt = now;
+	}
+
+	/** The broker re-booked the position: it is in the new product now. */
+	public void converted(Instant now) {
+		product = convertTo;
+		clearConvert(now);
+	}
+
+	/** The conversion did not happen (refused, dropped for an exit, or never arrived). */
+	public void convertEnded(Instant now) {
+		clearConvert(now);
+	}
+
+	private void clearConvert(Instant now) {
+		convertTo = null;
+		convertRequestedAt = null;
+		convertSentAt = null;
+		convertLookups = 0;
+		convertNextCheckAt = null;
+		updatedAt = now;
+	}
+
+	/** Its entry waits at the broker as a GTT. */
+	public boolean isGttEntry() {
+		return entryVariety == Variety.GTT;
 	}
 
 	public void entryFilled(BigDecimal price, Instant now) {
@@ -220,6 +351,50 @@ public class TradePlan {
 		exitRequestedAt = null;
 		exitRequestedWhy = null;
 		updatedAt = now;
+	}
+
+	/**
+	 * New prices (null: unchanged). The risk follows the stop: from the fill once open, from the limit
+	 * while waiting (a market entry keeps the risk it was approved with); a waiting limit entry sets
+	 * aside its new value.
+	 *
+	 * @return the money set aside that is no longer needed (paper gives it back), never negative
+	 */
+	public BigDecimal changePrices(BigDecimal entry, BigDecimal stop, BigDecimal target, Instant now) {
+		if (entry != null && entryType == EntryType.LIMIT && status == PlanStatus.PENDING_ENTRY) {
+			entryPrice = entry;
+		}
+		if (stop != null) {
+			stopPrice = stop;
+		}
+		if (target != null) {
+			targetPrice = target;
+		}
+		BigDecimal basis = status == PlanStatus.OPEN ? entryFillPrice
+				: entryType == EntryType.LIMIT ? entryPrice : null;
+		if (basis != null) {
+			BigDecimal perUnit = side == Side.LONG ? basis.subtract(stopPrice) : stopPrice.subtract(basis);
+			riskAmount = perUnit.max(BigDecimal.ZERO).multiply(BigDecimal.valueOf(quantity))
+					.setScale(2, RoundingMode.HALF_UP);
+		}
+		BigDecimal freed = BigDecimal.ZERO;
+		if (status == PlanStatus.PENDING_ENTRY && entryType == EntryType.LIMIT) {
+			BigDecimal value = entryPrice.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP);
+			freed = blockedAmount.subtract(value).max(BigDecimal.ZERO);
+			blockedAmount = blockedAmount.subtract(freed);
+		}
+		updatedAt = now;
+		return freed;
+	}
+
+	/** How the entry order is placed. */
+	public OrderOptions entryOptions() {
+		return new OrderOptions(entryVariety, product, entryValidity, entryValidityMinutes, null, icebergLegs, null);
+	}
+
+	/** Stop, target and exit: regular orders, valid for the day, in the plan's product. */
+	public OrderOptions closingOptions() {
+		return OrderOptions.regular(product);
 	}
 
 	/** The side of the entry order. */

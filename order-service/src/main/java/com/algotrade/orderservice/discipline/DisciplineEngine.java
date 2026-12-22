@@ -9,6 +9,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
+import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.Variety;
+
 /**
  * "No plan, no order": decides whether a trade plan may be placed, and how big it may be.
  * <p>
@@ -19,19 +22,57 @@ import java.util.Map;
  */
 public final class DisciplineEngine {
 
-	static final int MIN_REASON_LENGTH = 10;
 	private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
 	private DisciplineEngine() {}
 
+	private static final java.time.format.DateTimeFormatter HH_MM = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+			.withZone(java.time.ZoneId.of("Asia/Kolkata"));
+
+	/** An intraday entry only while there is time left before our exit (shown in IST). */
+	static Check intradayCheck(Intraday intraday, Instant now) {
+		if (intraday == null) {
+			return Check.fail("MIS_CUTOFF", Layer.SAFETY, "No square-off time is known for this exchange: use a"
+					+ " delivery or carry-forward product.");
+		}
+		String times = " AlgoTrade closes it at " + HH_MM.format(intraday.exitAt()) + ", before the broker's "
+				+ HH_MM.format(intraday.squareOffAt()) + " square-off.";
+		return now.isBefore(intraday.entriesUntil())
+				? Check.pass("MIS_CUTOFF", Layer.SAFETY, "Intraday entries are open until "
+						+ HH_MM.format(intraday.entriesUntil()) + "." + times)
+				: Check.fail("MIS_CUTOFF", Layer.SAFETY, "Intraday entries closed at "
+						+ HH_MM.format(intraday.entriesUntil()) + "." + times);
+	}
+
 	public static Decision decide(PlanRequest plan, TradingRules rules, AccountState state, Quote quote,
 			Instant now) {
+		return decide(plan, rules, state, quote, null, now);
+	}
+
+	/**
+	 * @param listing what the broker's instrument list says about the instrument; null for paper,
+	 *                which has no list (then the listing, tick and lot checks are not made)
+	 */
+	public static Decision decide(PlanRequest plan, TradingRules rules, AccountState state, Quote quote,
+			Listing listing, Instant now) {
+		return decide(plan, rules, state, quote, listing, null, now);
+	}
+
+	/**
+	 * @param intraday today's times for an intraday (MIS) plan on its exchange; null otherwise, and
+	 *                 for an MIS plan on an exchange with no square-off time known (then it fails)
+	 */
+	public static Decision decide(PlanRequest plan, TradingRules rules, AccountState state, Quote quote,
+			Listing listing, Intraday intraday, Instant now) {
 		List<Check> checks = new ArrayList<>();
 
 		// ---- SAFETY: the kill switch, and a price we can trust
 		checks.add(state.killSwitch() == null
 				? Check.pass("KILL_SWITCH", Layer.SAFETY, "Kill switch is off.")
 				: Check.fail("KILL_SWITCH", Layer.SAFETY, "Kill switch is on: " + state.killSwitch()));
+		if (plan.choices().product() == Product.MIS) {
+			checks.add(intradayCheck(intraday, now));
+		}
 		BigDecimal last = quote == null ? null : quote.lastPrice();
 		if (quote == null) {
 			checks.add(Check.fail("PRICE_AVAILABLE", Layer.SAFETY, "No price for " + plan.instrument() + " yet."));
@@ -43,7 +84,11 @@ public final class DisciplineEngine {
 							+ rules.stalePriceSeconds() + "s is allowed."));
 		}
 		BigDecimal entry = plan.entryType() == EntryType.LIMIT ? plan.entryPrice() : last;
-		if (plan.entryType() == EntryType.LIMIT && last != null && positive(entry)) {
+		boolean gtt = plan.choices().variety() == Variety.GTT;
+		if (gtt) {
+			checks.add(Check.pass("PRICE_BAND", Layer.SAFETY, "A GTT entry waits for its price: it may be far from the"
+					+ " last price."));
+		} else if (plan.entryType() == EntryType.LIMIT && last != null && positive(entry)) {
 			BigDecimal away = entry.subtract(last).abs().multiply(HUNDRED).divide(last, 2, RoundingMode.HALF_UP);
 			checks.add(away.compareTo(rules.priceBandPercent()) <= 0
 					? Check.pass("PRICE_BAND", Layer.SAFETY, "Limit price is " + away + "% from the last price.")
@@ -59,6 +104,19 @@ public final class DisciplineEngine {
 						? "Stop below and target above the entry."
 						: "Stop above and target below the entry.")
 				: Check.fail("PLAN_SHAPE", Layer.INSTRUMENT, shapeProblem));
+		Listing.Listed listed = listing instanceof Listing.Listed l ? l : null;
+		if (listing != null) {
+			checks.add(switch (listing) {
+				case Listing.Listed l -> Check.pass("LISTED", Layer.INSTRUMENT, plan.instrument() + " is on " + l.broker()
+						+ "'s list: tick " + plain(l.tickSize()) + ", lot " + l.lotSize() + ".");
+				case Listing.NotListed n -> Check.fail("LISTED", Layer.INSTRUMENT, n.reason());
+				case Listing.Unavailable u -> Check.fail("LISTED", Layer.INSTRUMENT, u.reason());
+			});
+		}
+		if (listed != null) {
+			checks.add(tickCheck(plan, listed.tickSize()));
+		}
+		int lot = listed == null ? 1 : listed.lotSize();
 
 		// ---- CAPITAL: size, funds, loss budgets
 		Budgets budgets = Budgets.of(rules, state);
@@ -68,17 +126,42 @@ public final class DisciplineEngine {
 			BigDecimal perUnit = entry.subtract(plan.stopPrice()).abs();
 			if (plan.quantity() == null) {
 				Map.Entry<String, Long> tightest = tightest(budgets, perUnit, entry, state.cash());
-				quantity = (int) Math.max(0, Math.min(Integer.MAX_VALUE, tightest.getValue()));
-				checks.add(quantity >= 1
-						? Check.pass("QUANTITY", Layer.CAPITAL,
-								"Sized to " + quantity + ": the most every limit allows (tightest: " + tightest.getKey() + ").")
-						: Check.fail("QUANTITY", Layer.CAPITAL,
-								"Not even 1 fits: " + tightest.getKey() + " allows none at this stop distance."));
+				long fits = Math.max(0, Math.min(Integer.MAX_VALUE, tightest.getValue()));
+				quantity = (int) (fits / lot * lot); // whole lots only
+				if (lot == 1) {
+					checks.add(quantity >= 1
+							? Check.pass("QUANTITY", Layer.CAPITAL,
+									"Sized to " + quantity + ": the most every limit allows (tightest: " + tightest.getKey() + ").")
+							: Check.fail("QUANTITY", Layer.CAPITAL,
+									"Not even 1 fits: " + tightest.getKey() + " allows none at this stop distance."));
+				} else {
+					checks.add(quantity >= lot
+							? Check.pass("QUANTITY", Layer.CAPITAL, "Sized to " + quantity + " (" + quantity / lot
+									+ " lots of " + lot + "): the most every limit allows (tightest: " + tightest.getKey() + ").")
+							: Check.fail("QUANTITY", Layer.CAPITAL, "Not even 1 lot of " + lot + " fits: "
+									+ tightest.getKey() + " allows " + fits + " at this stop distance."));
+				}
 			} else if (plan.quantity() < 1) {
 				checks.add(Check.fail("QUANTITY", Layer.CAPITAL, "Quantity must be at least 1."));
 			} else {
 				quantity = plan.quantity();
-				checks.add(Check.pass("QUANTITY", Layer.CAPITAL, "Quantity " + quantity + " as planned."));
+				if (quantity % lot == 0) {
+					checks.add(Check.pass("QUANTITY", Layer.CAPITAL, lot == 1 ? "Quantity " + quantity + " as planned."
+							: "Quantity " + quantity + " (" + quantity / lot + " lots of " + lot + ") as planned."));
+				} else {
+					int below = quantity / lot * lot;
+					checks.add(Check.fail("QUANTITY", Layer.CAPITAL, "Quantity " + quantity + " is not a whole number of lots of "
+							+ lot + ": use " + (below > 0 ? below + " or " : "") + (below + lot) + "."));
+				}
+			}
+			Integer legs = plan.choices().variety() == Variety.ICEBERG ? plan.choices().icebergLegs() : null;
+			if (legs != null && quantity >= 1) {
+				int units = quantity / lot; // lots, or shares when the lot is 1
+				checks.add(units >= legs
+						? Check.pass("ICEBERG_LEGS", Layer.CAPITAL, "Iceberg of " + legs + " legs, "
+								+ (lot == 1 ? "at least 1 share" : "at least 1 lot") + " each.")
+						: Check.fail("ICEBERG_LEGS", Layer.CAPITAL, "An iceberg in " + legs + " legs needs at least "
+								+ legs + (lot == 1 ? " shares" : " lots") + "; this plan has " + units + "."));
 			}
 			risk = perUnit.multiply(BigDecimal.valueOf(quantity));
 			BigDecimal value = entry.multiply(BigDecimal.valueOf(quantity));
@@ -105,12 +188,7 @@ public final class DisciplineEngine {
 				: Check.fail("OPEN_POSITIONS", Layer.CAPITAL,
 						"Already " + state.openPositions() + " positions open; at most " + rules.maxOpenPositions() + "."));
 
-		// ---- PLAN: written down, worth the risk
-		String reason = plan.reason() == null ? "" : plan.reason().trim();
-		checks.add(reason.length() >= MIN_REASON_LENGTH
-				? Check.pass("PLAN_REASON", Layer.PLAN, "Reason written down.")
-				: Check.fail("PLAN_REASON", Layer.PLAN,
-						"Write why you are taking this trade (at least " + MIN_REASON_LENGTH + " characters)."));
+		// ---- PLAN: worth the risk
 		if (shaped) {
 			BigDecimal rewardToRisk = plan.targetPrice().subtract(entry).abs()
 					.divide(entry.subtract(plan.stopPrice()).abs(), 2, RoundingMode.HALF_UP);
@@ -137,6 +215,126 @@ public final class DisciplineEngine {
 
 		boolean approved = checks.stream().allMatch(Check::passed);
 		return new Decision(approved, quantity, entry, risk.setScale(2, RoundingMode.HALF_UP), List.copyOf(checks));
+	}
+
+	/**
+	 * Whether a plan may take new prices. A change may lower the risk or the money set aside, never
+	 * raise them: what was approved stays the most that can be lost. While the entry waits, the plan
+	 * must still have its shape and its reward to risk; once open, the stop only tightens, and stop
+	 * and target must stay on their side of the last price (else they would fill at once: use exit).
+	 *
+	 * @param listing the broker's list (tick); null for paper
+	 */
+	public static List<Check> reviewChange(PlanChange c, TradingRules rules, Quote quote, Listing listing, Instant now) {
+		List<Check> checks = new ArrayList<>();
+		boolean pendingLimit = !c.open() && c.entryType() == EntryType.LIMIT;
+		boolean needsPrice = !pendingLimit || c.entryChanged();
+		BigDecimal last = quote == null ? null : quote.lastPrice();
+		if (needsPrice) {
+			if (quote == null) {
+				checks.add(Check.fail("PRICE_AVAILABLE", Layer.SAFETY, "No price for the instrument yet."));
+			} else {
+				long age = Math.max(0, Duration.between(quote.at(), now).toSeconds());
+				checks.add(age <= rules.stalePriceSeconds()
+						? Check.pass("PRICE_FRESH", Layer.SAFETY, "Price " + money(last) + " is " + age + "s old.")
+						: Check.fail("PRICE_FRESH", Layer.SAFETY, "The latest price is " + age + "s old; at most "
+								+ rules.stalePriceSeconds() + "s is allowed."));
+			}
+		}
+		boolean isLong = c.side() == Side.LONG;
+		BigDecimal stop = c.stopAfter();
+		BigDecimal target = c.targetAfter();
+		// The price the stop and target are judged from: the limit (waiting), else the last price.
+		BigDecimal basis = pendingLimit ? c.entryAfter() : last;
+		if (basis != null) {
+			boolean shaped = isLong ? stop.compareTo(basis) < 0 && target.compareTo(basis) > 0
+					: stop.compareTo(basis) > 0 && target.compareTo(basis) < 0;
+			String from = pendingLimit ? "the entry " + plain(basis) : "the last price " + plain(basis);
+			checks.add(shaped
+					? Check.pass("CHANGE_SHAPE", Layer.INSTRUMENT, (isLong ? "Stop below and target above " : "Stop above and target below ") + from + ".")
+					: Check.fail("CHANGE_SHAPE", Layer.INSTRUMENT, (isLong ? "The stop must stay below and the target above "
+							: "The stop must stay above and the target below ") + from
+							+ (c.open() ? "; to close now, exit instead." : ".")));
+		}
+		if (pendingLimit && c.entryChanged() && last != null && !c.gttEntry()) {
+			BigDecimal away = c.newEntry().subtract(last).abs().multiply(HUNDRED).divide(last, 2, RoundingMode.HALF_UP);
+			checks.add(away.compareTo(rules.priceBandPercent()) <= 0
+					? Check.pass("PRICE_BAND", Layer.SAFETY, "Limit price is " + away + "% from the last price.")
+					: Check.fail("PRICE_BAND", Layer.SAFETY, "Limit price is " + away + "% from the last price "
+							+ money(last) + "; at most " + plain(rules.priceBandPercent()) + "% is allowed."));
+		}
+		if (listing instanceof Listing.Listed listed) {
+			List<String> off = new ArrayList<>();
+			if (c.entryChanged() && !onTick(c.newEntry(), listed.tickSize())) {
+				off.add("entry " + plain(c.newEntry()));
+			}
+			if (c.stopChanged() && !onTick(c.newStop(), listed.tickSize())) {
+				off.add("stop " + plain(c.newStop()));
+			}
+			if (c.targetChanged() && !onTick(c.newTarget(), listed.tickSize())) {
+				off.add("target " + plain(c.newTarget()));
+			}
+			checks.add(off.isEmpty()
+					? Check.pass("TICK_SIZE", Layer.INSTRUMENT, "Prices are on the tick of " + plain(listed.tickSize()) + ".")
+					: Check.fail("TICK_SIZE", Layer.INSTRUMENT, "Not on the tick of " + plain(listed.tickSize()) + ": "
+							+ String.join(", ", off) + "."));
+		}
+		if (c.open()) {
+			if (c.stopChanged()) {
+				boolean tighter = isLong ? c.newStop().compareTo(c.stopPrice()) > 0 : c.newStop().compareTo(c.stopPrice()) < 0;
+				checks.add(tighter
+						? Check.pass("STOP_TIGHTER", Layer.CAPITAL, "The stop moves from " + plain(c.stopPrice()) + " to "
+								+ plain(c.newStop()) + ": less at risk.")
+						: Check.fail("STOP_TIGHTER", Layer.CAPITAL, "A stop only moves toward the price once the position is"
+								+ " open (" + (isLong ? "up" : "down") + " from " + plain(c.stopPrice()) + "): widening it adds risk."));
+			}
+		} else if (basis != null) {
+			BigDecimal perUnit = basis.subtract(stop).abs();
+			BigDecimal risk = perUnit.multiply(BigDecimal.valueOf(c.quantity())).setScale(2, RoundingMode.HALF_UP);
+			checks.add(risk.compareTo(c.approvedRisk()) <= 0
+					? Check.pass("RISK_NOT_RAISED", Layer.CAPITAL, "Risk " + money(risk) + " is within the approved "
+							+ money(c.approvedRisk()) + ".")
+					: Check.fail("RISK_NOT_RAISED", Layer.CAPITAL, "Risk would be " + money(risk) + ", more than the approved "
+							+ money(c.approvedRisk()) + ": cancel and plan again to take more risk."));
+			if (pendingLimit && c.entryChanged()) {
+				BigDecimal value = c.newEntry().multiply(BigDecimal.valueOf(c.quantity())).setScale(2, RoundingMode.HALF_UP);
+				checks.add(value.compareTo(c.blocked()) <= 0
+						? Check.pass("POSITION_NOT_RAISED", Layer.CAPITAL, "Position " + money(value) + " is within the "
+								+ money(c.blocked()) + " set aside.")
+						: Check.fail("POSITION_NOT_RAISED", Layer.CAPITAL, "Position would be " + money(value) + ", more than the "
+								+ money(c.blocked()) + " set aside: cancel and plan again to pay more."));
+			}
+			if (perUnit.signum() > 0) {
+				BigDecimal rewardToRisk = target.subtract(basis).abs().divide(perUnit, 2, RoundingMode.HALF_UP);
+				checks.add(rewardToRisk.compareTo(rules.minRewardToRisk()) >= 0
+						? Check.pass("REWARD_TO_RISK", Layer.PLAN, "Reward is " + rewardToRisk + "× the risk.")
+						: Check.fail("REWARD_TO_RISK", Layer.PLAN, "Reward is only " + rewardToRisk + "× the risk; at least "
+								+ plain(rules.minRewardToRisk()) + "× is required."));
+			}
+		}
+		return List.copyOf(checks);
+	}
+
+	/** Entry (a limit), stop and target must be multiples of the tick, or the broker refuses the order. */
+	private static Check tickCheck(PlanRequest plan, BigDecimal tick) {
+		List<String> off = new ArrayList<>();
+		if (plan.entryType() == EntryType.LIMIT && !onTick(plan.entryPrice(), tick)) {
+			off.add("entry " + plain(plan.entryPrice()));
+		}
+		if (!onTick(plan.stopPrice(), tick)) {
+			off.add("stop " + plain(plan.stopPrice()));
+		}
+		if (!onTick(plan.targetPrice(), tick)) {
+			off.add("target " + plain(plan.targetPrice()));
+		}
+		return off.isEmpty()
+				? Check.pass("TICK_SIZE", Layer.INSTRUMENT, "Prices are on the tick of " + plain(tick) + ".")
+				: Check.fail("TICK_SIZE", Layer.INSTRUMENT, "Not on the tick of " + plain(tick) + ": " + String.join(", ", off)
+						+ ". Use a multiple of " + plain(tick) + ".");
+	}
+
+	private static boolean onTick(BigDecimal price, BigDecimal tick) {
+		return price == null || price.signum() <= 0 || price.remainder(tick).signum() == 0;
 	}
 
 	/** Where the trader stands against today's limits, for the trading screen. */

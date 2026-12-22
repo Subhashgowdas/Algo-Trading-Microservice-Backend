@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.killswitch.KillSwitchView;
+import com.algotrade.orderservice.trading.TradingDtos.BrokerChoices;
 import com.algotrade.orderservice.trading.TradingDtos.EventView;
 import com.algotrade.orderservice.trading.TradingDtos.KillSwitchBody;
 import com.algotrade.orderservice.trading.TradingDtos.PlanBody;
@@ -49,20 +50,64 @@ public class TradingController {
 		return trading.brokers();
 	}
 
+	/**
+	 * What a plan entry on this broker can choose: products (with the one used when none is named, per
+	 * exchange), varieties and validities. The ticket builds its "More" options from this.
+	 */
+	@GetMapping("/brokers/{code}/choices")
+	public BrokerChoices choices(@PathVariable String code) {
+		return trading.choices(code);
+	}
+
 	@PostMapping("/plans/check")
 	public Decision check(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody PlanBody body) {
-		return trading.check(user.userId(), body.toRequest());
+		return trading.check(user.userId(), user.roles(), body.toRequest());
 	}
 
 	@PostMapping("/plans")
 	public PlanView submit(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody PlanBody body) {
-		return trading.submit(user.userId(), body.toRequest(), body.clientKey());
+		return trading.submit(user.userId(), user.roles(), body.toRequest(), body.clientKey());
 	}
 
 	@GetMapping("/plans")
 	public List<PlanView> plans(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(defaultValue = "TODAY") PlanList view) {
 		return trading.plans(user.userId(), view);
+	}
+
+	/** The order book: today's orders and older ones still live, newest first. */
+	@GetMapping("/orders")
+	public List<TradingDtos.BookOrder> orders(@AuthenticationPrincipal AuthenticatedUser user) {
+		return trading.orders(user.userId());
+	}
+
+	/** One order's journal. */
+	@GetMapping("/orders/{id}/events")
+	public List<EventView> orderEvents(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
+		return trading.orderEvents(user.userId(), id);
+	}
+
+	/** Your GTTs, newest first (live ones, and the last that fired, ended or were deleted). */
+	@GetMapping("/gtts")
+	public List<TradingDtos.GttView> gtts(@AuthenticationPrincipal AuthenticatedUser user) {
+		return trading.gtts(user.userId());
+	}
+
+	/**
+	 * Open positions: AlgoTrade's own (open plans) and, at a live broker, the broker's list (positions
+	 * made elsewhere are shown as not managed here). {@code broker} empty: AlgoTrade's at every broker.
+	 */
+	@GetMapping("/positions")
+	public TradingDtos.PositionsView positions(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) @Size(max = 20) String broker) {
+		return trading.positions(user.userId(), broker);
+	}
+
+	/** The shares in a live broker's demat account. */
+	@GetMapping("/holdings")
+	public TradingDtos.HoldingsView holdings(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam @Size(max = 20) String broker) {
+		return trading.holdings(user.userId(), broker);
 	}
 
 	@GetMapping("/plans/{id}")
@@ -75,9 +120,29 @@ public class TradingController {
 		return trading.events(user.userId(), id);
 	}
 
+	/**
+	 * Converts an open position's product (MIS to CNC or NRML, or back on the day it opened). Its stop
+	 * and target come off, the broker re-books it, and they go back in the new product.
+	 */
+	@PostMapping("/plans/{id}/convert")
+	public PlanView convert(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id,
+			@Valid @RequestBody TradingDtos.ConvertBody body) {
+		return trading.convert(user.userId(), id, body.product());
+	}
+
 	@PostMapping("/plans/{id}/exit")
 	public PlanView exit(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
 		return trading.exit(user.userId(), id);
+	}
+
+	/**
+	 * New prices for a waiting or open plan. 409 CHANGE_REFUSED says which rule it breaks (a change
+	 * may lower the risk, never raise it); the plan takes the prices once the broker shows them.
+	 */
+	@PostMapping("/plans/{id}/change")
+	public PlanView change(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id,
+			@Valid @RequestBody TradingDtos.ChangeBody body) {
+		return trading.change(user.userId(), user.roles(), id, body);
 	}
 
 	@PostMapping("/plans/{id}/cancel")
@@ -94,7 +159,7 @@ public class TradingController {
 
 	@GetMapping("/kill-switch")
 	public KillSwitchView killSwitch(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.status(user.userId()).killSwitch();
+		return trading.killSwitch(user.userId());
 	}
 
 	/** Stops new entries now and cancels entries still waiting. Open positions keep their stops. */
@@ -107,7 +172,7 @@ public class TradingController {
 	/** Releases it: at once when pre-commitment is off, else from the next day ({@code releaseAt}). */
 	@DeleteMapping("/kill-switch")
 	public KillSwitchView releaseKillSwitch(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.releaseKillSwitch(user.userId());
+		return trading.releaseKillSwitch(user.userId(), user.roles());
 	}
 
 	/**
@@ -117,6 +182,6 @@ public class TradingController {
 	@GetMapping("/status")
 	public StatusView status(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(name = "broker", required = false) @Size(max = 30) String broker) {
-		return trading.status(user.userId(), broker);
+		return trading.status(user.userId(), user.roles(), broker);
 	}
 }

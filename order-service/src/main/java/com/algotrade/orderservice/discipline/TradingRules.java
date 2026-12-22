@@ -1,6 +1,7 @@
 package com.algotrade.orderservice.discipline;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.function.Function;
 
 /**
@@ -23,7 +24,14 @@ public record TradingRules(
 		int stalePriceSeconds,
 		BigDecimal priceBandPercent) {
 
-	/** @param valueOf a setting's resolved value by key (always present: definitions have defaults) */
+	/** Every setting the engine needs: none may be empty (an admin sets them for each role). */
+	public static final List<String> KEYS = List.of("risk.perTrade.percent", "risk.dailyLoss.scope",
+			"risk.dailyLoss.percent", "risk.weeklyLoss.percent", "capital.deployable.percent",
+			"exposure.maxPosition.percent", "exposure.maxOpenPositions", "behaviour.maxEntriesPerDay",
+			"behaviour.cooldownAfterLoss.minutes", "behaviour.consecutiveLosses.stop", "behaviour.reentry.minutes",
+			"plan.minRewardToRisk", "execution.stalePrice.seconds", "execution.priceBand.percent");
+
+	/** @param valueOf a setting's resolved value by key; every one of {@link #KEYS} must be set */
 	public static TradingRules from(Function<String, String> valueOf) {
 		return new TradingRules(
 				decimal(valueOf, "risk.perTrade.percent"),
@@ -53,7 +61,7 @@ public record TradingRules(
 	private static String required(Function<String, String> valueOf, String key) {
 		String value = valueOf.apply(key);
 		if (value == null) {
-			throw new IllegalStateException("Setting " + key + " has no value: is migration V1 applied?");
+			throw new IllegalStateException("Setting " + key + " has no value");
 		}
 		return value;
 	}
