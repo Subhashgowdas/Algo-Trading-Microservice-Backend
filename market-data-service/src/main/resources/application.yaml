@@ -1,0 +1,116 @@
+# ==================================
+# Market Data Service Configuration
+# ==================================
+# Live ticks (Kite ticker), candles (historical + live), quotes and the option chain with Greeks,
+# for the user's Zerodha account (paper trading uses the same feed), read with their own login.
+server:
+  port: 8084
+
+spring:
+  application:
+    name: market-data-service
+  profiles:
+    default: dev                                 # application-dev.yaml when SPRING_PROFILES_ACTIVE is not set
+  config:
+    # Local development: secrets live in market-data-service/.env (git-ignored, see .env.example).
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
+  datasource:
+    url: ${MARKET_DB_URL:jdbc:postgresql://localhost:5432/algotrade_market_db}
+    username: ${MARKET_DB_USERNAME:postgres}
+    password: ${MARKET_DB_PASSWORD}              # required, no default
+    driver-class-name: org.postgresql.Driver
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    async:
+      request-timeout: -1                        # streams end by app.stream.timeout, not by Spring's default
+
+algotrade:
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service             # must match auth-service app.jwt.issuer
+      audience: market-data-service              # must be in auth-service app.jwt.audiences
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
+    public-paths:
+      - /v3/api-docs/**                          # OpenAPI spec; served only when springdoc.api-docs.enabled
+
+springdoc:
+  api-docs:
+    enabled: false                               # dev profile: true
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
+app:
+  zone: Asia/Kolkata                             # trading days, candle times and expiries
+  kite:
+    enabled: ${ZERODHA_DATA_ENABLED:false}       # true needs INTERNAL_API_KEY (sessions come from broker-service) and a Kite Connect plan with data
+    api-url: https://api.kite.trade
+    ws-url: wss://ws.kite.trade
+    connect-timeout: 3s
+    read-timeout: 10s
+    max-tokens-per-socket: 3000                  # Kite's limit per ticker socket
+    historical-per-second: 3                     # Kite's limit for historical candles, per API key
+    quotes-per-second: 1                         # Kite's limit for the quote API, per API key
+    ticker-check-every: 1000                     # ms: sockets are brought in line with what is watched this often
+  stream:
+    push-every: 250ms                            # a tick stream sends what changed at most this often
+    chain-push-every: 1s                         # an option-chain stream is rebuilt and sent at most this often
+    linger: 30s                                  # an instrument nobody watches stays subscribed this long
+    silent-for: 10s                              # a ticker socket silent this long (Kite beats every second) is reopened
+    keep-alive-every: 15s                        # an idle stream gets a status event this often
+    max-instruments: 200                         # per tick stream (and per quote read)
+    max-streams-per-user: 5
+    timeout: 30m                                 # a stream ends after this; the client opens a new one
+  instruments:
+    fresh-from: "08:30"                          # Kite's new list is out by then (IST)
+    min-rows: 1000                               # a smaller list is taken as broken: the previous one is kept
+    retry-after: 5m
+  history:
+    today-for: 30s                               # today's candles from Kite are reused this long (closed days are stored)
+    max-requests: 20                             # Kite requests one candle read may take (e.g. 20 x 60 days of minute candles)
+    session-open:                                # intraday candles count from the session open, like Kite's
+      NSE: "09:15"
+      BSE: "09:15"
+      NFO: "09:15"
+      BFO: "09:15"
+      MCX: "09:00"
+      CDS: "09:00"
+      BCD: "09:00"
+  options:
+    risk-free-rate: 0.065                        # yearly, for IV and Greeks (6.5 %)
+    strikes: 15                                  # strikes each side of the money, unless asked otherwise
+    max-strikes: 50
+    spots:                                       # the index each underlying's options are priced on; a stock's is NSE:{name}
+      NIFTY: "NSE:NIFTY 50"
+      BANKNIFTY: "NSE:NIFTY BANK"
+      FINNIFTY: "NSE:NIFTY FIN SERVICE"
+      MIDCPNIFTY: "NSE:NIFTY MID SELECT"
+      NIFTYNXT50: "NSE:NIFTY NEXT 50"
+      SENSEX: "BSE:SENSEX"
+      BANKEX: "BSE:BANKEX"
+      SENSEX50: "BSE:SENSEX50"
+    expiry-close:                                # when contracts stop trading on their expiry day (IST)
+      NFO: "15:30"
+      BFO: "15:30"
+      MCX: "23:30"
+      CDS: "12:30"
+      BCD: "12:30"
+  broker-service:                                # where Zerodha sessions come from (internal API)
+    url: ${BROKER_SERVICE_URL:http://localhost:8082}
+    internal-api-key: ${INTERNAL_API_KEY:}       # same value as broker-service; required once Zerodha data is on
+  internal:                                      # API for other AlgoTrade services (order-service): off without a key
+    api-key: ${INTERNAL_API_KEY:}               # the same key; at least 32 characters
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db

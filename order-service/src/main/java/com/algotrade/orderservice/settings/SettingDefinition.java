@@ -21,7 +21,7 @@ import lombok.NoArgsConstructor;
  * the code that enforces them; an admin may change only {@link #traderOverridable}.
  */
 @Entity
-@Table(name = "setting_definitions")
+@Table(schema = "public", name = "setting_definitions")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class SettingDefinition {

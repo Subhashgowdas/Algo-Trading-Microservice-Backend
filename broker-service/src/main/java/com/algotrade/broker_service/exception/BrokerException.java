@@ -64,20 +64,8 @@ public class BrokerException extends RuntimeException {
 		return brokerCode;
 	}
 
-	public String getBrokerErrorCode() {
-		return brokerErrorCode;
-	}
-
-	public String getBrokerRawMessage() {
-		return brokerRawMessage;
-	}
-
 	public String getCorrelationId() {
 		return correlationId;
-	}
-
-	public Integer getHttpStatusCode() {
-		return httpStatusCode;
 	}
 
 	/**

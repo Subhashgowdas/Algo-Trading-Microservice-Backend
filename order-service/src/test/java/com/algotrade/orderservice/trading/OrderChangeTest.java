@@ -4,7 +4,6 @@ import static com.algotrade.orderservice.trading.ScriptedBroker.Next.REJECT;
 import static com.algotrade.orderservice.trading.ScriptedBroker.Next.TIMEOUT_LOST;
 import static com.algotrade.orderservice.trading.ScriptedBroker.Next.TIMEOUT_PLACED;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
 import java.util.List;

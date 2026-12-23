@@ -53,11 +53,17 @@ logging:
 app:
   trading:
     zone: Asia/Kolkata                           # days and weeks (loss limits, pre-commitment) start at midnight here
+    mode:                                        # paper and live kept apart (SQL 15); each user's switch: /api/trading/mode
+      header-required: false                     # true: a trading request without X-Trading-Mode is refused (once every client sends it)
   paper:
     starting-capital: 1000000                    # a new paper account starts with ₹10,00,000
+    price-feed: ZERODHA                          # paper trades on this broker's live prices, read with each trader's own login (empty: typed prices only)
+    feed-every: 2000                             # ms: open paper orders are checked against live prices this often
+  reports:
+    snapshot-cron: "0 5 * * * *"                 # each finished day's results are written at :05 past every hour (catch-up over 7 days)
   brokers:
     zerodha:
-      enabled: false                             # needs a Kite session source (next step); plans for ZERODHA are refused until then
+      enabled: false                             # true needs INTERNAL_API_KEY (sessions come from broker-service); while off, ZERODHA plans are refused
       base-url: https://api.kite.trade
       product: CNC                               # equity plans that name no product (CNC or MTF); derivatives: NRML
       market-protection: "-1"                    # Kite refuses API MARKET and SL-M orders without it; -1 = Zerodha picks the band
@@ -74,6 +80,8 @@ app:
   broker-service:                                # where Zerodha sessions come from (internal API)
     url: ${BROKER_SERVICE_URL:http://localhost:8082}
     internal-api-key: ${INTERNAL_API_KEY:}      # same value as broker-service; required once Zerodha is enabled
+  market-data:                                   # Zerodha prices from market-data-service's ticker (internal API, same key)
+    url: ${MARKET_DATA_URL:}                    # e.g. http://localhost:8084; empty: order-service asks Kite's quote API itself
 
 management:
   endpoint:

@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /**
  * Settings for the Zerodha (Kite Connect v3) adapter, {@code app.brokers.zerodha.*}.
  *
- * @param enabled          off until a session source is wired (see {@link KiteSessions})
+ * @param enabled          turns the adapter on; its sessions come from broker-service (see {@link KiteSessions})
  * @param baseUrl          the Kite API; a simulated Kite in tests
  * @param product          the product of an equity plan that names none: CNC (delivery, no auto
  *                         square-off) or MTF. Derivative plans default to NRML. A plan may choose its

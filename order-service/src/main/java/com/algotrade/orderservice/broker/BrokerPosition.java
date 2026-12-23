@@ -10,4 +10,15 @@ import java.math.BigDecimal;
  * @param pnl       the broker's profit or loss on it (realised and open), may be null
  */
 public record BrokerPosition(String instrument, Product product, int quantity, BigDecimal averagePrice,
-		BigDecimal lastPrice, BigDecimal pnl, boolean overnight) {}
+		BigDecimal lastPrice, BigDecimal pnl, boolean overnight, BigDecimal multiplier) {
+
+	/** {@code multiplier}: units per quantity as the broker counts the position (Kite's multiplier); 1 if not given. */
+	public BrokerPosition {
+		multiplier = multiplier == null ? BigDecimal.ONE : multiplier;
+	}
+
+	public BrokerPosition(String instrument, Product product, int quantity, BigDecimal averagePrice, BigDecimal lastPrice,
+			BigDecimal pnl, boolean overnight) {
+		this(instrument, product, quantity, averagePrice, lastPrice, pnl, overnight, BigDecimal.ONE);
+	}
+}

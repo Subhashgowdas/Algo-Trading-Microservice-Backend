@@ -3,7 +3,7 @@
 #   1. common-cache-infrastructure  -> installed to ~/.m2
 #   2. algotrade-security-starter   -> installed to ~/.m2
 #   3. algotrade-email-starter      -> installed to ~/.m2
-#   4. auth-service, broker-service, order-service -> runnable jars in <service>/target/
+#   4. auth-service, broker-service, order-service, market-data-service -> runnable jars in <service>/target/
 #
 # Usage: scripts/build-all.sh [--skip-tests]
 set -euo pipefail
@@ -36,6 +36,9 @@ step "broker-service (package)"
 step "order-service (package)"
 "$ROOT/order-service/mvnw" "${ARGS[@]}" -f "$ROOT/order-service/pom.xml" package
 
+step "market-data-service (package)"
+"$ROOT/market-data-service/mvnw" "${ARGS[@]}" -f "$ROOT/market-data-service/pom.xml" package
+
 echo
 echo "Done. Jars:"
-ls -1 "$ROOT"/auth-service/target/*.jar "$ROOT"/broker-service/target/*.jar "$ROOT"/order-service/target/*.jar | grep -v '\.original$'
+ls -1 "$ROOT"/auth-service/target/*.jar "$ROOT"/broker-service/target/*.jar "$ROOT"/order-service/target/*.jar "$ROOT"/market-data-service/target/*.jar | grep -v '\.original$'

@@ -18,12 +18,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param zone               exchange time zone (Asia/Kolkata)
  * @param days               weekdays the exchanges trade
  * @param holidays           exchange holidays, yyyy-MM-dd; update every year from the NSE holiday list
- * @param instrumentsRefresh when the brokers publish the day's instrument list
  * @param markets            trading hours per market (e.g. NSE, MCX)
  */
 @ConfigurationProperties("app.trading")
 public record TradingProperties(String zone, List<DayOfWeek> days, List<String> holidays,
-		String instrumentsRefresh, Map<String, Market> markets) {
+		Map<String, Market> markets) {
 
 	/**
 	 * @param open           first minute of trading, HH:mm
@@ -47,13 +46,11 @@ public record TradingProperties(String zone, List<DayOfWeek> days, List<String> 
 		days = days == null || days.isEmpty()
 				? List.copyOf(EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY)) : List.copyOf(days);
 		holidays = holidays == null ? List.of() : List.copyOf(holidays);
-		instrumentsRefresh = instrumentsRefresh == null || instrumentsRefresh.isBlank() ? "08:30" : instrumentsRefresh;
 		markets = markets == null || markets.isEmpty()
 				? Map.of("NSE", new Market("09:15", "15:30", null))
 				: new TreeMap<>(markets);
 		// Fail at startup, not on the first request, if a value cannot be read.
 		ZoneId.of(zone);
-		LocalTime.parse(instrumentsRefresh);
 		holidays.forEach(LocalDate::parse);
 		markets.values().forEach(m -> {
 			m.openTime();

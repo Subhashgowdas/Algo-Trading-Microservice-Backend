@@ -43,6 +43,10 @@ import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.PlanRequest;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
+import com.algotrade.orderservice.charges.ChargeAdjustment;
+import com.algotrade.orderservice.charges.ChargesService;
 import com.algotrade.orderservice.paper.PaperAccount;
 import com.algotrade.orderservice.paper.PaperAccounts;
 import com.algotrade.orderservice.paper.PaperExchange;
@@ -100,19 +104,22 @@ public class OrderManager implements OrderUpdateListener {
 	private final GttTriggerRepository gtts;
 	private final GttProperties gttSettings;
 	private final PaperAccounts accounts;
+	private final AccountLocks locks;
 	private final Journal journal;
 	private final Clock clock;
 	private final TransactionTemplate transactions;
+	private final ChargesService charges;
 
 	private final ThreadLocal<Deque<Runnable>> queue = new ThreadLocal<>();
 	private final ThreadLocal<List<Runnable>> staged = new ThreadLocal<>();
 	private volatile boolean ready;
 	/** GTTs with a change on its way (one at a time; the broker's GTT is then read to settle it). */
-	private final Set<Long> gttChanging = ConcurrentHashMap.newKeySet();
+	private final Set<String> gttChanging = ConcurrentHashMap.newKeySet();
 
 	public OrderManager(Brokers brokers, TradePlanRepository plans, BrokerOrderRepository orders,
 			OrderChangeRepository changes, GttTriggerRepository gtts, GttProperties gttSettings, PaperAccounts accounts,
-			Journal journal, Clock clock, TransactionTemplate transactions) {
+			AccountLocks locks, Journal journal, Clock clock, TransactionTemplate transactions, ChargesService charges) {
+		this.charges = charges;
 		this.brokers = brokers;
 		this.changes = changes;
 		this.gtts = gtts;
@@ -120,6 +127,7 @@ public class OrderManager implements OrderUpdateListener {
 		this.plans = plans;
 		this.orders = orders;
 		this.accounts = accounts;
+		this.locks = locks;
 		this.journal = journal;
 		this.clock = clock;
 		this.transactions = transactions;
@@ -131,7 +139,8 @@ public class OrderManager implements OrderUpdateListener {
 	 * Decides and stores a plan; an approved plan sets its money aside and sends its entry.
 	 *
 	 * @param clientKey the client's idempotency key: a plan already made with it is returned instead
-	 * @param decider   the discipline engine's decision, made with the user's account locked
+	 * @param decider   the discipline engine's decision, made with the user's account locked (given the paper
+	 *                  account on paper, null on a live broker)
 	 * @return the plan's id
 	 */
 	public long submit(long userId, PlanRequest request, String clientKey, Function<PaperAccount, Decision> decider) {
@@ -144,8 +153,11 @@ public class OrderManager implements OrderUpdateListener {
 	 */
 	public long submit(long userId, PlanRequest request, String clientKey, BigDecimal judgedPrice, BigDecimal tickSize,
 			Function<PaperAccount, Decision> decider) {
-		return drive(() -> {
-			PaperAccount account = accounts.locked(userId);
+		TradingMode mode = TradingMode.of(request.brokerCode());
+		// Binds the plan's side, or refuses when the other side is bound: a plan never crosses over.
+		return ModeContext.call(mode, () -> drive(() -> {
+			locks.lock(userId);
+			PaperAccount account = mode == TradingMode.PAPER ? accounts.locked(userId) : null;
 			if (clientKey != null) {
 				Optional<TradePlan> seen = plans.findByUserIdAndClientKey(userId, clientKey);
 				if (seen.isPresent()) {
@@ -178,13 +190,13 @@ public class OrderManager implements OrderUpdateListener {
 			OrderType type = plan.getEntryType() == EntryType.MARKET ? OrderType.MARKET : OrderType.LIMIT;
 			newOrder(plan, OrderRole.ENTRY, plan.entrySide(), type, plan.getEntryPrice(), null, plan.entryOptions());
 			return plan.getId();
-		});
+		}));
 	}
 
 	/** Closes an open position: its stop and target are cancelled first, then the exit goes at market. */
 	public void exit(long userId, long planId) {
 		drive(() -> {
-			accounts.locked(userId);
+			locks.lock(userId);
 			requireReady();
 			startExit(find(userId, planId), ExitReason.MANUAL);
 			return null;
@@ -200,7 +212,7 @@ public class OrderManager implements OrderUpdateListener {
 	 */
 	public boolean squareOff(long userId, long planId) {
 		return drive(() -> {
-			accounts.locked(userId);
+			locks.lock(userId);
 			requireReady();
 			TradePlan plan = find(userId, planId);
 			if (plan.getStatus() == PlanStatus.OPEN && !plan.isExitRequested()) {
@@ -233,11 +245,11 @@ public class OrderManager implements OrderUpdateListener {
 	 */
 	public void convert(long userId, long planId, Product to) {
 		drive(() -> {
-			accounts.locked(userId);
+			locks.lock(userId);
 			requireReady();
 			TradePlan plan = find(userId, planId);
 			if (!changes.findByPlanIdAndStateIn(planId, CHANGING).isEmpty()
-					|| gtts.findByPlanIdOrderById(planId).stream().anyMatch(g -> gttChanging.contains(g.getId()))) {
+					|| gtts.findByPlanIdOrderById(planId).stream().anyMatch(g -> gttChanging.contains(gttKey(g)))) {
 				throw TradingException.conflict("CHANGE_IN_PROGRESS", "A change of this plan is still on its way to the"
 						+ " broker; wait for it.");
 			}
@@ -290,7 +302,7 @@ public class OrderManager implements OrderUpdateListener {
 	/** Cancels a plan still waiting for its entry; it becomes CANCELLED when the broker confirms. */
 	public void cancel(long userId, long planId) {
 		drive(() -> {
-			accounts.locked(userId);
+			locks.lock(userId);
 			requireReady();
 			TradePlan plan = find(userId, planId);
 			if (plan.getStatus() != PlanStatus.PENDING_ENTRY) {
@@ -324,7 +336,7 @@ public class OrderManager implements OrderUpdateListener {
 	public void change(long userId, long planId, BigDecimal entry, BigDecimal stop, BigDecimal target, String clientKey,
 			BigDecimal lastPrice, Function<TradePlan, List<Check>> reviewer) {
 		drive(() -> {
-			accounts.locked(userId);
+			locks.lock(userId);
 			if (!changes.findByUserIdAndClientKey(userId, clientKey).isEmpty()) {
 				return null;
 			}
@@ -340,7 +352,7 @@ public class OrderManager implements OrderUpdateListener {
 						+ plan.getConvertTo() + "; its stop and target can change once that is done.");
 			}
 			if (!changes.findByPlanIdAndStateIn(planId, CHANGING).isEmpty()
-					|| gtts.findByPlanIdOrderById(planId).stream().anyMatch(g -> gttChanging.contains(g.getId()))) {
+					|| gtts.findByPlanIdOrderById(planId).stream().anyMatch(g -> gttChanging.contains(gttKey(g)))) {
 				throw TradingException.conflict("CHANGE_IN_PROGRESS", "A change of this plan is still on its way to the"
 						+ " broker; wait for it.");
 			}
@@ -415,11 +427,16 @@ public class OrderManager implements OrderUpdateListener {
 		runQueued(() -> verifyNow(changeId));
 	}
 
-	/** The kill switch: cancels every entry still waiting, for one user. Positions keep their stops. */
-	public int cancelWaitingEntries(long userId, String why) {
+	/**
+	 * The kill switch: cancels every entry still waiting, for one user on the bound side (at one broker,
+	 * or at every broker when {@code brokerCode} is null). Positions keep their stops.
+	 */
+	public int cancelWaitingEntries(long userId, String brokerCode, String why) {
+		ModeContext.require();
 		return drive(() -> {
-			accounts.locked(userId);
-			List<TradePlan> waiting = plans.findByUserIdAndStatus(userId, PlanStatus.PENDING_ENTRY);
+			locks.lock(userId);
+			List<TradePlan> waiting = plans.findByUserIdAndStatus(userId, PlanStatus.PENDING_ENTRY).stream()
+					.filter(p -> brokerCode == null || brokerCode.equals(p.getBrokerCode())).toList();
 			for (TradePlan plan : waiting) {
 				journal.plan(plan, "KILL_SWITCH", "Waiting entry cancelled: " + why);
 				live(plan, EnumSet.of(OrderRole.ENTRY)).forEach(this::requestCancel);
@@ -429,8 +446,9 @@ public class OrderManager implements OrderUpdateListener {
 		});
 	}
 
-	/** Users with entries still waiting (for the platform kill switch). */
+	/** Users with entries still waiting on the bound side (for the platform kill switch). */
 	public List<Long> usersWithWaitingEntries() {
+		ModeContext.require();
 		return plans.findByStatus(PlanStatus.PENDING_ENTRY).stream().map(TradePlan::getUserId).distinct().toList();
 	}
 
@@ -439,16 +457,20 @@ public class OrderManager implements OrderUpdateListener {
 	/** A broker's update (fill, cancel, reject), in any order and possibly repeated. */
 	@Override
 	public void onUpdate(String brokerCode, long userId, BrokerOrderReport report) {
-		Runnable task = () -> inTransaction(() -> {
-			applyUpdate(brokerCode, userId, report);
-			return null;
+		// The broker's side: a paper fill is applied to paper's tables, a Zerodha one to live's; one
+		// reported while the other side is bound is refused.
+		ModeContext.run(TradingMode.of(brokerCode), () -> {
+			Runnable task = () -> inTransaction(() -> {
+				applyUpdate(brokerCode, userId, report);
+				return null;
+			});
+			Deque<Runnable> running = queue.get();
+			if (running != null) {
+				running.add(task); // reported during a call we made: handled after it, in order
+				return;
+			}
+			runQueued(task);
 		});
-		Deque<Runnable> running = queue.get();
-		if (running != null) {
-			running.add(task); // reported during a call we made: handled after it, in order
-			return;
-		}
-		runQueued(task);
 	}
 
 	/**
@@ -677,7 +699,7 @@ public class OrderManager implements OrderUpdateListener {
 			BrokerOrder order = orders.findById(change.getOrderId()).orElseThrow();
 			Instant now = clock.instant();
 			switch (result) {
-				case SendResult.Accepted accepted -> {
+				case SendResult.Accepted _ -> {
 					order.modifySent(now);
 					change.accepted(now);
 					journal.order(order, "CHANGE_ACCEPTED", order.getRole() + " " + order.getTag()
@@ -809,7 +831,7 @@ public class OrderManager implements OrderUpdateListener {
 		if (userId == null) {
 			return null;
 		}
-		accounts.locked(userId);
+		locks.lock(userId);
 		return changes.findById(changeId).orElseThrow();
 	}
 
@@ -855,7 +877,7 @@ public class OrderManager implements OrderUpdateListener {
 	// ================================================================ updates
 
 	private void applyUpdate(String brokerCode, long userId, BrokerOrderReport report) {
-		accounts.locked(userId);
+		locks.lock(userId);
 		BrokerOrder order = report.tag() == null ? null : orders.findByTag(report.tag()).orElse(null);
 		if (order == null && report.brokerOrderId() != null) {
 			// No tag of ours: an order a GTT placed, known by the broker's id (or one placed on the broker's site).
@@ -913,10 +935,46 @@ public class OrderManager implements OrderUpdateListener {
 			return;
 		}
 		TradePlan plan = plans.findById(order.getPlanId()).orElseThrow();
+		if (next == OrderStatus.FILLED) {
+			charge(plan, order); // every fill pays, even one that comes too late for its plan
+		}
 		if (order.getRole() == OrderRole.ENTRY) {
 			onEntry(plan, order);
 		} else {
 			onExitSide(plan, order);
+		}
+	}
+
+	/**
+	 * The fill's brokerage, taxes and fees, worked out once with the rates of now and saved with it
+	 * ({@link ChargesService}); added to the plan, and on paper taken from the paper cash, as a broker
+	 * takes them from the account. Earlier fills of the scrip that day which this one met (bought and
+	 * sold the same day: intraday, not delivery) are corrected on their own plans the same way.
+	 */
+	private void charge(TradePlan plan, BrokerOrder order) {
+		Instant now = clock.instant();
+		ChargesService.Recorded recorded = charges.record(order, plan.units());
+		BigDecimal total = recorded.total();
+		plan.addCharges(total, now);
+		pay(plan, total, now);
+		journal.plan(plan, "CHARGES", total == null
+				? "Charges not recorded for the " + order.getRole() + " fill (see its fill charges)."
+				: "Charges " + total + " on the " + order.getRole() + " fill: brokerage, taxes and fees.", total);
+		for (ChargeAdjustment a : recorded.adjustments()) {
+			TradePlan of = a.getPlanId() == plan.getId() ? plan : plans.findById(a.getPlanId()).orElseThrow();
+			of.addCharges(a.getTotal(), now);
+			pay(of, a.getTotal(), now);
+			journal.plan(of, "CHARGES_ADJUSTED", (a.getTotal() == null
+					? "Charges correction not recorded: "
+					: "Charges " + (a.getTotal().signum() > 0 ? "+" : "") + a.getTotal() + " on the fill of order "
+							+ a.getOrderId() + ": ") + a.getNote(), a.getTotal());
+		}
+	}
+
+	/** On paper, charges come off the cash (a negative amount, given back, goes on it). */
+	private void pay(TradePlan plan, BigDecimal amount, Instant now) {
+		if (amount != null && amount.signum() != 0 && isPaper(plan)) {
+			accounts.locked(plan.getUserId()).charge(amount, now);
 		}
 	}
 
@@ -1240,7 +1298,7 @@ public class OrderManager implements OrderUpdateListener {
 				return null;
 			}
 			switch (result) {
-				case SendResult.Accepted accepted -> convertDone(plan);
+				case SendResult.Accepted _ -> convertDone(plan);
 				case SendResult.Rejected rejected -> convertFailed(plan, "The broker refused the conversion: "
 						+ rejected.message());
 				case SendResult.Unknown unknown -> journal.plan(plan, "CONVERT_UNKNOWN", "No answer from the broker for"
@@ -1334,7 +1392,7 @@ public class OrderManager implements OrderUpdateListener {
 		if (plan == null) {
 			return null;
 		}
-		accounts.locked(plan.getUserId());
+		locks.lock(plan.getUserId());
 		return plans.findById(planId).orElseThrow();
 	}
 
@@ -1799,7 +1857,7 @@ public class OrderManager implements OrderUpdateListener {
 		SendResult result = callGtt(gtt.getBrokerCode(), broker -> broker.deleteGtt(gtt.getUserId(),
 				gtt.getBrokerGttId()));
 		switch (result) {
-			case SendResult.Accepted accepted -> inTransaction(() -> {
+			case SendResult.Accepted _ -> inTransaction(() -> {
 				GttTrigger found = lockedGtt(gttId);
 				if (found.getState() == GttTrigger.State.ACTIVE) {
 					found.deleted(clock.instant());
@@ -1809,8 +1867,8 @@ public class OrderManager implements OrderUpdateListener {
 				}
 				return null;
 			});
-			case SendResult.Rejected rejected -> checkGttNow(gttId); // usually: it fired a moment ago
-			case SendResult.Unknown unknown -> {
+			case SendResult.Rejected _ -> checkGttNow(gttId); // usually: it fired a moment ago
+			case SendResult.Unknown _ -> {
 				// The next check reads it and asks again if it is still there.
 			}
 		}
@@ -1840,14 +1898,15 @@ public class OrderManager implements OrderUpdateListener {
 				+ (stop != null ? (entry != null ? ", " : "") + "stop " + stop : "")
 				+ (target != null ? (entry != null || stop != null ? ", " : "") + "target " + target : "") + ".");
 		long id = gtt.getId();
+		String key = gttKey(gtt);
 		later(() -> {
-			if (!gttChanging.add(id)) {
+			if (!gttChanging.add(key)) {
 				return;
 			}
 			try {
 				sendGttChange(id, entry, stop, target, lastPrice);
 			} finally {
-				gttChanging.remove(id);
+				gttChanging.remove(key);
 			}
 		});
 	}
@@ -1886,7 +1945,7 @@ public class OrderManager implements OrderUpdateListener {
 			TradePlan plan = plans.findById(gtt.getPlanId()).orElseThrow();
 			Instant now = clock.instant();
 			switch (result) {
-				case SendResult.Accepted accepted -> {
+				case SendResult.Accepted _ -> {
 					gtt.repriced(sending.trigger(), sending.limit(), sending.targetTrigger(), sending.targetLimit(),
 							sending.lastPrice(), now);
 					journal.plan(plan, "GTT_CHANGED", describe(gtt));
@@ -1937,7 +1996,7 @@ public class OrderManager implements OrderUpdateListener {
 		if (userId == null) {
 			return null;
 		}
-		accounts.locked(userId);
+		locks.lock(userId);
 		return gtts.findById(gttId).orElseThrow();
 	}
 
@@ -1962,7 +2021,7 @@ public class OrderManager implements OrderUpdateListener {
 		if (userId == null) {
 			return null;
 		}
-		accounts.locked(userId);
+		locks.lock(userId);
 		return orders.findById(orderId).orElseThrow();
 	}
 
@@ -1975,6 +2034,11 @@ public class OrderManager implements OrderUpdateListener {
 		if (isPaper(plan)) {
 			accounts.locked(plan.getUserId()).release(plan.getBlockedAmount(), pnl, clock.instant());
 		}
+	}
+
+	/** Ids are counted per side: paper's GTT 5 and live's GTT 5 are different GTTs. */
+	private static String gttKey(GttTrigger gtt) {
+		return TradingMode.of(gtt.getBrokerCode()).name() + ":" + gtt.getId();
 	}
 
 	private static boolean isPaper(TradePlan plan) {

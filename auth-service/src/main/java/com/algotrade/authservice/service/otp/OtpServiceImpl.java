@@ -46,6 +46,7 @@ import com.algotrade.common.cache.CacheService;
 public class OtpServiceImpl implements OtpService {
 
 	private static final Logger log = LoggerFactory.getLogger(OtpServiceImpl.class);
+	private static final String ACCOUNT_EXISTS_TEMPLATE = "ACCOUNT_EXISTS";
 
 	private enum Purpose {
 		REGISTRATION("reg", CacheKeyPrefix.AUTH_OTP, "REG_OTP", "otp"),
@@ -90,9 +91,8 @@ public class OtpServiceImpl implements OtpService {
 
 	@Override
 	public void sendOtp(String email) {
-		send(Purpose.REGISTRATION, email, otpProperties.getMaxAttempts(),
-				Duration.ofSeconds(otpProperties.getResendDelaySeconds()),
-				Duration.ofSeconds(otpProperties.getTtlSeconds()));
+		throttle(Purpose.REGISTRATION, email);
+		send(Purpose.REGISTRATION, email, Duration.ofSeconds(otpProperties.getTtlSeconds()));
 	}
 
 	@Override
@@ -101,10 +101,21 @@ public class OtpServiceImpl implements OtpService {
 	}
 
 	@Override
+	public void sendAccountExistsNotice(String email) {
+		throttle(Purpose.REGISTRATION, email); // the same counter as a code, so both answer alike
+		emailSender.send(EmailMessage.of(email, emailTemplates.render(ACCOUNT_EXISTS_TEMPLATE, Map.of()),
+				ACCOUNT_EXISTS_TEMPLATE));
+	}
+
+	@Override
+	public void throttleRegistrationSend(String email) {
+		throttle(Purpose.REGISTRATION, email);
+	}
+
+	@Override
 	public void sendResetToken(String email) {
-		send(Purpose.PASSWORD_RESET, email, otpProperties.getResetTokenMaxAttempts(),
-				Duration.ofSeconds(otpProperties.getResetTokenResendDelaySeconds()),
-				Duration.ofSeconds(otpProperties.getResetTokenTtlSeconds()));
+		throttle(Purpose.PASSWORD_RESET, email);
+		send(Purpose.PASSWORD_RESET, email, Duration.ofSeconds(otpProperties.getResetTokenTtlSeconds()));
 	}
 
 	@Override
@@ -112,14 +123,28 @@ public class OtpServiceImpl implements OtpService {
 		return verify(Purpose.PASSWORD_RESET, email, token);
 	}
 
-	private void send(Purpose purpose, String email, int maxSends, Duration sendWindow, Duration codeTtl) {
-		String normalized = normalize(email);
-		String key = EmailAddresses.fingerprint(normalized);
-		Decision sends = rateLimiter.tryAcquire("code-send:" + purpose.id + ":" + key, maxSends, sendWindow);
+	@Override
+	public void throttleResetSend(String email) {
+		throttle(Purpose.PASSWORD_RESET, email);
+	}
+
+	/** Counts one email against the per-email send limit of the purpose; throws past it. */
+	private void throttle(Purpose purpose, String email) {
+		boolean registration = purpose == Purpose.REGISTRATION;
+		int maxSends = registration ? otpProperties.getMaxAttempts() : otpProperties.getResetTokenMaxAttempts();
+		Duration window = Duration.ofSeconds(registration ? otpProperties.getSendWindowSeconds()
+				: otpProperties.getResetTokenSendWindowSeconds());
+		String key = EmailAddresses.fingerprint(normalize(email));
+		Decision sends = rateLimiter.tryAcquire("code-send:" + purpose.id + ":" + key, maxSends, window);
 		if (!sends.allowed()) {
 			throw new TooManyRequestsException("Too many codes requested. Please wait before trying again.",
 					sends.retryAfter());
 		}
+	}
+
+	private void send(Purpose purpose, String email, Duration codeTtl) {
+		String normalized = normalize(email);
+		String key = EmailAddresses.fingerprint(normalized);
 
 		String code = otpGenerator.generate(otpProperties.getLength());
 		RenderedEmail rendered = emailTemplates.render(purpose.template, Map.of(

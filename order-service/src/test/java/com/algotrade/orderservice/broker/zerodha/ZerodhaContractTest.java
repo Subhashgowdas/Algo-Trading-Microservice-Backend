@@ -36,7 +36,6 @@ import com.algotrade.orderservice.broker.ErrorCategory;
 import com.algotrade.orderservice.broker.OrderOptions;
 import com.algotrade.orderservice.broker.OrderRequest;
 import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.Validity;
 import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.broker.SendResult;
 import com.algotrade.orderservice.trading.OrderSide;

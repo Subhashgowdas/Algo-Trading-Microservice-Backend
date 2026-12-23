@@ -14,7 +14,7 @@ import lombok.NoArgsConstructor;
 
 /** One instrument on one of a user's watchlists (1 to 5), at its place in the list. */
 @Entity
-@Table(name = "watchlist_items")
+@Table(schema = "public", name = "watchlist_items")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class WatchlistItem {

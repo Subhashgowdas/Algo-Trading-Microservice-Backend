@@ -18,8 +18,6 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Set;
-
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -41,6 +39,7 @@ import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
 import com.algotrade.orderservice.security.OrderSecurityConfig;
 import com.algotrade.orderservice.trading.TradingException;
 import com.algotrade.orderservice.trading.TradingExceptionHandler;
+import com.algotrade.orderservice.trading.TradingService;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 import com.algotrade.security.AlgoTradeSecurityProperties;
 import com.algotrade.security.token.AccessTokenDecoders;
@@ -61,6 +60,12 @@ class InstrumentControllerTest {
 
 	@Autowired private MockMvc mockMvc;
 	@MockitoBean private InstrumentService instruments;
+	@MockitoBean private TradingService trading;
+
+	@org.junit.jupiter.api.BeforeEach
+	void setUp() {
+		when(trading.listBroker(any())).thenReturn("ZERODHA");
+	}
 
 	@TestConfiguration
 	static class Keys {
@@ -75,30 +80,44 @@ class InstrumentControllerTest {
 
 	@Test
 	void searchingNeedsBrokerRead() throws Exception {
-		when(instruments.search(anyLong(), anyString(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
+		when(instruments.search(anyLong(), any(), anyString(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
 
 		mockMvc.perform(get("/api/instruments/search?q=infy").header("Authorization", token("profile")))
 				.andExpect(status().isForbidden());
 		mockMvc.perform(get("/api/instruments/search?q=infy&exchange=NSE").header("Authorization", token("broker:read")))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.list.loading").value(true));
-		verify(instruments).search(7L, "infy", "NSE", null);
+		verify(instruments).search(7L, "ZERODHA", "infy", "NSE", null);
+	}
+
+	@Test
+	void theAccountNamedPicksWhoseListIsSearched() throws Exception {
+		when(trading.listBroker("PAPER")).thenReturn("ZERODHA"); // paper searches its price feed's list
+		when(trading.listBroker("FYERS")).thenThrow(TradingException.conflict("MODE_MISMATCH", "Switch to live first."));
+		when(instruments.search(anyLong(), any(), anyString(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
+
+		mockMvc.perform(get("/api/instruments/search?q=infy&broker=PAPER").header("Authorization", token("broker:read")))
+				.andExpect(status().isOk());
+		verify(instruments).search(7L, "ZERODHA", "infy", null, null);
+		mockMvc.perform(get("/api/instruments/status?broker=FYERS").header("Authorization", token("broker:read")))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.code").value("MODE_MISMATCH"));
 	}
 
 	@Test
 	void loadingTheListAgainNeedsBrokerTrade() throws Exception {
-		when(instruments.refresh(anyLong())).thenReturn(STATUS);
+		when(instruments.refresh(anyLong(), any())).thenReturn(STATUS);
 
 		mockMvc.perform(post("/api/instruments/refresh").header("Authorization", token("broker:read")))
 				.andExpect(status().isForbidden());
-		verify(instruments, never()).refresh(anyLong());
+		verify(instruments, never()).refresh(anyLong(), any());
 		mockMvc.perform(post("/api/instruments/refresh").header("Authorization", token("broker:read broker:trade")))
 				.andExpect(status().isOk());
 	}
 
 	@Test
 	void refusalsCarryTheirCode() throws Exception {
-		when(instruments.search(anyLong(), anyString(), any(), any()))
+		when(instruments.search(anyLong(), any(), anyString(), any(), any()))
 				.thenThrow(TradingException.invalid("INVALID_QUERY", "Type a symbol"));
 
 		mockMvc.perform(get("/api/instruments/search?q=%25").header("Authorization", token("broker:read")))

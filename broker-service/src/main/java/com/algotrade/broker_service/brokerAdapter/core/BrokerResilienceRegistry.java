@@ -151,23 +151,6 @@ public class BrokerResilienceRegistry {
 	}
 
 	// ───────────────────────────────────────────────────────────────
-	// Observability & Operational Controls
-	// ───────────────────────────────────────────────────────────────
-
-	public CircuitBreaker.State getCircuitBreakerState(String brokerCode) {
-		return getOrCreateCircuitBreaker(normalize(brokerCode)).getState();
-	}
-
-	public void resetCircuitBreaker(String brokerCode) {
-		String normalized = normalize(brokerCode);
-		CircuitBreaker cb = brokerCircuitBreakers.get(normalized);
-		if (cb != null) {
-			cb.reset();
-			log.info("Manually reset CircuitBreaker for broker={}", normalized);
-		}
-	}
-
-	// ───────────────────────────────────────────────────────────────
 	// Internal Registry Resolution & Dynamic Rate-Limit Sync
 	// ───────────────────────────────────────────────────────────────
 
@@ -252,12 +235,5 @@ public class BrokerResilienceRegistry {
 
 	private static boolean shouldRetryRead(Throwable throwable) {
 		return throwable instanceof BrokerException be && be.isRetryableOnRead();
-	}
-
-	private static String normalize(String brokerCode) {
-		if (brokerCode == null || brokerCode.isBlank()) {
-			throw new BrokerException(ErrorCode.BROKER_NOT_FOUND, "Broker code must not be null or blank");
-		}
-		return brokerCode.trim().toUpperCase(Locale.ROOT);
 	}
 }

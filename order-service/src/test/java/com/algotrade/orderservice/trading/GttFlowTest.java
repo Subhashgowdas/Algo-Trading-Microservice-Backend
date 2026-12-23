@@ -20,6 +20,8 @@ import com.algotrade.orderservice.broker.Validity;
 import com.algotrade.orderservice.broker.Variety;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 
 /**
  * GTTs through the order core, against a broker that keeps them (as Zerodha does): an entry that
@@ -153,7 +155,7 @@ class GttFlowTest {
 	void aKillSwitchDeletesWaitingGttEntries() {
 		long id = gttLong();
 
-		h.manager.cancelWaitingEntries(TradingHarness.USER, "test");
+		ModeContext.run(TradingMode.LIVE, () -> h.manager.cancelWaitingEntries(TradingHarness.USER, null, "test"));
 
 		assertThat(h.plan(id).getStatus()).isEqualTo(PlanStatus.CANCELLED);
 		assertThat(broker.gttDeletes).hasSize(1);

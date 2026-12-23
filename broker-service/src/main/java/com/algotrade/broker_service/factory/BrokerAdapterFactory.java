@@ -3,7 +3,6 @@ package com.algotrade.broker_service.factory;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -68,23 +67,6 @@ public class BrokerAdapterFactory {
 		}
 
 		return adapter;
-	}
-
-	/**
-	 * Returns true if an adapter is registered for the given broker code.
-	 */
-	public boolean isSupported(String brokerName) {
-		if (brokerName == null || brokerName.isBlank()) {
-			return false;
-		}
-		return adapterRegistry.containsKey(brokerName.trim().toUpperCase(Locale.ROOT));
-	}
-
-	/**
-	 * Returns an immutable set of all registered canonical broker codes.
-	 */
-	public Set<String> getSupportedBrokers() {
-		return adapterRegistry.keySet();
 	}
 
 	private static String normalizeBrokerCode(String brokerName) {

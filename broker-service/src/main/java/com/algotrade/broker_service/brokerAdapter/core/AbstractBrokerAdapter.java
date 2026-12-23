@@ -24,11 +24,6 @@ import com.algotrade.broker_service.dto.BrokerMetaDataConfig;
 import com.algotrade.broker_service.exception.BrokerException;
 import com.algotrade.broker_service.exception.ErrorCode;
 import com.algotrade.broker_service.model.BrokerCredentials;
-import com.algotrade.broker_service.model.CancelOrderRequest;
-import com.algotrade.broker_service.model.ConvertPositionRequest;
-import com.algotrade.broker_service.model.GttOrderRequest;
-import com.algotrade.broker_service.model.ModifyOrderRequest;
-import com.algotrade.broker_service.model.OrderRequest;
 import com.algotrade.broker_service.service.BrokerRegistryService;
 
 import tools.jackson.databind.JsonNode;
@@ -45,7 +40,6 @@ import tools.jackson.databind.ObjectMapper;
  *    RateLimitBucket, and HOT (3s) vs BULK (30s) HTTP pool directly from DB metadata
  *  - Automatic per-broker Resilience4j routing via {@link BrokerResilienceRegistry}
  *    (GET -> Retry + RateLimiter + CircuitBreaker; POST/PUT/DELETE -> RateLimiter + CircuitBreaker, zero retry)
- *  - Sub-millisecond pre-trade validation via {@link OrderRuleValidator}
  *  - Hot-path latency tracking (> 50 ms slow-call warnings) and query-stripped error logs
  */
 public abstract class AbstractBrokerAdapter implements BrokerAdapter {
@@ -109,70 +103,11 @@ public abstract class AbstractBrokerAdapter implements BrokerAdapter {
 		return recompiled;
 	}
 
-	protected final String toBroker(String category, String canonicalValue) {
-		return config().dictionary().toBroker(category, canonicalValue, getBrokerName());
-	}
-
-	protected final String toCanonical(String category, String brokerValue) {
-		return config().dictionary().toCanonical(category, brokerValue);
-	}
-
-	protected final void validateOrder(OrderRequest request) {
-		OrderRuleValidator.validateOrder(request, config());
-	}
-
-	protected final void validateModifyOrder(ModifyOrderRequest request) {
-		OrderRuleValidator.validateModifyOrder(request, config());
-	}
-
-	protected final void validateCancelOrder(CancelOrderRequest request) {
-		OrderRuleValidator.validateCancelOrder(request, config());
-	}
-
-	protected final void validateConvertPosition(ConvertPositionRequest request) {
-		OrderRuleValidator.validateConvertPosition(request, config());
-	}
-
-	protected final void validateGttOrder(GttOrderRequest request) {
-		OrderRuleValidator.validateGttOrder(request, config());
-	}
-
 	// ───────────────────────────────────────────────────────────────
 	// Endpoint-Driven Execution Engine (Dynamic Method, Pool & Resilience)
 	// ───────────────────────────────────────────────────────────────
 
-	protected final JsonNode executeEndpoint(String group, String action, BrokerCredentials credentials) {
-		return executeEndpoint(group, action, Map.of(), Map.of(), null, null, credentials, null);
-	}
-
 	protected final JsonNode executeEndpoint(
-			String group,
-			String action,
-			Map<String, ?> pathVars,
-			BrokerCredentials credentials) {
-		return executeEndpoint(group, action, pathVars, Map.of(), null, null, credentials, null);
-	}
-
-	protected final JsonNode executeEndpoint(
-			String group,
-			String action,
-			Map<String, ?> pathVars,
-			Map<String, ?> queryParams,
-			Object body,
-			MediaType contentType,
-			BrokerCredentials credentials,
-			String correlationId) {
-
-		String rawResponse = executeEndpointRaw(
-				group, action, pathVars, queryParams, body, contentType, credentials, correlationId);
-		return parseJson(rawResponse, correlationId);
-	}
-
-	/**
-	 * Executes a configured endpoint and returns the raw response body (String).
-	 * Automatically selects HOT vs BULK RestClient, RateLimitBucket, and Read vs Write Resilience4j guard.
-	 */
-	protected final String executeEndpointRaw(
 			String group,
 			String action,
 			Map<String, ?> pathVars,
@@ -195,9 +130,10 @@ public abstract class AbstractBrokerAdapter implements BrokerAdapter {
 				headers -> applyAuthHeaders(headers, credentials),
 				spec.useBulkPool(), correlationId);
 
-		return HttpMethod.GET.equals(method)
+		String rawResponse = HttpMethod.GET.equals(method)
 				? resilienceRegistry.executeRead(cfg, spec.rateLimitBucket(), correlationId, httpCall)
-						: resilienceRegistry.executeWrite(cfg, spec.rateLimitBucket(), correlationId, httpCall);
+				: resilienceRegistry.executeWrite(cfg, spec.rateLimitBucket(), correlationId, httpCall);
+		return parseJson(rawResponse, correlationId);
 	}
 
 	/**

@@ -43,6 +43,8 @@ class ZerodhaDataTest {
 	MutableClock clock = new MutableClock(Instant.parse("2026-12-18T04:00:00Z"), ZoneId.of("Asia/Kolkata"));
 	Optional<KiteSession> session = Optional.of(new KiteSession("kite_api_key", "kite_access_token"));
 	List<Long> forgotten = new ArrayList<>();
+	/** Users with no Kite session today. */
+	java.util.Set<Long> loggedOut = new java.util.HashSet<>();
 	ZerodhaData data;
 
 	@BeforeAll
@@ -63,7 +65,7 @@ class ZerodhaDataTest {
 		KiteSessions sessions = new KiteSessions() {
 			@Override
 			public Optional<KiteSession> find(long userId) {
-				return session;
+				return loggedOut.contains(userId) ? Optional.empty() : session;
 			}
 
 			@Override
@@ -121,14 +123,31 @@ class ZerodhaDataTest {
 		kite.stubFor(get(urlPathEqualTo("/quote/ltp")).willReturn(okJson(ltp("NSE:INFY", "1500"))));
 
 		data.quote(7, "NSE:INFY");
-		data.quote(8, "NSE:INFY"); // another user: the same market
+		data.quote(8, "NSE:INFY"); // another user: read with their own login, never given user 7's
 		clock.advance(Duration.ofMillis(999));
 		data.quote(7, "NSE:INFY");
-		assertThat(kite.findAll(getRequestedFor(urlPathEqualTo("/quote/ltp")))).hasSize(1);
+		data.quote(8, "NSE:INFY");
+		assertThat(kite.findAll(getRequestedFor(urlPathEqualTo("/quote/ltp")))).hasSize(2);
 
 		clock.advance(Duration.ofMillis(2));
 		data.quote(7, "NSE:INFY");
-		assertThat(kite.findAll(getRequestedFor(urlPathEqualTo("/quote/ltp")))).hasSize(2);
+		assertThat(kite.findAll(getRequestedFor(urlPathEqualTo("/quote/ltp")))).hasSize(3);
+	}
+
+	@Test
+	void whatOneUsersLoginReadIsNeverGivenToAUserWithoutOne() {
+		kite.stubFor(get(urlPathEqualTo("/quote/ltp")).willReturn(okJson(ltp("NSE:INFY", "1500"))));
+		kite.stubFor(get(urlPathEqualTo("/quote/ohlc")).willReturn(okJson(
+				"{\"status\":\"success\",\"data\":{\"NSE:INFY\":{\"last_price\":1500,\"ohlc\":{\"close\":1490}}}}")));
+		loggedOut.add(8L);
+
+		assertThat(data.quote(7, "NSE:INFY")).isPresent();
+		assertThat(data.dayQuotes(7, List.of("NSE:INFY"))).containsKey("NSE:INFY");
+
+		assertThatThrownBy(() -> data.quote(8, "NSE:INFY")).isInstanceOfSatisfying(BrokerDataException.class,
+				e -> assertThat(e.reason()).isEqualTo(Reason.NOT_LOGGED_IN));
+		assertThatThrownBy(() -> data.dayQuotes(8, List.of("NSE:INFY"))).isInstanceOfSatisfying(
+				BrokerDataException.class, e -> assertThat(e.reason()).isEqualTo(Reason.NOT_LOGGED_IN));
 	}
 
 	@Test

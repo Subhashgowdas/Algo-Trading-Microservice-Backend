@@ -125,6 +125,17 @@ public class TradePlan {
 	@Column(name = "realized_pnl", precision = 16, scale = 2)
 	private BigDecimal realizedPnl;
 
+	/**
+	 * Brokerage, taxes and fees of its fills (fill_charges), added as each fills. Null: not recorded
+	 * (a plan from before charges were kept, or a fill no rate covered), so the net result is unknown.
+	 */
+	@Column(name = "charges", precision = 16, scale = 2)
+	private BigDecimal charges;
+
+	/** Exchange units per quantity (MCX, CDS, BCD), as decided; 1 for everything else. Every rupee figure counts it. */
+	@Column(nullable = false, precision = 14, scale = 4)
+	private BigDecimal multiplier = BigDecimal.ONE;
+
 	/** The client's idempotency key: the same key never makes a second plan. */
 	@Column(name = "client_key", length = 64)
 	private String clientKey;
@@ -206,13 +217,16 @@ public class TradePlan {
 		plan.entryValidityMinutes = entry.validityMinutes();
 		plan.icebergLegs = entry.icebergLegs();
 		plan.quantity = decision.quantity();
+		plan.multiplier = decision.multiplier();
 		plan.riskAmount = decision.riskAmount();
 		plan.status = decision.approved() ? PlanStatus.PENDING_ENTRY : PlanStatus.REJECTED;
 		plan.blockedAmount = decision.approved()
-				? decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())).setScale(2, RoundingMode.HALF_UP)
+				? decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())).multiply(decision.multiplier())
+						.setScale(2, RoundingMode.HALF_UP)
 				: BigDecimal.ZERO;
 		decision.checks().forEach(c -> plan.checks.add(PlanCheck.of(c)));
 		plan.createdAt = now;
+		plan.charges = BigDecimal.ZERO;
 		plan.updatedAt = now;
 		return plan;
 	}
@@ -302,11 +316,27 @@ public class TradePlan {
 		updatedAt = now;
 	}
 
+	/** A fill's charges ({@code amount} null: not recorded, and then the plan's total is unknown for good). */
+	public void addCharges(BigDecimal amount, Instant now) {
+		charges = amount == null || charges == null ? null : charges.add(amount);
+		updatedAt = now;
+	}
+
+	/** The multiplier to count with (1 for a row from before it was kept). */
+	public BigDecimal units() {
+		return multiplier == null ? BigDecimal.ONE : multiplier;
+	}
+
+	/** The realized profit after charges; null while open, or when the charges are not recorded. */
+	public BigDecimal getNetPnl() {
+		return realizedPnl == null || charges == null ? null : realizedPnl.subtract(charges);
+	}
+
 	/** @return the realized profit (negative: loss) */
 	public BigDecimal close(BigDecimal price, ExitReason why, Instant now) {
 		move(PlanStatus.CLOSED);
 		BigDecimal move = side == Side.LONG ? price.subtract(entryFillPrice) : entryFillPrice.subtract(price);
-		realizedPnl = move.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP);
+		realizedPnl = move.multiply(BigDecimal.valueOf(quantity)).multiply(units()).setScale(2, RoundingMode.HALF_UP);
 		exitPrice = price;
 		exitReason = why;
 		closedAt = now;
@@ -374,12 +404,13 @@ public class TradePlan {
 				: entryType == EntryType.LIMIT ? entryPrice : null;
 		if (basis != null) {
 			BigDecimal perUnit = side == Side.LONG ? basis.subtract(stopPrice) : stopPrice.subtract(basis);
-			riskAmount = perUnit.max(BigDecimal.ZERO).multiply(BigDecimal.valueOf(quantity))
+			riskAmount = perUnit.max(BigDecimal.ZERO).multiply(BigDecimal.valueOf(quantity)).multiply(units())
 					.setScale(2, RoundingMode.HALF_UP);
 		}
 		BigDecimal freed = BigDecimal.ZERO;
 		if (status == PlanStatus.PENDING_ENTRY && entryType == EntryType.LIMIT) {
-			BigDecimal value = entryPrice.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP);
+			BigDecimal value = entryPrice.multiply(BigDecimal.valueOf(quantity)).multiply(units())
+					.setScale(2, RoundingMode.HALF_UP);
 			freed = blockedAmount.subtract(value).max(BigDecimal.ZERO);
 			blockedAmount = blockedAmount.subtract(freed);
 		}

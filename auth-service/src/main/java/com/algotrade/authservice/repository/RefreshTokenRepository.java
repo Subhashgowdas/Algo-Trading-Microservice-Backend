@@ -29,6 +29,13 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 	@Query("SELECT r FROM RefreshToken r WHERE r.tokenHash = :tokenHash")
 	Optional<RefreshToken> findByTokenHashForUpdate(@Param("tokenHash") String tokenHash);
 
+	/**
+	 * Whether the session still has a live token. A token rotated a moment ago is accepted again
+	 * (parallel tabs) only while this holds: logout-all, a password reset or the Sessions page end
+	 * the session inside the grace window too.
+	 */
+	boolean existsBySessionIdAndRevokedFalse(UUID sessionId);
+
 	/** Live tokens of the user, newest first: one or more per signed-in session. */
 	@Query("SELECT r FROM RefreshToken r WHERE r.user.id = :userId AND r.revoked = false AND r.expiresAt > :now"
 			+ " ORDER BY r.createdAt DESC")

@@ -156,7 +156,7 @@ public final class TradingDtos {
 			ExitReason exitReason, Instant closedAt, BigDecimal realizedPnl, Instant createdAt, List<Check> checks,
 			List<OrderView> orders, String statusMessage, boolean exitRequested, Product product,
 			Variety entryVariety, Validity entryValidity, Integer entryValidityMinutes, Integer icebergLegs,
-			List<GttView> gtts, Product convertTo) {
+			List<GttView> gtts, Product convertTo, BigDecimal charges, BigDecimal netPnl) {
 
 		static PlanView of(TradePlan p, List<BrokerOrder> orders) {
 			return of(p, orders, List.of());
@@ -170,7 +170,7 @@ public final class TradingDtos {
 					p.getChecks().stream().map(PlanCheck::toCheck).toList(),
 					orders.stream().map(OrderView::of).toList(), p.getStatusMessage(), p.isExitRequested(), p.getProduct(),
 					p.getEntryVariety(), p.getEntryValidity(), p.getEntryValidityMinutes(), p.getIcebergLegs(),
-					gtts.stream().map(GttView::of).toList(), p.getConvertTo());
+					gtts.stream().map(GttView::of).toList(), p.getConvertTo(), p.getCharges(), p.getNetPnl());
 		}
 	}
 
@@ -195,16 +195,17 @@ public final class TradingDtos {
 
 	/** A position as the broker holds it; {@code managed}: an AlgoTrade plan is open in it. */
 	public record BrokerPositionView(String instrument, Product product, int quantity, BigDecimal averagePrice,
-			BigDecimal lastPrice, BigDecimal pnl, boolean overnight, boolean managed) {}
+			BigDecimal lastPrice, BigDecimal pnl, boolean overnight, boolean managed, BigDecimal multiplier) {}
 
 	/**
 	 * Open positions: AlgoTrade's own (open plans) and, for a live broker, what the broker shows.
 	 *
 	 * @param brokerError why the broker's positions could not be read (null: they were, or paper)
 	 * @param priceError  why the last prices could not be read (null: they were)
+	 * @param warnings    what does not match between the broker and AlgoTrade (a contract multiplier)
 	 */
 	public record PositionsView(Instant asOf, List<OwnPosition> plans, List<BrokerPositionView> broker,
-			String brokerError, String priceError) {}
+			String brokerError, String priceError, List<String> warnings) {}
 
 	/** The demat account's shares (a live broker only); {@code error}: why they could not be read. */
 	public record HoldingsView(Instant asOf, List<com.algotrade.orderservice.broker.BrokerHolding> holdings,
@@ -236,6 +237,11 @@ public final class TradingDtos {
 			@NotNull @Positive @Digits(integer = 12, fraction = 2) BigDecimal price) {}
 
 	public record PricesBody(@NotEmpty @Size(max = 50) List<@Valid PriceItem> prices) {}
+
+	/** Paper slippage in percent: 0 (off) to 1. */
+	public record SlippageBody(@NotNull @DecimalMin("0") @DecimalMax("1") @Digits(integer = 1, fraction = 4) BigDecimal percent) {}
+
+	public record SlippageView(BigDecimal percent) {}
 
 	public record ResetBody(@NotNull @DecimalMin("10000") @DecimalMax("1000000000") BigDecimal startingCapital) {}
 

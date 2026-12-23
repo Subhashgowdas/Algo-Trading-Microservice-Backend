@@ -41,13 +41,23 @@ app:
     # During a key rotation: the old public key(s), comma-separated, until their tokens expire
     previous-public-key-paths: ${JWT_PREVIOUS_PUBLIC_KEY_PATHS:}
     issuer: algotrade-auth-service
-    audiences: auth-service,broker-service,order-service  # services a user token is valid for
+    audiences: auth-service,broker-service,order-service,market-data-service  # services a user token is valid for
     access-token-ttl: 15m
     refresh-token-ttl: 7d
   auth:
     refresh-cookie:
       secure: ${AUTH_COOKIE_SECURE:true}       # keep true everywhere; browsers accept Secure on http://localhost
     refresh-grace: 10s                         # a rotated refresh token still works this long (parallel tabs)
+    # Every session ends at this time each day (broker and exchange API sessions do too); empty: off
+    daily-cutoff: ${AUTH_SESSION_DAILY_CUTOFF:06:00}
+    zone: Asia/Kolkata
+  two-factor:                                  # see TwoFactorProperties
+    required: ${AUTH_2FA_REQUIRED:true}         # every account uses an authenticator app; false: optional
+    # REQUIRED: 32 random bytes, base64 (openssl rand -base64 32). Encrypts authenticator secrets;
+    # changing it disables every authenticator (users set two-factor up again at their next sign-in).
+    encryption-key: ${TWO_FACTOR_ENCRYPTION_KEY:}
+    challenge-ttl: 10m                         # time allowed between password and code
+    trusted-device-ttl: 30d                    # "Trust this browser"
   security:
     abuse:                                     # defaults shown; see AbuseProtectionProperties
       login-per-ip: 20
@@ -56,13 +66,14 @@ app:
       login-failures-per-email: 20             # wrong passwords per account from all IPs
       login-failure-window: 15m
       code-verify-attempts: 5
-      code-verify-window: 30m
+      code-verify-window: 15m                  # 5 wrong codes cancel the code for 15 minutes
       code-endpoint-per-ip: 30
       code-endpoint-per-ip-window: 15m
   otp:                                         # see OtpProperties
     length: 6
-    ttl-seconds: 300                           # registration code valid for 5 minutes
-    reset-token-ttl-seconds: 900               # password-reset code valid for 15 minutes
+    ttl-seconds: 600                           # registration code valid for 10 minutes
+    reset-token-ttl-seconds: 600               # password-reset code valid for 10 minutes
+    resend-delay-seconds: 60                   # the screen offers "Resend code" after this
 
 algotrade:
   # algotrade-email-starter (see EmailProperties). Every value comes from the environment, so moving
@@ -93,11 +104,13 @@ algotrade:
       audience: auth-service                   # auth-service checks its own tokens in memory, no jwk-set-uri
     public-paths:                              # everything else needs an access token
       - /api/auth/login
+      - /api/auth/login/**                     # two-factor steps of a sign-in (the challenge token is the proof)
       - /api/auth/register/**
       - /api/auth/refresh
       - /api/auth/logout                       # must work after the access token has expired
       - /api/auth/forgot-password
       - /api/auth/reset-password
+      - /api/auth/reset-password/**
       - /.well-known/jwks.json                 # public keys for other services
       - /v3/api-docs/**                        # OpenAPI spec; served only when springdoc.api-docs.enabled
     cors:

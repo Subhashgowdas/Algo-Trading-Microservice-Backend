@@ -2,11 +2,9 @@ package com.algotrade.orderservice.basket;
 
 import java.math.BigDecimal;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -171,7 +169,7 @@ public class BasketService {
 						: OrderSide.SELL, market ? OrderType.MARKET : OrderType.LIMIT, resolved.choices().product(),
 						decision.quantity(), market ? null : decision.entryPrice(), null));
 				priced.add(checks.size() - 1);
-				paperValue.add(decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())));
+				paperValue.add(decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())).multiply(decision.multiplier()));
 			}
 		}
 		BasketMargin margin = null;
@@ -277,9 +275,9 @@ public class BasketService {
 				.orElseThrow(() -> TradingException.notFound("BASKET_NOT_FOUND", "No basket " + basketId));
 	}
 
+	/** The basket's broker on the side you are working on (none named: the side's own; the other side: 409). */
 	private String broker(String brokerCode) {
-		String code = brokerCode == null || brokerCode.isBlank() ? TradingService.PAPER
-				: brokerCode.trim().toUpperCase(Locale.ROOT);
+		String code = trading.brokerFor(brokerCode);
 		if (brokers.find(code).isEmpty()) {
 			throw TradingException.invalid("BROKER_NOT_AVAILABLE", code + " is not switched on here.");
 		}
@@ -321,6 +319,6 @@ public class BasketService {
 	}
 
 	private static String brokerName(String code) {
-		return "ZERODHA".equals(code) ? "Zerodha" : code;
+		return Brokers.name(code);
 	}
 }

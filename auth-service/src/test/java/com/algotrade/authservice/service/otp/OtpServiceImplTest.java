@@ -126,11 +126,30 @@ class OtpServiceImplTest {
 
 	@Test
 	void sendingIsLimitedPerEmail() {
-		service.sendOtp(EMAIL);
-		service.sendOtp(EMAIL);
-		service.sendOtp("owner@EXAMPLE.com");
+		for (int i = 0; i < 4; i++) {
+			service.sendOtp(EMAIL);
+		}
+		service.sendOtp("owner@EXAMPLE.com"); // the fifth: same email in another case
 
 		assertThatThrownBy(() -> service.sendOtp(EMAIL)).isInstanceOf(TooManyRequestsException.class);
+	}
+
+	@Test
+	void anAccountExistsNoticeCountsLikeACodeAndCarriesNone() {
+		for (int i = 0; i < 5; i++) {
+			service.sendAccountExistsNotice(EMAIL);
+		}
+
+		assertThat(cache.get(CacheKeyPrefix.AUTH_OTP + OWNER_KEY)).as("no code to guess").isEmpty();
+		assertThatThrownBy(() -> service.sendOtp(EMAIL)).isInstanceOf(TooManyRequestsException.class);
+	}
+
+	@Test
+	void throttlingAResetForAnUnknownEmailSendsNothing() {
+		service.throttleResetSend(EMAIL);
+
+		org.mockito.Mockito.verifyNoInteractions(emailSender);
+		assertThat(rateLimiter.count("code-send:reset:" + OWNER_KEY)).isEqualTo(1);
 	}
 
 	/** CacheService backed by a map; TTLs are ignored. */

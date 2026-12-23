@@ -44,7 +44,7 @@ public class TradingController {
 		this.trading = trading;
 	}
 
-	/** The brokers a plan can name: PAPER, then the live brokers switched on (e.g. ZERODHA). */
+	/** The brokers a plan can name on the side you are working on: PAPER, or the live brokers switched on (ZERODHA). */
 	@GetMapping("/brokers")
 	public List<String> brokers() {
 		return trading.brokers();
@@ -115,6 +115,16 @@ public class TradingController {
 		return trading.plan(user.userId(), id);
 	}
 
+	/**
+	 * What each of the plan's fills paid in brokerage, taxes and fees, worked out when it filled, and
+	 * the corrections since (shares bought and sold the same day are charged as intraday).
+	 */
+	@GetMapping("/plans/{id}/charges")
+	public com.algotrade.orderservice.charges.PlanChargesView charges(@AuthenticationPrincipal AuthenticatedUser user,
+			@PathVariable long id) {
+		return trading.planCharges(user.userId(), id);
+	}
+
 	@GetMapping("/plans/{id}/events")
 	public List<EventView> events(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
 		return trading.events(user.userId(), id);
@@ -157,27 +167,38 @@ public class TradingController {
 		return trading.journalCheck(user.userId(), id);
 	}
 
+	/**
+	 * A kill switch: {@code scope} ALL (default: stop everything, paper and live), PAPER, or a live
+	 * broker such as ZERODHA. Works whichever side you are on.
+	 */
 	@GetMapping("/kill-switch")
-	public KillSwitchView killSwitch(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.killSwitch(user.userId());
+	public KillSwitchView killSwitch(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) @Size(max = 20) String scope) {
+		return trading.killSwitch(user.userId(), scope);
 	}
 
-	/** Stops new entries now and cancels entries still waiting. Open positions keep their stops. */
+	/** Stops new entries on the scope now and cancels entries still waiting there. Open positions keep their stops. */
 	@PostMapping("/kill-switch")
 	public KillSwitchView engageKillSwitch(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) @Size(max = 20) String scope,
 			@Valid @RequestBody(required = false) KillSwitchBody body) {
-		return trading.engageKillSwitch(user.userId(), body == null ? null : body.reason());
+		return trading.engageKillSwitch(user.userId(), scope, body == null ? null : body.reason());
 	}
 
-	/** Releases it: at once when pre-commitment is off, else from the next day ({@code releaseAt}). */
+	/**
+	 * Releases it: PAPER at once; a live account or ALL at once when pre-commitment is off, else from
+	 * the next day ({@code releaseAt}).
+	 */
 	@DeleteMapping("/kill-switch")
-	public KillSwitchView releaseKillSwitch(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.releaseKillSwitch(user.userId(), user.roles());
+	public KillSwitchView releaseKillSwitch(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) @Size(max = 20) String scope) {
+		return trading.releaseKillSwitch(user.userId(), user.roles(), scope);
 	}
 
 	/**
 	 * Limits left for today, why trading is stopped (if it is), the kill switch, and the account at
-	 * {@code broker}: PAPER (default) or a live broker such as ZERODHA (its funds now).
+	 * {@code broker}: on paper PAPER, in live a live broker such as ZERODHA (its funds now). None named:
+	 * the side's own.
 	 */
 	@GetMapping("/status")
 	public StatusView status(@AuthenticationPrincipal AuthenticatedUser user,

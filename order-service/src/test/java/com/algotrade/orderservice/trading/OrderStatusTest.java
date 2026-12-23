@@ -90,6 +90,19 @@ class OrderStatusTest {
 				.hasFieldOrPropertyWithValue("code", "NOT_OPEN");
 	}
 
+	@Test
+	void aMultipliedPlanSetsAsideRisksAndClosesOnItsUnits() {
+		TradePlan crude = TradePlan.decided(7, request(), new Decision(true, 2, new BigDecimal("100"),
+				new BigDecimal("400"), List.of(), new BigDecimal("100")), NOW);
+
+		assertThat(crude.getMultiplier()).isEqualByComparingTo("100");
+		assertThat(crude.getBlockedAmount()).isEqualByComparingTo("20000.00"); // 100 x 2 x 100
+		crude.entryFilled(new BigDecimal("100"), NOW);
+		crude.changePrices(null, new BigDecimal("99"), null, NOW);
+		assertThat(crude.getRiskAmount()).isEqualByComparingTo("200.00"); // 1 x 2 x 100
+		assertThat(crude.close(new BigDecimal("103"), ExitReason.TARGET, NOW)).isEqualByComparingTo("600.00");
+	}
+
 	private static TradePlan plan() {
 		TradePlan plan = TradePlan.decided(7, request(), new Decision(true, 10, new BigDecimal("100"),
 				new BigDecimal("20"), List.of()), NOW);

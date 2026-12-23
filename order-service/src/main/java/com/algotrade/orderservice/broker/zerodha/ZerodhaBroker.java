@@ -76,6 +76,10 @@ public class ZerodhaBroker implements BrokerAdapter, GttBroker {
 	private static final Logger log = LoggerFactory.getLogger(ZerodhaBroker.class);
 	private static final Set<String> EXCHANGES = Set.of("NSE", "BSE", "NFO", "BFO", "CDS", "BCD", "MCX");
 	private static final Set<String> EQUITY = Set.of("NSE", "BSE");
+	/** Where Zerodha offers iceberg orders (not MCX or BCD). */
+	private static final Set<String> ICEBERG_EXCHANGES = Set.of("NSE", "BSE", "NFO", "BFO", "CDS");
+	/** An equity iceberg order is worth at least this (F&O: 5 lots, which Zerodha checks itself). */
+	private static final BigDecimal ICEBERG_MIN_EQUITY_VALUE = new BigDecimal("100000");
 	private static final int MIN_LEGS = 2;
 	private static final int MAX_LEGS = 50;
 	/** The longest TTL we send: a trading day is 375 minutes. */
@@ -672,6 +676,12 @@ public class ZerodhaBroker implements BrokerAdapter, GttBroker {
 				if (quantity < o.icebergLegs()) {
 					throw new IllegalArgumentException("an iceberg order needs at least one unit per leg.");
 				}
+				if (type != OrderType.LIMIT && type != OrderType.SL) {
+					throw new IllegalArgumentException("an iceberg order is LIMIT or SL (stop-loss limit), not MARKET or SL-M.");
+				}
+				if (!ICEBERG_EXCHANGES.contains(exchange)) {
+					throw new IllegalArgumentException("iceberg orders are not offered on " + exchange + ".");
+				}
 			}
 			case AUCTION -> {
 				if (o.auctionNumber() == null || !AUCTION_NUMBER.matcher(o.auctionNumber()).matches()) {
@@ -686,7 +696,13 @@ public class ZerodhaBroker implements BrokerAdapter, GttBroker {
 					throw new IllegalArgumentException("a cover order is intraday (MIS).");
 				}
 			}
-			case REGULAR, AMO -> {
+			case AMO -> {
+				if (o.validity() == Validity.TTL) {
+					throw new IllegalArgumentException("minute (TTL) validity is not offered outside market hours: an"
+							+ " after-market order is DAY or IOC.");
+				}
+			}
+			case REGULAR -> {
 				// no extra fields
 			}
 			case GTT -> throw new IllegalArgumentException("a GTT is a trigger kept at Zerodha, not an order: it is"
@@ -716,6 +732,13 @@ public class ZerodhaBroker implements BrokerAdapter, GttBroker {
 			throw new IllegalArgumentException("the quantity must be at least 1.");
 		}
 		checkOptions(exchange, request.type(), options, request.quantity());
+		if (options.variety() == Variety.ICEBERG && EQUITY.contains(exchange) && request.limitPrice() != null) {
+			BigDecimal value = request.limitPrice().multiply(BigDecimal.valueOf(request.quantity()));
+			if (value.compareTo(ICEBERG_MIN_EQUITY_VALUE) < 0) {
+				throw new IllegalArgumentException("an equity iceberg order is worth at least Rs 1,00,000; this one is Rs "
+						+ value.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + ".");
+			}
+		}
 		MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
 		form.add("exchange", exchange);
 		form.add("tradingsymbol", symbol);

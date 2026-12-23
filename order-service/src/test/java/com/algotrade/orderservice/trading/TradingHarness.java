@@ -27,6 +27,7 @@ import com.algotrade.orderservice.broker.BrokerAdapter;
 import com.algotrade.orderservice.broker.Brokers;
 import com.algotrade.orderservice.broker.EntryChoices;
 import com.algotrade.orderservice.broker.OrderUpdateListener;
+import com.algotrade.orderservice.charges.ChargesService;
 import com.algotrade.orderservice.config.GttProperties;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
@@ -60,6 +61,8 @@ public class TradingHarness {
 	public final PaperAccount account;
 	public final OrderManager manager;
 	public final PaperExchange paper;
+	/** The charges engine, mocked: no charges unless a test says otherwise. */
+	public final ChargesService charges = mock(ChargesService.class);
 	private final AtomicLong ids = new AtomicLong();
 
 	public TradingHarness(BrokerAdapter... others) {
@@ -72,6 +75,8 @@ public class TradingHarness {
 		account.reset(new BigDecimal("1000000"), clock.instant());
 		PaperAccounts accounts = mock(PaperAccounts.class);
 		when(accounts.locked(anyLong())).thenReturn(account);
+		when(accounts.slippagePercent(anyLong())).thenAnswer(call -> account.getSlippagePercent());
+		when(charges.record(any(), any())).thenReturn(new ChargesService.Recorded(BigDecimal.ZERO, List.of()));
 
 		OrderEventRepository eventRepo = mock(OrderEventRepository.class);
 		when(eventRepo.save(any(OrderEvent.class))).thenAnswer(call -> saved(events, call.getArgument(0)));
@@ -79,12 +84,12 @@ public class TradingHarness {
 
 		@SuppressWarnings("unchecked")
 		ObjectProvider<OrderUpdateListener> listener = mock(ObjectProvider.class);
-		paper = new PaperExchange(paperRepository(), prices, transactions, clock, listener);
+		paper = new PaperExchange(paperRepository(), prices, transactions, clock, listener, accounts);
 
 		List<BrokerAdapter> adapters = new ArrayList<>(List.of(others));
 		adapters.add(paper);
 		manager = new OrderManager(new Brokers(adapters), planRepository(), orderRepository(), changeRepository(),
-				gttRepository(), GttProperties.defaults(), accounts, journal, clock, transactions);
+				gttRepository(), GttProperties.defaults(), accounts, mock(AccountLocks.class), journal, clock, transactions, charges);
 		when(listener.getObject()).thenReturn(manager);
 		manager.markReady();
 	}
@@ -128,8 +133,8 @@ public class TradingHarness {
 
 	/** Sets the paper price, which fills what it reaches. */
 	public void price(String last) {
-		prices.update("NSE:INFY", new BigDecimal(last));
-		paper.onPrice("NSE:INFY", new BigDecimal(last));
+		prices.typed(USER, "NSE:INFY", new BigDecimal(last));
+		paper.onPrice(USER, "NSE:INFY", new BigDecimal(last));
 	}
 
 	// ---------------------------------------------------------------- reading
@@ -261,9 +266,12 @@ public class TradingHarness {
 		when(repo.lock(anyLong())).thenAnswer(call -> find(paperBook, call.getArgument(0)));
 		when(repo.findByTagAndUserId(anyString(), anyLong())).thenAnswer(call -> paperBook.stream()
 				.filter(o -> o.getTag().equals(call.getArgument(0))).findFirst());
-		when(repo.openOn(anyString())).thenAnswer(call -> paperBook.stream()
-				.filter(o -> o.getInstrument().equals(call.getArgument(0)) && o.getStatus() == PaperOrder.Status.OPEN)
+		when(repo.openOn(anyString(), anyLong())).thenAnswer(call -> paperBook.stream()
+				.filter(o -> o.getInstrument().equals(call.getArgument(0)) && o.getUserId() == (long) call.getArgument(1)
+						&& o.getStatus() == PaperOrder.Status.OPEN)
 				.map(PaperOrder::getId).toList());
+		when(repo.waiting()).thenAnswer(call -> paperBook.stream().filter(o -> o.getStatus() == PaperOrder.Status.OPEN)
+				.map(o -> new PaperOrderRepository.Waiting(o.getUserId(), o.getInstrument())).distinct().toList());
 		return repo;
 	}
 

@@ -89,7 +89,6 @@ app:
     zone: Asia/Kolkata
     days: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY]
     holidays: []                                 # yyyy-MM-dd; fill in each year from the NSE holiday list
-    instruments-refresh: "08:30"                 # brokers publish the day's instrument list by then
     markets:
       NSE:
         open: "09:15"

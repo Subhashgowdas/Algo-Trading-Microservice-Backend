@@ -222,10 +222,6 @@ public class BrokerAccountCache {
 		}
 	}
 
-	int failedWriteCount() {
-		return failedWrites.size();
-	}
-
 	private void putIfNewer(String key, CachedAccount account) {
 		l1.asMap().merge(key, account,
 				(current, candidate) -> candidate.snapshot().isNewerThan(current.snapshot()) ? candidate : current);

@@ -17,7 +17,7 @@ import lombok.NoArgsConstructor;
 /** One engage or release of a kill switch. Never changed. */
 @Entity
 @Immutable
-@Table(name = "kill_switch_events")
+@Table(schema = "public", name = "kill_switch_events")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class KillSwitchEvent {
@@ -28,6 +28,9 @@ public class KillSwitchEvent {
 
 	@Column(name = "user_id", nullable = false)
 	private long userId;
+
+	@Column(nullable = false, length = 20)
+	private String scope;
 
 	@Column(nullable = false, length = 20)
 	private String action;
@@ -41,8 +44,9 @@ public class KillSwitchEvent {
 	@Column(nullable = false)
 	private Instant at;
 
-	KillSwitchEvent(long userId, String action, String reason, long changedBy, Instant at) {
+	KillSwitchEvent(long userId, String scope, String action, String reason, long changedBy, Instant at) {
 		this.userId = userId;
+		this.scope = scope;
 		this.action = action;
 		this.reason = reason;
 		this.changedBy = changedBy;

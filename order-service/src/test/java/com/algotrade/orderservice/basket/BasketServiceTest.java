@@ -90,6 +90,7 @@ class BasketServiceTest {
 		when(repo.findByUserIdOrderByName(USER)).thenAnswer(call -> List.copyOf(saved));
 		when(repo.countByUserId(USER)).thenAnswer(call -> (long) saved.size());
 		when(plans.findByUserIdAndClientKey(anyLong(), anyString())).thenReturn(Optional.empty());
+		when(trading.brokerFor(any())).thenCallRealMethod(); // no side bound here: any broker, upper-cased
 		when(trading.resolved(any())).thenAnswer(call -> {
 			PlanRequest r = call.getArgument(0);
 			return r.with(new com.algotrade.orderservice.broker.EntryChoices(Product.MIS,
@@ -135,7 +136,7 @@ class BasketServiceTest {
 		return new PlanView(id, "PAPER", "NSE:INFY", Side.LONG, EntryType.LIMIT, BigDecimal.ONE, BigDecimal.ONE,
 				BigDecimal.TEN, 10, BigDecimal.ONE, status, null, null, null, null, null, null, NOW, checks,
 				status == PlanStatus.REJECTED ? List.of() : List.of(entry), null, false, Product.MIS, null, null, null,
-				null, List.of(), null);
+				null, List.of(), null, null, null);
 	}
 
 	static Decision approved(int quantity, String price) {

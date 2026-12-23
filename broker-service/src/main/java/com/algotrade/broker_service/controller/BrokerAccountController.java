@@ -20,6 +20,7 @@ import com.algotrade.broker_service.dto.SaveCredentialsRequest;
 import com.algotrade.broker_service.service.BrokerCatalogService;
 import com.algotrade.broker_service.service.BrokerExecutionContext;
 import com.algotrade.broker_service.service.BrokerLoginStateService;
+import com.algotrade.broker_service.service.BrokerLogoutService;
 import com.algotrade.broker_service.service.CredentialService;
 
 import jakarta.validation.Valid;
@@ -37,12 +38,14 @@ public class BrokerAccountController {
 	private final BrokerCatalogService catalog;
 	private final CredentialService credentials;
 	private final BrokerLoginStateService loginStates;
+	private final BrokerLogoutService logouts;
 
 	public BrokerAccountController(BrokerCatalogService catalog, CredentialService credentials,
-			BrokerLoginStateService loginStates) {
+			BrokerLoginStateService loginStates, BrokerLogoutService logouts) {
 		this.catalog = catalog;
 		this.credentials = credentials;
 		this.loginStates = loginStates;
+		this.logouts = logouts;
 	}
 
 	/** Supported brokers and the credential form each one needs. */
@@ -91,10 +94,13 @@ public class BrokerAccountController {
 		return credentials.connectSession(userId, broker, request.requestToken());
 	}
 
-	/** Forgets the broker session stored here (does not call the broker). */
+	/**
+	 * Logs out of the broker: a live token is revoked at the broker, and the stored session is
+	 * forgotten either way (see {@link BrokerLogoutService}).
+	 */
 	@DeleteMapping("/broker/accounts/{broker}/session")
 	public ResponseEntity<Void> clearSession(@PathVariable String broker) {
-		credentials.clearSession(BrokerExecutionContext.currentUserId(), broker);
+		logouts.logout(BrokerExecutionContext.currentUserId(), broker);
 		return ResponseEntity.noContent().build();
 	}
 }

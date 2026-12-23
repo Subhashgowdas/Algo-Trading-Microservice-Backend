@@ -39,6 +39,8 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.algotrade.orderservice.mode.TraderModeService;
+import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.security.OrderSecurityConfig;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 import com.algotrade.security.AlgoTradeSecurityProperties;
@@ -60,6 +62,12 @@ class SettingsControllerTest {
 
 	@Autowired private MockMvc mockMvc;
 	@MockitoBean private SettingsService settings;
+	@MockitoBean private TraderModeService modes;
+
+	@org.junit.jupiter.api.BeforeEach
+	void onPaper() {
+		org.mockito.Mockito.when(modes.current(anyLong())).thenReturn(TradingMode.PAPER);
+	}
 
 	@TestConfiguration
 	static class Keys {
@@ -72,11 +80,11 @@ class SettingsControllerTest {
 
 	@Test
 	void anyTraderCanReadTheirSettings() throws Exception {
-		when(settings.forTrader(eq(7L), any(), any())).thenReturn(List.of());
+		when(settings.forTrader(eq(7L), any(), any(), any())).thenReturn(List.of());
 
 		mockMvc.perform(get("/api/settings/me?brokers=ZERODHA,FYERS").header("Authorization", token("profile")))
 				.andExpect(status().isOk());
-		verify(settings).forTrader(7L, Set.of("ROLE_TRADER"), List.of("ZERODHA", "FYERS"));
+		verify(settings).forTrader(7L, Set.of("ROLE_TRADER"), TradingMode.PAPER, List.of("ZERODHA", "FYERS"));
 	}
 
 	@Test
@@ -84,12 +92,13 @@ class SettingsControllerTest {
 		mockMvc.perform(put("/api/settings/me/risk.perTrade.percent").header("Authorization", token("profile"))
 				.contentType(MediaType.APPLICATION_JSON).content("{\"value\":\"1\"}"))
 				.andExpect(status().isForbidden());
-		verify(settings, never()).setOwn(anyLong(), any(), anyString(), any(), anyString(), any());
+		verify(settings, never()).setOwn(anyLong(), any(), any(), anyString(), any(), anyString(), any());
 
 		mockMvc.perform(put("/api/settings/me/risk.perTrade.percent").header("Authorization", token("profile settings:own"))
 				.contentType(MediaType.APPLICATION_JSON).content("{\"value\":\"1\",\"userId\":99}"))
 				.andExpect(status().isOk());
-		verify(settings).setOwn(eq(7L), eq(Set.of("ROLE_TRADER")), eq("risk.perTrade.percent"), isNull(), eq("1"), isNull());
+		verify(settings).setOwn(eq(7L), eq(Set.of("ROLE_TRADER")), eq(TradingMode.PAPER), eq("risk.perTrade.percent"), isNull(), eq("1"),
+				isNull());
 	}
 
 	@Test

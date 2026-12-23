@@ -39,8 +39,16 @@ import tools.jackson.databind.JsonNode;
  *       more than once a second: the watchlist polls every 2 s. When Kite does not answer, what was
  *       read in the last {@link #DAY_QUOTE_STALE_FOR} is given instead.</li>
  * </ul>
+ * With a {@link PriceFeed} (market-data-service, {@code app.market-data.url}), prices and day quotes are read
+ * there first: its Kite ticker streams what is asked, so the watchlist and the engine no longer spend Kite's
+ * one quote request a second. When the feed cannot answer, or has no price for an instrument, Kite is asked
+ * as above; a missing login is a missing login either way.
+ * <p>
  * No session, or one Kite refuses: NOT_LOGGED_IN. Anything else that is not a clear answer:
  * UNAVAILABLE. Never a made-up number.
+ * <p>
+ * Everything kept is kept per user: what one user's login read is never given to another user,
+ * nor to anyone without a login of their own.
  */
 public class ZerodhaData implements BrokerData {
 
@@ -59,18 +67,49 @@ public class ZerodhaData implements BrokerData {
 	private final KiteClient kite;
 	private final KiteSessions sessions;
 	private final Clock clock;
+	/** Per user and instrument ({@link #key}). */
 	private final Map<String, Kept<Optional<Quote>>> quotes = new ConcurrentHashMap<>();
 	private final Map<String, Kept<BigDecimal>> funds = new ConcurrentHashMap<>();
 	private final Map<Long, Kept<List<BrokerPosition>>> positions = new ConcurrentHashMap<>();
 	private final Map<Long, Kept<List<BrokerHolding>>> holdings = new ConcurrentHashMap<>();
-	/** Per instrument; an empty value: Kite does not know it. */
+	/** Per user and instrument ({@link #key}); an empty value: Kite does not know it. */
 	private final Map<String, Kept<Optional<DayQuote>>> dayQuotes = new ConcurrentHashMap<>();
-	private Instant lastDayQuoteCall = Instant.EPOCH;
+	private final PriceFeed feed;
+	private final java.util.concurrent.atomic.AtomicBoolean feedDown = new java.util.concurrent.atomic.AtomicBoolean();
+	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ZerodhaData.class);
+	private final Map<Long, Instant> lastDayQuoteCall = new ConcurrentHashMap<>();
 
 	public ZerodhaData(ZerodhaProperties properties, KiteSessions sessions, Clock clock) {
+		this(properties, sessions, clock, null);
+	}
+
+	/**
+	 * @param feed where prices are read first (market-data-service's ticker); null: Kite's quote API only. When it
+	 *             cannot answer, or has no price for an instrument, Kite is asked as before.
+	 */
+	public ZerodhaData(ZerodhaProperties properties, KiteSessions sessions, Clock clock, PriceFeed feed) {
 		this.kite = new KiteClient(properties);
 		this.sessions = sessions;
 		this.clock = clock;
+		this.feed = feed;
+	}
+
+	/** The feed's prices, or null when it is off or cannot answer now (then Kite is asked). */
+	private Map<String, PriceFeed.FeedQuote> fromFeed(long userId, Collection<String> instruments, String mode) {
+		if (feed == null) {
+			return null;
+		}
+		try {
+			return feed.quotes(userId, instruments, mode);
+		} catch (BrokerDataException e) {
+			if (e.reason() == Reason.NOT_LOGGED_IN) {
+				throw e;
+			}
+			if (feedDown.compareAndSet(false, true)) {
+				log.warn("Prices from market-data-service failed ({}); asking Kite directly until it answers", e.getMessage());
+			}
+			return null;
+		}
 	}
 
 	@Override
@@ -81,9 +120,17 @@ public class ZerodhaData implements BrokerData {
 	@Override
 	public Optional<Quote> quote(long userId, String instrument) {
 		Instant now = clock.instant();
-		Kept<Optional<Quote>> kept = quotes.get(instrument);
+		Kept<Optional<Quote>> kept = quotes.get(key(userId, instrument));
 		if (kept != null && now.isBefore(kept.until())) {
 			return kept.value();
+		}
+		Map<String, PriceFeed.FeedQuote> fed = fromFeed(userId, List.of(instrument), "ltp");
+		PriceFeed.FeedQuote f = fed == null ? null : fed.get(instrument);
+		if (f != null) {
+			feedDown.set(false);
+			Optional<Quote> quote = Optional.of(new Quote(instrument, f.lastPrice(), f.at()));
+			quotes.put(key(userId, instrument), new Kept<>(quote, now.plus(QUOTE_FOR)));
+			return quote;
 		}
 		JsonNode data = call(userId, session -> kite.get(session, "/quote/ltp", "i", instrument), "price of " + instrument);
 		JsonNode entry = data.path(instrument);
@@ -95,7 +142,7 @@ public class ZerodhaData implements BrokerData {
 			}
 			quote = Optional.of(new Quote(instrument, last, now));
 		}
-		quotes.put(instrument, new Kept<>(quote, now.plus(QUOTE_FOR)));
+		quotes.put(key(userId, instrument), new Kept<>(quote, now.plus(QUOTE_FOR)));
 		return quote;
 	}
 
@@ -122,30 +169,41 @@ public class ZerodhaData implements BrokerData {
 	public synchronized Map<String, DayQuote> dayQuotes(long userId, Collection<String> instruments) {
 		Instant now = clock.instant();
 		List<String> missing = instruments.stream().distinct().filter(i -> {
-			Kept<Optional<DayQuote>> kept = dayQuotes.get(i);
+			Kept<Optional<DayQuote>> kept = dayQuotes.get(key(userId, i));
 			return kept == null || !now.isBefore(kept.until());
 		}).toList();
-		boolean tooSoon = now.isBefore(lastDayQuoteCall.plus(DAY_QUOTE_GAP));
-		if (!missing.isEmpty() && !(tooSoon && allKept(missing, now))) {
-			lastDayQuoteCall = now;
+		boolean tooSoon = now.isBefore(lastDayQuoteCall.getOrDefault(userId, Instant.EPOCH).plus(DAY_QUOTE_GAP));
+		if (!missing.isEmpty() && !(tooSoon && allKept(userId, missing, now))) {
+			lastDayQuoteCall.put(userId, now);
 			try {
 				for (int from = 0; from < missing.size(); from += DAY_QUOTE_BATCH) {
 					List<String> batch = missing.subList(from, Math.min(missing.size(), from + DAY_QUOTE_BATCH));
+					Map<String, PriceFeed.FeedQuote> fed = fromFeed(userId, batch, "quote");
+					if (fed != null) {
+						feedDown.set(false);
+						for (String instrument : batch) {
+							PriceFeed.FeedQuote f = fed.get(instrument);
+							dayQuotes.put(key(userId, instrument), new Kept<>(f == null ? Optional.empty()
+									: Optional.of(new DayQuote(instrument, f.lastPrice(), f.previousClose(), f.at())),
+									now.plus(DAY_QUOTE_FOR)));
+						}
+						continue;
+					}
 					JsonNode data = call(userId, session -> kite.get(session, "/quote/ohlc", "i", batch), "prices");
 					for (String instrument : batch) {
-						dayQuotes.put(instrument, new Kept<>(dayQuote(instrument, data.path(instrument), now),
+						dayQuotes.put(key(userId, instrument), new Kept<>(dayQuote(instrument, data.path(instrument), now),
 								now.plus(DAY_QUOTE_FOR)));
 					}
 				}
 			} catch (BrokerDataException e) {
-				if (e.reason() != Reason.UNAVAILABLE || !allKept(missing, now)) {
+				if (e.reason() != Reason.UNAVAILABLE || !allKept(userId, missing, now)) {
 					throw e;
 				}
 			}
 		}
 		Map<String, DayQuote> result = new LinkedHashMap<>();
 		for (String instrument : instruments) {
-			Kept<Optional<DayQuote>> kept = dayQuotes.get(instrument);
+			Kept<Optional<DayQuote>> kept = dayQuotes.get(key(userId, instrument));
 			if (kept != null) {
 				kept.value().ifPresent(q -> result.put(instrument, q));
 			}
@@ -153,12 +211,16 @@ public class ZerodhaData implements BrokerData {
 		return result;
 	}
 
-	/** Every one of them read from Kite in the last {@link #DAY_QUOTE_STALE_FOR}. */
-	private boolean allKept(List<String> instruments, Instant now) {
+	/** Every one of them read from Kite with this user's login in the last {@link #DAY_QUOTE_STALE_FOR}. */
+	private boolean allKept(long userId, List<String> instruments, Instant now) {
 		return instruments.stream().allMatch(i -> {
-			Kept<Optional<DayQuote>> kept = dayQuotes.get(i);
+			Kept<Optional<DayQuote>> kept = dayQuotes.get(key(userId, i));
 			return kept != null && now.isBefore(kept.until().minus(DAY_QUOTE_FOR).plus(DAY_QUOTE_STALE_FOR));
 		});
+	}
+
+	private static String key(long userId, String instrument) {
+		return userId + "|" + instrument;
 	}
 
 	private static Optional<DayQuote> dayQuote(String instrument, JsonNode entry, Instant now) {
@@ -189,7 +251,8 @@ public class ZerodhaData implements BrokerData {
 				continue; // a product AlgoTrade does not trade (cover, bracket)
 			}
 			found.add(new BrokerPosition(instrument, product, p.path("quantity").asInt(), decimal(p.path("average_price")),
-					decimal(p.path("last_price")), decimal(p.path("pnl")), p.path("overnight_quantity").asInt() != 0));
+					decimal(p.path("last_price")), decimal(p.path("pnl")), p.path("overnight_quantity").asInt() != 0,
+					p.path("multiplier").isNumber() ? decimal(p.path("multiplier")) : BigDecimal.ONE));
 		}
 		List<BrokerPosition> value = List.copyOf(found);
 		positions.put(userId, new Kept<>(value, now.plus(PORTFOLIO_FOR)));

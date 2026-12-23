@@ -25,6 +25,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 
 import com.algotrade.orderservice.broker.BrokerOrderReport;
 import com.algotrade.orderservice.broker.OrderUpdateListener;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.trading.BrokerOrder;
 import com.algotrade.orderservice.trading.BrokerOrderRepository;
 import com.algotrade.orderservice.trading.OrderStatus;
@@ -103,8 +105,10 @@ public class KiteOrderStream {
 	public void tick() {
 		Map<Long, List<BrokerOrder>> live;
 		try {
-			live = orders.findByBrokerCodeAndStatusIn(ZerodhaBroker.CODE, AT_THE_BROKER).stream()
-					.collect(Collectors.groupingBy(BrokerOrder::getUserId));
+			// Zerodha's orders are live trading's: read from the live schema only.
+			live = ModeContext.call(TradingMode.LIVE,
+					() -> orders.findByBrokerCodeAndStatusIn(ZerodhaBroker.CODE, AT_THE_BROKER).stream()
+							.collect(Collectors.groupingBy(BrokerOrder::getUserId)));
 		} catch (RuntimeException e) {
 			log.warn("Kite stream: live orders cannot be read: {}", e.toString());
 			return;

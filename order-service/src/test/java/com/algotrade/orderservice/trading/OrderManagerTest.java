@@ -27,6 +27,8 @@ import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Layer;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 
 /**
  * The order core's gate, against a broker that times out, refuses, answers late or twice:
@@ -387,7 +389,8 @@ class OrderManagerTest {
 		long open = marketLong();
 		broker.fill(h.order(open, OrderRole.ENTRY).getTag(), "100");
 
-		int cancelled = h.manager.cancelWaitingEntries(TradingHarness.USER, "too many losses");
+		int cancelled = ModeContext.call(TradingMode.LIVE,
+				() -> h.manager.cancelWaitingEntries(TradingHarness.USER, null, "too many losses"));
 
 		assertThat(cancelled).isEqualTo(1);
 		assertThat(h.plan(waiting).getStatus()).isEqualTo(PlanStatus.CANCELLED);

@@ -3,7 +3,11 @@ package com.algotrade.orderservice.paper;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
@@ -22,13 +26,16 @@ import com.algotrade.orderservice.broker.Product;
 import com.algotrade.orderservice.broker.SendResult;
 import com.algotrade.orderservice.broker.Validity;
 import com.algotrade.orderservice.broker.Variety;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.trading.OrderStatus;
 import com.algotrade.orderservice.trading.OrderType;
 
 /**
  * The paper broker: a simulated exchange behind the same adapter contract as a live broker. It
- * keeps its own book (paper_orders), fills against {@link PaperPriceBook} (see
- * {@link PaperOrder#fillPriceAt}), and reports fills and cancels through the
+ * keeps its own book (paper_orders), fills against each trader's own prices in {@link PaperPriceBook}
+ * (live from {@link PaperPrices}, or typed; see {@link PaperOrder#fillOn}, with the trader's paper slippage),
+ * and reports fills and cancels through the
  * {@link OrderUpdateListener} after its own transaction commits, as a live broker's order stream
  * would. It knows nothing about plans, stops or money.
  */
@@ -46,9 +53,11 @@ public class PaperExchange implements BrokerAdapter {
 	private final TransactionTemplate transactions;
 	private final Clock clock;
 	private final ObjectProvider<OrderUpdateListener> listener;
+	private final PaperAccounts accounts;
 
 	public PaperExchange(PaperOrderRepository book, PaperPriceBook prices, TransactionTemplate transactions,
-			Clock clock, ObjectProvider<OrderUpdateListener> listener) {
+			Clock clock, ObjectProvider<OrderUpdateListener> listener, PaperAccounts accounts) {
+		this.accounts = accounts;
 		this.book = book;
 		this.prices = prices;
 		this.transactions = transactions;
@@ -69,19 +78,20 @@ public class PaperExchange implements BrokerAdapter {
 	/** Takes the order; one that can fill at the last price fills at once. */
 	@Override
 	public SendResult place(OrderRequest request) {
+		return ModeContext.call(TradingMode.PAPER, () -> placeNow(request));
+	}
+
+	private SendResult placeNow(OrderRequest request) {
 		PaperOrder order = transactions.execute(status -> {
 			PaperOrder placed = book.save(PaperOrder.of(request, clock.instant()));
-			BigDecimal last = prices.quote(request.instrument()).map(q -> q.lastPrice()).orElse(null);
+			BigDecimal last = prices.quote(request.userId(), request.instrument()).map(q -> q.lastPrice()).orElse(null);
 			if (last == null) {
 				if (request.type() == OrderType.MARKET) {
 					placed.rejected("No price for " + request.instrument() + ".", clock.instant());
 				}
 				return placed;
 			}
-			BigDecimal fillAt = placed.fillPriceAt(last);
-			if (fillAt != null) {
-				placed.filled(fillAt, clock.instant());
-			}
+			placed.fillOn(last, accounts.slippagePercent(request.userId()), clock.instant());
 			return placed;
 		});
 		if (order.getStatus() == PaperOrder.Status.REJECTED) {
@@ -101,6 +111,10 @@ public class PaperExchange implements BrokerAdapter {
 
 	@Override
 	public SendResult cancel(CancelRequest request) {
+		return ModeContext.call(TradingMode.PAPER, () -> cancelNow(request));
+	}
+
+	private SendResult cancelNow(CancelRequest request) {
 		long userId = request.userId();
 		String brokerOrderId = request.brokerOrderId();
 		Long id = parse(brokerOrderId);
@@ -131,6 +145,10 @@ public class PaperExchange implements BrokerAdapter {
 	/** Changes an open order's prices; one the last price now reaches fills at once. */
 	@Override
 	public SendResult modify(ModifyRequest request) {
+		return ModeContext.call(TradingMode.PAPER, () -> modifyNow(request));
+	}
+
+	private SendResult modifyNow(ModifyRequest request) {
 		Long id = parse(request.brokerOrderId());
 		if (id == null) {
 			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "No paper order " + request.brokerOrderId() + ".");
@@ -143,10 +161,9 @@ public class PaperExchange implements BrokerAdapter {
 						return new Changed(o, false);
 					}
 					o.repriced(request.limitPrice(), request.triggerPrice(), clock.instant());
-					BigDecimal last = prices.quote(o.getInstrument()).map(q -> q.lastPrice()).orElse(null);
-					BigDecimal fillAt = last == null ? null : o.fillPriceAt(last);
-					if (fillAt != null) {
-						o.filled(fillAt, clock.instant());
+					BigDecimal last = prices.quote(o.getUserId(), o.getInstrument()).map(q -> q.lastPrice()).orElse(null);
+					if (last != null) {
+						o.fillOn(last, accounts.slippagePercent(o.getUserId()), clock.instant());
 					}
 					return new Changed(o, true);
 				})
@@ -167,25 +184,33 @@ public class PaperExchange implements BrokerAdapter {
 
 	@Override
 	public Optional<BrokerOrderReport> findByTag(long userId, String tag) {
-		return book.findByTagAndUserId(tag, userId).map(PaperExchange::report);
+		return ModeContext.call(TradingMode.PAPER,
+				() -> book.findByTagAndUserId(tag, userId).map(PaperExchange::report));
 	}
 
 	/**
-	 * A new last price: every open order on the instrument that it reaches fills, each in its own
-	 * transaction, and is reported at once (so the stop and target of a fill exist before the next
-	 * order is looked at).
+	 * A new last price for one trader: every open order of theirs on the instrument that it reaches
+	 * fills, each in its own transaction, and is reported at once (so the stop and target of a fill
+	 * exist before the next order is looked at). Paper's book only: the price reaches no live order,
+	 * and no other trader's.
 	 */
-	public void onPrice(String instrument, BigDecimal last) {
-		for (Long id : book.openOn(instrument)) {
+	public void onPrice(long userId, String instrument, BigDecimal last) {
+		ModeContext.run(TradingMode.PAPER, () -> fillAt(userId, instrument, last));
+	}
+
+	/** Which instruments each trader has open paper orders on. */
+	public Map<Long, List<String>> waiting() {
+		return ModeContext.call(TradingMode.PAPER, () -> transactions.execute(status -> book.waiting().stream()
+				.collect(Collectors.groupingBy(PaperOrderRepository.Waiting::userId, LinkedHashMap::new,
+						Collectors.mapping(PaperOrderRepository.Waiting::instrument, Collectors.toList())))));
+	}
+
+	private void fillAt(long userId, String instrument, BigDecimal last) {
+		for (Long id : book.openOn(instrument, userId)) {
 			PaperOrder filled = transactions.execute(status -> book.lock(id)
 					.filter(o -> o.getStatus() == PaperOrder.Status.OPEN)
 					.map(o -> {
-						BigDecimal fillAt = o.fillPriceAt(last);
-						if (fillAt == null) {
-							return null;
-						}
-						o.filled(fillAt, clock.instant());
-						return o;
+						return o.fillOn(last, accounts.slippagePercent(userId), clock.instant()) ? o : null;
 					})
 					.orElse(null));
 			if (filled != null) {

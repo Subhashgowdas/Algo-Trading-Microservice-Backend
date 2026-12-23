@@ -14,6 +14,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.algotrade.orderservice.config.GttProperties;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 
 /**
  * Keeps our order book in step with the brokers'.
@@ -29,6 +31,8 @@ import com.algotrade.orderservice.config.GttProperties;
  *   <li><b>Conversions</b>: one sent with no answer is settled from the broker's positions (2, 5,
  *       15, 30 s after sending); on start-up, one not sent yet goes on.</li>
  * </ul>
+ * Paper and live are worked through one after the other, each in its own schema: a failure on one
+ * side never stops the other's work.
  */
 @Component
 public class Reconciler {
@@ -58,6 +62,13 @@ public class Reconciler {
 
 	@EventListener(ApplicationReadyEvent.class)
 	public void recover() {
+		for (TradingMode mode : TradingMode.values()) {
+			ModeContext.run(mode, () -> recover(mode));
+		}
+		manager.markReady();
+	}
+
+	private void recover(TradingMode mode) {
 		List<Long> unsettled = orders.unsettled();
 		for (Long id : unsettled) {
 			manager.lookup(id, true);
@@ -73,9 +84,8 @@ public class Reconciler {
 			manager.verifyConvert(id, true);
 			manager.resumeConvert(id);
 		}
-		manager.markReady();
 		if (!unsettled.isEmpty()) {
-			log.info("Recovered {} order(s) left unsettled before the restart", unsettled.size());
+			log.info("Recovered {} {} order(s) left unsettled before the restart", unsettled.size(), mode);
 		}
 	}
 
@@ -85,6 +95,16 @@ public class Reconciler {
 			return;
 		}
 		Instant now = clock.instant();
+		for (TradingMode mode : TradingMode.values()) {
+			try {
+				ModeContext.run(mode, () -> tick(now));
+			} catch (RuntimeException e) {
+				log.error("Reconciling {} failed; the next tick tries again", mode, e);
+			}
+		}
+	}
+
+	private void tick(Instant now) {
 		for (Long id : orders.dueForLookup(now, BATCH)) {
 			manager.lookup(id, false);
 		}

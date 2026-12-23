@@ -11,10 +11,22 @@ import java.math.BigDecimal;
  * @param approvedRisk the risk the plan holds now: a change may not raise it
  * @param blocked      the money set aside for a waiting entry: a change may not raise it
  * @param gttEntry     the entry waits at the broker as a GTT (its price may be far from the market)
+ * @param multiplier   exchange units per quantity, as the plan was decided (see {@link Contract})
  */
 public record PlanChange(Side side, EntryType entryType, boolean open, BigDecimal entryPrice, BigDecimal fillPrice,
 		BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk, BigDecimal blocked,
-		BigDecimal newEntry, BigDecimal newStop, BigDecimal newTarget, boolean gttEntry) {
+		BigDecimal newEntry, BigDecimal newStop, BigDecimal newTarget, boolean gttEntry, BigDecimal multiplier) {
+
+	public PlanChange {
+		multiplier = multiplier == null ? BigDecimal.ONE : multiplier;
+	}
+
+	public PlanChange(Side side, EntryType entryType, boolean open, BigDecimal entryPrice, BigDecimal fillPrice,
+			BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk, BigDecimal blocked,
+			BigDecimal newEntry, BigDecimal newStop, BigDecimal newTarget, boolean gttEntry) {
+		this(side, entryType, open, entryPrice, fillPrice, stopPrice, targetPrice, quantity, approvedRisk, blocked,
+				newEntry, newStop, newTarget, gttEntry, BigDecimal.ONE);
+	}
 
 	public PlanChange(Side side, EntryType entryType, boolean open, BigDecimal entryPrice, BigDecimal fillPrice,
 			BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk, BigDecimal blocked,

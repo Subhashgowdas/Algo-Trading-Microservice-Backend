@@ -10,29 +10,39 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.algotrade.orderservice.market.MarketDtos.Indices;
 import com.algotrade.orderservice.market.MarketDtos.MarketQuotes;
+import com.algotrade.orderservice.trading.TradingService;
 import com.algotrade.security.AuthenticatedUser;
 
-/** Prices for the trading page: the index strip and the watchlist. Needs {@code broker:read}. */
+/**
+ * Prices for the trading page: the index strip and the watchlist, for one account. Needs
+ * {@code broker:read}. {@code broker} names the account (PAPER, ZERODHA); without it, the side the
+ * user's switch is on (PAPER, or the first live broker). A broker of the other side: 409
+ * MODE_MISMATCH.
+ */
 @RestController
 @RequestMapping("/api/market")
 public class MarketController {
 
 	private final MarketService market;
+	private final TradingService trading;
 
-	public MarketController(MarketService market) {
+	public MarketController(MarketService market, TradingService trading) {
 		this.market = market;
+		this.trading = trading;
 	}
 
 	/** E.g. {@code ?i=NSE:INFY&i=NSE:NIFTY 50} (or comma-separated), at most 60; in the order asked. */
 	@GetMapping("/quotes")
 	public MarketQuotes quotes(@AuthenticationPrincipal AuthenticatedUser user,
-			@RequestParam(name = "i", required = false) List<String> instruments) {
-		return market.quotes(user.userId(), instruments);
+			@RequestParam(name = "i", required = false) List<String> instruments,
+			@RequestParam(required = false) String broker) {
+		return market.quotes(user.userId(), trading.brokerFor(broker), instruments);
 	}
 
 	/** NIFTY 50, NIFTY BANK and SENSEX. */
 	@GetMapping("/indices")
-	public Indices indices(@AuthenticationPrincipal AuthenticatedUser user) {
-		return market.indices(user.userId());
+	public Indices indices(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) String broker) {
+		return market.indices(user.userId(), trading.brokerFor(broker));
 	}
 }

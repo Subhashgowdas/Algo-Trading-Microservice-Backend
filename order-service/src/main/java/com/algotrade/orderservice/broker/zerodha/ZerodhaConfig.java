@@ -20,7 +20,8 @@ import com.algotrade.orderservice.trading.BrokerOrderRepository;
  * stream. With it off, nothing here exists.
  */
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties({ ZerodhaProperties.class, BrokerServiceProperties.class, KiteStreamProperties.class })
+@EnableConfigurationProperties({ ZerodhaProperties.class, BrokerServiceProperties.class, KiteStreamProperties.class,
+		MarketDataServiceProperties.class })
 @ConditionalOnProperty(name = "app.brokers.zerodha.enabled", havingValue = "true")
 public class ZerodhaConfig {
 
@@ -41,8 +42,10 @@ public class ZerodhaConfig {
 	}
 
 	@Bean
-	ZerodhaData zerodhaData(ZerodhaProperties properties, KiteSessions sessions, Clock clock) {
-		return new ZerodhaData(properties, sessions, clock);
+	ZerodhaData zerodhaData(ZerodhaProperties properties, KiteSessions sessions, Clock clock,
+			MarketDataServiceProperties marketData, BrokerServiceProperties keys) {
+		return new ZerodhaData(properties, sessions, clock,
+				marketData.enabled() ? new MarketDataServiceFeed(marketData, keys, clock) : null);
 	}
 
 	/** Updates are applied one at a time, in arrival order, off the socket's threads. */

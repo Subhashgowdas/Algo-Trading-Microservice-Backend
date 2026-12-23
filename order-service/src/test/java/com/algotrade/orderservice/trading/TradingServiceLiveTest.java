@@ -6,7 +6,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -50,10 +49,14 @@ import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.killswitch.KillSwitchService;
 import com.algotrade.orderservice.killswitch.KillSwitchView;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.paper.PaperAccount;
 import com.algotrade.orderservice.paper.PaperAccounts;
 import com.algotrade.orderservice.paper.PaperExchange;
 import com.algotrade.orderservice.paper.PaperPriceBook;
+import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.paper.PaperProperties;
 import com.algotrade.orderservice.settings.SettingsService;
 import com.algotrade.orderservice.support.DefaultRules;
 import com.algotrade.orderservice.trading.TradingDtos.BrokerChoices;
@@ -74,6 +77,7 @@ class TradingServiceLiveTest {
 	final List<String> calls = new ArrayList<>();
 	final List<TradePlan> recent = new ArrayList<>();
 	final PaperPriceBook paperPrices = new PaperPriceBook(clock);
+	PaperExchange paper;
 	final OrderManager manager = mock(OrderManager.class);
 	final TradePlanRepository plans = mock(TradePlanRepository.class);
 	final BrokerOrderRepository orders = mock(BrokerOrderRepository.class);
@@ -87,6 +91,7 @@ class TradingServiceLiveTest {
 	Decision submitted;
 
 	TradingService service;
+	KillSwitchService killSwitches;
 	final InstrumentService instruments = mock(InstrumentService.class);
 	/** What Zerodha's instrument list says about NSE:INFY. */
 	Listing infy = new Listing.Listed("Zerodha", new BigDecimal("0.05"), 1, null);
@@ -104,10 +109,11 @@ class TradingServiceLiveTest {
 		});
 
 		settings = mock(SettingsService.class);
-		when(settings.resolvedForTrader(anyLong(), any(), anyString())).thenReturn(DefaultRules.VALUES);
+		when(settings.resolvedForTrader(anyLong(), any(), any(), anyString())).thenReturn(DefaultRules.VALUES);
 		when(plans.recentAndActive(eq(USER), any(), any())).thenReturn(recent);
-		KillSwitchService killSwitches = mock(KillSwitchService.class);
-		when(killSwitches.view(anyLong())).thenReturn(new KillSwitchView(false, null, null, null, false, null));
+		killSwitches = mock(KillSwitchService.class);
+		when(killSwitches.view(anyLong(), anyString()))
+				.thenReturn(new KillSwitchView("ALL", false, null, null, null, false, null, false, List.of()));
 
 		PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
 		when(tx.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
@@ -156,10 +162,13 @@ class TradingServiceLiveTest {
 		};
 
 		when(manager.submit(anyLong(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+			// As the order manager does: the user's lock first; the paper account only for a paper plan.
+			calls.add("lock");
 			Function<PaperAccount, Decision> decider = call.getArgument(5);
 			judged = call.getArgument(3);
 			tick = call.getArgument(4);
-			submitted = decider.apply(accounts.locked(USER));
+			PlanRequest asked = call.getArgument(1);
+			submitted = decider.apply("PAPER".equals(asked.brokerCode()) ? accounts.locked(USER) : null);
 			TradePlan plan = TradePlan.decided(USER, call.getArgument(1), submitted, call.getArgument(2), NOW);
 			ReflectionTestUtils.setField(plan, "id", 1L);
 			when(plans.findByIdAndUserId(1L, USER)).thenReturn(Optional.of(plan));
@@ -167,7 +176,7 @@ class TradingServiceLiveTest {
 		});
 
 		// The adapters as they are: Paper's capabilities, and Zerodha's rules (it is never asked to send here).
-		PaperExchange paper = mock(PaperExchange.class);
+		paper = mock(PaperExchange.class);
 		when(paper.code()).thenReturn(PaperExchange.CODE);
 		when(paper.capabilities()).thenCallRealMethod();
 		when(paper.defaultProduct(any())).thenCallRealMethod();
@@ -175,12 +184,15 @@ class TradingServiceLiveTest {
 		ZerodhaBroker zerodhaBroker = new ZerodhaBroker(new ZerodhaProperties(true, URI.create("http://127.0.0.1:9"), "CNC",
 				"-1", Duration.ofSeconds(1), Duration.ofSeconds(1)), userId -> Optional.empty());
 
-		service = new TradingService(settings, new AccountStateService(plans, clock), accounts, paperPrices,
+		service = new TradingService(settings, new AccountStateService(plans, clock), accounts,
+				new PaperPrices(List.of(), paperPrices, new PaperProperties(new BigDecimal("1000000"), null), clock),
 				paper, manager, killSwitches, plans, orders, events, clock,
 				tx, List.of(zerodha), new Brokers(List.of(paper, zerodhaBroker)), instruments,
 				new IntradayHours(new com.algotrade.orderservice.config.IntradayProperties(null, Duration.ofMinutes(10),
 						Duration.ofMinutes(15)), new com.algotrade.orderservice.config.TradingProperties(ZoneId.of("Asia/Kolkata"))),
-				mock(GttTriggerRepository.class));
+				mock(GttTriggerRepository.class), mock(AccountLocks.class), mock(com.algotrade.orderservice.paper.PaperPeriods.class),
+				mock(com.algotrade.orderservice.charges.ChargesService.class),
+				mock(com.algotrade.orderservice.contracts.ContractSpecs.class));
 		when(instruments.listing(anyLong(), anyString(), anyString())).thenAnswer(call -> infy);
 	}
 
@@ -196,6 +208,150 @@ class TradingServiceLiveTest {
 		return decision.failures().stream().map(Check::code).toList();
 	}
 
+	// ---------------------------------------------------------------- paper and live kept apart
+
+	/** Where the manager was asked to cancel waiting entries: "side broker" (broker null: all there). */
+	List<String> cancelsAsked() {
+		List<String> asked = new ArrayList<>();
+		when(manager.cancelWaitingEntries(anyLong(), any(), anyString())).thenAnswer(call -> {
+			asked.add(ModeContext.require() + " " + call.getArgument(0) + " " + call.getArgument(1));
+			return 0;
+		});
+		return asked;
+	}
+
+	@Test
+	void anAccountsKillSwitchCancelsWaitingEntriesOnThatAccountOnly() {
+		List<String> asked = cancelsAsked();
+
+		service.engageKillSwitch(USER, "zerodha", "two losses");
+		assertThat(asked).containsExactly("LIVE 7 ZERODHA");
+		org.mockito.Mockito.verify(killSwitches).engage(USER, "ZERODHA", "two losses", USER);
+
+		asked.clear();
+		service.engageKillSwitch(USER, "PAPER", null);
+		assertThat(asked).containsExactly("PAPER 7 PAPER");
+	}
+
+	@Test
+	void stopEverythingCancelsOnBothSides() {
+		List<String> asked = cancelsAsked();
+
+		service.engageKillSwitch(USER, null, null);
+
+		assertThat(asked).containsExactly("PAPER 7 null", "LIVE 7 null");
+		org.mockito.Mockito.verify(killSwitches).engage(USER, "ALL", null, USER);
+	}
+
+	@Test
+	void aTypedPaperPriceIsRefusedWhileTheLiveFeedGivesOne() {
+		paperPrices.live(USER, "NSE:INFY", new BigDecimal("1500"), null, "ZERODHA", NOW.minusSeconds(5));
+
+		assertThatThrownBy(() -> service.updatePrices(USER, List.of(new TradingDtos.PriceItem("nse:infy",
+				new BigDecimal("1400"))))).isInstanceOfSatisfying(TradingException.class,
+						e -> assertThat(e.getCode()).isEqualTo("LIVE_PRICE"));
+		assertThat(paperPrices.price(USER, "NSE:INFY")).get().extracting(p -> p.source()).isEqualTo("ZERODHA");
+
+		// another trader with no live price may type theirs; it is marked and moves only their paper
+		assertThat(service.updatePrices(8, List.of(new TradingDtos.PriceItem("NSE:INFY", new BigDecimal("1400")))))
+				.extracting(p -> p.source()).containsExactly("TYPED");
+		org.mockito.Mockito.verify(paper).onPrice(8L, "NSE:INFY", new BigDecimal("1400"));
+		assertThat(service.prices(USER)).extracting(p -> p.lastPrice()).containsExactly(new BigDecimal("1500"));
+	}
+
+	@Test
+	void eachPlanIsJudgedOnItsOwnSidesRules() {
+		service.check(USER, ROLES, zerodhaPlan(null));
+		paperPrices.typed(USER, "NSE:INFY", new BigDecimal("1000"));
+		service.check(USER, ROLES, new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET, null,
+				new BigDecimal("990"), new BigDecimal("1030"), null));
+
+		org.mockito.Mockito.verify(settings).resolvedForTrader(USER, ROLES, TradingMode.LIVE, "ZERODHA");
+		org.mockito.Mockito.verify(settings).resolvedForTrader(USER, ROLES, TradingMode.PAPER, "PAPER");
+	}
+
+	@Test
+	void aKillSwitchForNoAccountHereIsRefused() {
+		assertThatThrownBy(() -> service.engageKillSwitch(USER, "FYERS", null))
+				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("UNKNOWN_SCOPE"));
+	}
+
+	@Test
+	void withPreCommitmentOnlyPapersReleaseIsImmediate() {
+		when(settings.precommitted(anyLong(), any())).thenReturn(true);
+
+		service.releaseKillSwitch(USER, ROLES, "PAPER");
+		service.releaseKillSwitch(USER, ROLES, "ZERODHA");
+		service.releaseKillSwitch(USER, ROLES, null);
+
+		org.mockito.Mockito.verify(killSwitches).release(USER, "PAPER", USER, true);
+		org.mockito.Mockito.verify(killSwitches).release(USER, "ZERODHA", USER, false);
+		org.mockito.Mockito.verify(killSwitches).release(USER, "ALL", USER, false);
+	}
+
+	@Test
+	void thePlatformSwitchCancelsEveryonesWaitingEntriesOnBothSides() {
+		List<String> asked = cancelsAsked();
+		when(manager.usersWithWaitingEntries())
+				.thenAnswer(call -> ModeContext.require() == TradingMode.PAPER ? List.of(7L) : List.of(8L, 9L));
+		when(killSwitches.view(anyLong(), anyString()))
+				.thenReturn(new KillSwitchView("ALL", true, "outage", NOW, null, true, "outage", true, List.of("ALL")));
+
+		KillSwitchView view = service.engagePlatformKillSwitch(1, "outage");
+
+		assertThat(asked).containsExactly("PAPER 7 null", "LIVE 8 null", "LIVE 9 null");
+		assertThat(view.platformOn()).isTrue();
+		org.mockito.Mockito.verify(killSwitches).engage(0L, "ALL", "outage", 1L);
+	}
+
+	@Test
+	void onEachSideOnlyItsOwnBrokersAreOffered() {
+		assertThat(ModeContext.call(TradingMode.PAPER, service::brokers)).containsExactly("PAPER");
+		assertThat(ModeContext.call(TradingMode.LIVE, service::brokers)).containsExactly("ZERODHA");
+	}
+
+	@Test
+	void onPaperALivePlanIsRefusedBeforeZerodhaIsAsked() {
+		assertThatThrownBy(() -> ModeContext.call(TradingMode.PAPER, () -> service.check(USER, ROLES, zerodhaPlan(null))))
+				.isInstanceOfSatisfying(TradingException.class, e -> {
+					assertThat(e.getCode()).isEqualTo("MODE_MISMATCH");
+					assertThat(e.getStatus().value()).isEqualTo(409);
+				});
+		assertThatThrownBy(() -> ModeContext.call(TradingMode.PAPER,
+				() -> service.submit(USER, ROLES, zerodhaPlan(null), "ticket-0002")))
+				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("MODE_MISMATCH"));
+		assertThat(calls).isEmpty();
+	}
+
+	@Test
+	void inLiveAPaperPlanIsRefused() {
+		PlanRequest paper = new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET, null,
+				new BigDecimal("990"), new BigDecimal("1030"), null);
+
+		assertThatThrownBy(() -> ModeContext.call(TradingMode.LIVE, () -> service.check(USER, ROLES, paper)))
+				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("MODE_MISMATCH"));
+		assertThatThrownBy(() -> ModeContext.call(TradingMode.LIVE, () -> service.status(USER, ROLES, "PAPER")))
+				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("MODE_MISMATCH"));
+	}
+
+	@Test
+	void theStatusWithNoBrokerNamedIsTheSidesOwn() {
+		StatusView live = ModeContext.call(TradingMode.LIVE, () -> service.status(USER, ROLES, null));
+		assertThat(live.account().cash()).isEqualByComparingTo("500000");
+		assertThat(calls).containsExactly("funds");
+
+		StatusView paper = ModeContext.call(TradingMode.PAPER, () -> service.status(USER, ROLES, null));
+		assertThat(paper.account().startingCapital()).isEqualByComparingTo("1000000");
+	}
+
+	@Test
+	void aLivePlanIsDecidedWithoutThePaperAccount() {
+		ModeContext.call(TradingMode.LIVE, () -> service.submit(USER, ROLES, zerodhaPlan(null), "ticket-0003"));
+
+		assertThat(submitted.approved()).isTrue();
+		assertThat(calls).containsExactly("quote", "funds", "lock"); // the manager's lock; no paper account
+	}
+
 	@Test
 	void theBrokersOnOfferArePaperThenTheLiveOnesSwitchedOn() {
 		assertThat(service.brokers()).containsExactly("PAPER", "ZERODHA");
@@ -203,7 +359,7 @@ class TradingServiceLiveTest {
 
 	@Test
 	void aZerodhaPlanIsJudgedOnZerodhasPriceAndFunds() {
-		paperPrices.update("NSE:INFY", new BigDecimal("900")); // the paper price must not be used
+		paperPrices.typed(USER, "NSE:INFY", new BigDecimal("900")); // the paper price must not be used
 
 		Decision decision = service.check(USER, ROLES, zerodhaPlan(null));
 
@@ -269,7 +425,7 @@ class TradingServiceLiveTest {
 	void withoutRulesSetForTheRoleNothingIsDecided() {
 		Map<String, String> partial = new java.util.HashMap<>(DefaultRules.VALUES);
 		partial.put("risk.perTrade.percent", null);
-		when(settings.resolvedForTrader(anyLong(), any(), anyString())).thenReturn(partial);
+		when(settings.resolvedForTrader(anyLong(), any(), any(), anyString())).thenReturn(partial);
 		when(settings.labels(any())).thenReturn(List.of("Risk per trade"));
 
 		assertThatThrownBy(() -> service.check(USER, ROLES, zerodhaPlan(null))).isInstanceOfSatisfying(
@@ -282,7 +438,7 @@ class TradingServiceLiveTest {
 
 	@Test
 	void paperPlansStillUseThePaperBook() {
-		paperPrices.update("NSE:INFY", new BigDecimal("1000"));
+		paperPrices.typed(USER, "NSE:INFY", new BigDecimal("1000"));
 		PlanRequest paper = new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET, null,
 				new BigDecimal("990"), new BigDecimal("1030"), null);
 
@@ -299,7 +455,7 @@ class TradingServiceLiveTest {
 		assertThat(status.account().startingCapital()).isNull();
 		assertThat(status.account().cash()).isEqualByComparingTo("500000");
 		assertThat(status.discipline().deployableCapital()).isEqualByComparingTo("400000");
-		assertThat(calls).containsExactly("funds", "lock");
+		assertThat(calls).containsExactly("funds"); // live: the paper account is neither read nor locked
 	}
 
 	// ---------------------------------------------------------------- product, variety, validity
@@ -409,7 +565,9 @@ class TradingServiceLiveTest {
 
 	@Test
 	void aSubmittedPlanKeepsItsChoices() {
-		PlanView view = service.submit(USER, ROLES, choosing("ZERODHA", "NSE:INFY", 10,
+		// an iceberg is a limit order worth Rs 1,00,000 or more: 70 at 1500
+		PlanView view = service.submit(USER, ROLES, new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.LIMIT,
+				new BigDecimal("1500"), new BigDecimal("1490"), new BigDecimal("1530"), 70,
 				new EntryChoices(null, Variety.ICEBERG, Validity.TTL, 30, 2)), null);
 
 		assertThat(view.product()).isEqualTo(Product.CNC);
@@ -417,6 +575,12 @@ class TradingServiceLiveTest {
 		assertThat(view.entryValidity()).isEqualTo(Validity.TTL);
 		assertThat(view.entryValidityMinutes()).isEqualTo(30);
 		assertThat(view.icebergLegs()).isEqualTo(2);
+	}
+
+	@Test
+	void aMarketEntryCannotBeAnIceberg() {
+		assertThat(refusalCode(() -> service.check(USER, ROLES, choosing("ZERODHA", "NSE:INFY", 100,
+				new EntryChoices(null, Variety.ICEBERG, null, null, 2))))).isEqualTo("NOT_SUPPORTED_BY_BROKER");
 	}
 
 	@Test
@@ -525,7 +689,7 @@ class TradingServiceLiveTest {
 
 	@Test
 	void aPaperPlanIsNotCheckedAgainstAnyList() {
-		paperPrices.update("NSE:INFY", new BigDecimal("1000"));
+		paperPrices.typed(USER, "NSE:INFY", new BigDecimal("1000"));
 		Decision decision = service.check(USER, ROLES, new PlanRequest("PAPER", "NSE:INFY", Side.LONG, EntryType.MARKET,
 				null, new BigDecimal("990"), new BigDecimal("1030"), null));
 

@@ -14,12 +14,15 @@ import org.springframework.stereotype.Component;
 
 import com.algotrade.orderservice.broker.Product;
 import com.algotrade.orderservice.discipline.Intraday;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 
 /**
  * Closes intraday (MIS) plans before the broker squares them off. The broker's square-off would
  * also cancel the plan's stop and target and charge for it; so at AlgoTrade's exit time an open
  * position is closed at market and a waiting entry is cancelled. Paper does the same, so practice
- * matches the real thing. An exit the broker refuses is tried again a minute later.
+ * matches the real thing (each side in its own schema). An exit the broker refuses is tried again a
+ * minute later.
  */
 @Component
 public class IntradayExits {
@@ -31,7 +34,8 @@ public class IntradayExits {
 	private final TradePlanRepository plans;
 	private final IntradayHours hours;
 	private final Clock clock;
-	private final Map<Long, Instant> tried = new ConcurrentHashMap<>();
+	/** Keyed by side and plan id ({@link ModeContext#key}): paper's plan 5 is not live's plan 5. */
+	private final Map<String, Instant> tried = new ConcurrentHashMap<>();
 
 	public IntradayExits(OrderManager manager, TradePlanRepository plans, IntradayHours hours, Clock clock) {
 		this.manager = manager;
@@ -46,22 +50,36 @@ public class IntradayExits {
 			return;
 		}
 		Instant now = clock.instant();
+		for (TradingMode mode : TradingMode.values()) {
+			try {
+				ModeContext.run(mode, () -> tick(mode, now));
+			} catch (RuntimeException e) {
+				log.error("Intraday exits on {} failed; the next tick tries again", mode, e);
+			}
+		}
+		tried.keySet().removeIf(key -> tried.get(key).isBefore(now.minus(Duration.ofHours(12))));
+	}
+
+	private void tick(TradingMode mode, Instant now) {
 		for (TradePlan plan : plans.findByProductAndStatusIn(Product.MIS,
 				EnumSet.of(PlanStatus.PENDING_ENTRY, PlanStatus.OPEN))) {
+			if (TradingMode.of(plan.getBrokerCode()) != mode) {
+				continue; // never in a schema of its own side (SQL 15 refuses such a row); checked all the same
+			}
 			Instant exitAt = hours.on(plan.getInstrument(), now).map(Intraday::exitAt)
 					// No time known for the exchange: such a plan was never allowed, so close it.
 					.orElse(now);
-			Instant last = tried.get(plan.getId());
+			String key = ModeContext.key(plan.getId());
+			Instant last = tried.get(key);
 			if (now.isBefore(exitAt) || (last != null && now.isBefore(last.plus(RETRY_AFTER)))) {
 				continue;
 			}
-			tried.put(plan.getId(), now);
+			tried.put(key, now);
 			try {
 				manager.squareOff(plan.getUserId(), plan.getId());
 			} catch (RuntimeException e) {
-				log.error("Intraday exit of plan {} failed; trying again in {}", plan.getId(), RETRY_AFTER, e);
+				log.error("Intraday exit of plan {} failed; trying again in {}", key, RETRY_AFTER, e);
 			}
 		}
-		tried.keySet().removeIf(id -> tried.get(id).isBefore(now.minus(Duration.ofHours(12))));
 	}
 }

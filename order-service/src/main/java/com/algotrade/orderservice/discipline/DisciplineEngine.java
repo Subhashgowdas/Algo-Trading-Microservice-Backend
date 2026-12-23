@@ -64,7 +64,21 @@ public final class DisciplineEngine {
 	 */
 	public static Decision decide(PlanRequest plan, TradingRules rules, AccountState state, Quote quote,
 			Listing listing, Intraday intraday, Instant now) {
+		return decide(plan, rules, state, quote, listing, intraday, Contract.PLAIN, now);
+	}
+
+	/**
+	 * @param contract the contract's multiplier and freeze limit at the broker ({@link Contract#PLAIN}: units of
+	 *                 1, no limit kept). Risk, value and funds count price x quantity x multiplier; a quantity
+	 *                 above the freeze limit is refused and sizing stops at it, so every stop, target and exit
+	 *                 can go out as one order.
+	 */
+	public static Decision decide(PlanRequest plan, TradingRules rules, AccountState state, Quote quote,
+			Listing listing, Intraday intraday, Contract contract, Instant now) {
 		List<Check> checks = new ArrayList<>();
+		Contract spec = contract == null ? Contract.PLAIN : contract;
+		BigDecimal units = spec.units();
+		Integer freeze = spec.freezeQuantity();
 
 		// ---- SAFETY: the kill switch, and a price we can trust
 		checks.add(state.killSwitch() == null
@@ -117,6 +131,12 @@ public final class DisciplineEngine {
 			checks.add(tickCheck(plan, listed.tickSize()));
 		}
 		int lot = listed == null ? 1 : listed.lotSize();
+		if (spec.problem() != null) {
+			checks.add(Check.fail("MULTIPLIER", Layer.INSTRUMENT, spec.problem()));
+		} else if (units.compareTo(BigDecimal.ONE) != 0) {
+			checks.add(Check.pass("MULTIPLIER", Layer.INSTRUMENT, "One quantity is " + plain(units)
+					+ " units: risk, value and P&L count them."));
+		}
 
 		// ---- CAPITAL: size, funds, loss budgets
 		Budgets budgets = Budgets.of(rules, state);
@@ -125,21 +145,27 @@ public final class DisciplineEngine {
 		if (shaped) {
 			BigDecimal perUnit = entry.subtract(plan.stopPrice()).abs();
 			if (plan.quantity() == null) {
-				Map.Entry<String, Long> tightest = tightest(budgets, perUnit, entry, state.cash());
+				Map.Entry<String, Long> tightest = tightest(budgets, perUnit.multiply(units), entry.multiply(units),
+						state.cash());
 				long fits = Math.max(0, Math.min(Integer.MAX_VALUE, tightest.getValue()));
+				String limit = tightest.getKey();
+				if (freeze != null && fits > freeze) {
+					fits = freeze;
+					limit = "the freeze limit of " + freeze + " for " + spec.freezeOf();
+				}
 				quantity = (int) (fits / lot * lot); // whole lots only
 				if (lot == 1) {
 					checks.add(quantity >= 1
 							? Check.pass("QUANTITY", Layer.CAPITAL,
-									"Sized to " + quantity + ": the most every limit allows (tightest: " + tightest.getKey() + ").")
+									"Sized to " + quantity + ": the most every limit allows (tightest: " + limit + ").")
 							: Check.fail("QUANTITY", Layer.CAPITAL,
-									"Not even 1 fits: " + tightest.getKey() + " allows none at this stop distance."));
+									"Not even 1 fits: " + limit + " allows none at this stop distance."));
 				} else {
 					checks.add(quantity >= lot
 							? Check.pass("QUANTITY", Layer.CAPITAL, "Sized to " + quantity + " (" + quantity / lot
-									+ " lots of " + lot + "): the most every limit allows (tightest: " + tightest.getKey() + ").")
+									+ " lots of " + lot + "): the most every limit allows (tightest: " + limit + ").")
 							: Check.fail("QUANTITY", Layer.CAPITAL, "Not even 1 lot of " + lot + " fits: "
-									+ tightest.getKey() + " allows " + fits + " at this stop distance."));
+									+ limit + " allows " + fits + " at this stop distance."));
 				}
 			} else if (plan.quantity() < 1) {
 				checks.add(Check.fail("QUANTITY", Layer.CAPITAL, "Quantity must be at least 1."));
@@ -154,17 +180,25 @@ public final class DisciplineEngine {
 							+ lot + ": use " + (below > 0 ? below + " or " : "") + (below + lot) + "."));
 				}
 			}
+			if (freeze != null && quantity >= 1) {
+				checks.add(quantity <= freeze
+						? Check.pass("FREEZE_QUANTITY", Layer.CAPITAL, "Quantity " + quantity + " is within the freeze limit of "
+								+ freeze + " for " + spec.freezeOf() + ": every order of the plan goes out whole.")
+						: Check.fail("FREEZE_QUANTITY", Layer.CAPITAL, "Quantity " + quantity + " is above the freeze limit of "
+								+ freeze + " for " + spec.freezeOf() + ": its stop or exit could not go out as one order."
+								+ " Use " + (freeze / lot * lot) + " or fewer."));
+			}
 			Integer legs = plan.choices().variety() == Variety.ICEBERG ? plan.choices().icebergLegs() : null;
 			if (legs != null && quantity >= 1) {
-				int units = quantity / lot; // lots, or shares when the lot is 1
-				checks.add(units >= legs
+				int lots = quantity / lot; // lots, or shares when the lot is 1
+				checks.add(lots >= legs
 						? Check.pass("ICEBERG_LEGS", Layer.CAPITAL, "Iceberg of " + legs + " legs, "
 								+ (lot == 1 ? "at least 1 share" : "at least 1 lot") + " each.")
 						: Check.fail("ICEBERG_LEGS", Layer.CAPITAL, "An iceberg in " + legs + " legs needs at least "
-								+ legs + (lot == 1 ? " shares" : " lots") + "; this plan has " + units + "."));
+								+ legs + (lot == 1 ? " shares" : " lots") + "; this plan has " + lots + "."));
 			}
-			risk = perUnit.multiply(BigDecimal.valueOf(quantity));
-			BigDecimal value = entry.multiply(BigDecimal.valueOf(quantity));
+			risk = perUnit.multiply(BigDecimal.valueOf(quantity)).multiply(units);
+			BigDecimal value = entry.multiply(BigDecimal.valueOf(quantity)).multiply(units).setScale(2, RoundingMode.HALF_UP);
 
 			checks.add(risk.compareTo(budgets.riskPerTrade) <= 0
 					? Check.pass("RISK_PER_TRADE", Layer.CAPITAL, "Risk " + money(risk) + " is within "
@@ -214,7 +248,7 @@ public final class DisciplineEngine {
 				"No recent position in " + plan.instrument() + ".", "Wait before re-entering " + plan.instrument()));
 
 		boolean approved = checks.stream().allMatch(Check::passed);
-		return new Decision(approved, quantity, entry, risk.setScale(2, RoundingMode.HALF_UP), List.copyOf(checks));
+		return new Decision(approved, quantity, entry, risk.setScale(2, RoundingMode.HALF_UP), List.copyOf(checks), units);
 	}
 
 	/**
@@ -290,14 +324,16 @@ public final class DisciplineEngine {
 			}
 		} else if (basis != null) {
 			BigDecimal perUnit = basis.subtract(stop).abs();
-			BigDecimal risk = perUnit.multiply(BigDecimal.valueOf(c.quantity())).setScale(2, RoundingMode.HALF_UP);
+			BigDecimal risk = perUnit.multiply(BigDecimal.valueOf(c.quantity())).multiply(c.multiplier())
+					.setScale(2, RoundingMode.HALF_UP);
 			checks.add(risk.compareTo(c.approvedRisk()) <= 0
 					? Check.pass("RISK_NOT_RAISED", Layer.CAPITAL, "Risk " + money(risk) + " is within the approved "
 							+ money(c.approvedRisk()) + ".")
 					: Check.fail("RISK_NOT_RAISED", Layer.CAPITAL, "Risk would be " + money(risk) + ", more than the approved "
 							+ money(c.approvedRisk()) + ": cancel and plan again to take more risk."));
 			if (pendingLimit && c.entryChanged()) {
-				BigDecimal value = c.newEntry().multiply(BigDecimal.valueOf(c.quantity())).setScale(2, RoundingMode.HALF_UP);
+				BigDecimal value = c.newEntry().multiply(BigDecimal.valueOf(c.quantity())).multiply(c.multiplier())
+						.setScale(2, RoundingMode.HALF_UP);
 				checks.add(value.compareTo(c.blocked()) <= 0
 						? Check.pass("POSITION_NOT_RAISED", Layer.CAPITAL, "Position " + money(value) + " is within the "
 								+ money(c.blocked()) + " set aside.")

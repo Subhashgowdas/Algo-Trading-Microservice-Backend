@@ -21,7 +21,7 @@ import lombok.NoArgsConstructor;
 
 /** An order in the paper broker's own book (what a real broker's book is to its adapter). */
 @Entity
-@Table(name = "paper_orders")
+@Table(schema = "paper", name = "paper_orders")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class PaperOrder {
@@ -66,6 +66,10 @@ public class PaperOrder {
 
 	@Column(name = "fill_price", precision = 14, scale = 2)
 	private BigDecimal fillPrice;
+
+	/** The last price it filled on; the fill is worse by the trader's paper slippage (null: before slippage was kept). */
+	@Column(name = "market_price", precision = 14, scale = 2)
+	private BigDecimal marketPrice;
 
 	@Column(length = 300)
 	private String message;
@@ -121,10 +125,28 @@ public class PaperOrder {
 		};
 	}
 
-	void filled(BigDecimal price, Instant now) {
+	/**
+	 * Fills it if the last price reaches it (see {@link #fillPriceAt}). A MARKET or SL_M fill is
+	 * {@code slippagePercent} worse than the price (a buy higher, a sell lower, to the paisa), as a
+	 * market order meets the price a little away; a LIMIT fill is at its limit, as at an exchange.
+	 *
+	 * @return whether it filled
+	 */
+	boolean fillOn(BigDecimal last, BigDecimal slippagePercent, Instant now) {
+		BigDecimal at = fillPriceAt(last);
+		if (at == null) {
+			return false;
+		}
+		if ((type == OrderType.MARKET || type == OrderType.SL_M) && slippagePercent != null && slippagePercent.signum() > 0) {
+			BigDecimal move = at.multiply(slippagePercent).divide(BigDecimal.valueOf(100));
+			at = side == OrderSide.BUY ? at.add(move).setScale(2, java.math.RoundingMode.CEILING)
+					: at.subtract(move).setScale(2, java.math.RoundingMode.FLOOR);
+		}
 		status = Status.FILLED;
-		fillPrice = price;
+		fillPrice = at;
+		marketPrice = last;
 		updatedAt = now;
+		return true;
 	}
 
 	/** New prices for an open order (a change, as at a broker). */

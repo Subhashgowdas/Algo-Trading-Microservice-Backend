@@ -1,10 +1,8 @@
 package com.algotrade.email.template;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -71,11 +69,6 @@ public final class EmailTemplateRenderer {
 
 	/** A parsed template: literal text interleaved with placeholder names. */
 	public record Compiled(List<String> literals, List<String> placeholders) {
-
-		/** The distinct placeholder names, in order of first use. */
-		public Set<String> placeholderNames() {
-			return new LinkedHashSet<>(placeholders);
-		}
 
 		public String render(Map<String, ?> model, UnaryOperator<String> escaper) {
 			StringBuilder out = new StringBuilder();

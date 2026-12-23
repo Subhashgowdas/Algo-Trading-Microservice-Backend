@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -248,6 +247,57 @@ class DisciplineEngineTest {
 
 	private static Check check(Decision decision, String code) {
 		return decision.checks().stream().filter(c -> c.code().equals(code)).findFirst().orElseThrow();
+	}
+
+	// ---------------------------------------------------------------- contract multiplier and freeze limit
+
+	private static Decision decide(PlanRequest plan, Listing listing, Contract contract) {
+		return DisciplineEngine.decide(plan, DEFAULTS, FRESH, PRICE_100, listing, null, contract, NOW);
+	}
+
+	@Test
+	void aMultipliedContractIsSizedAndRiskedOnItsUnits() {
+		// One quantity is 10 units: ₹1,000 of position and ₹20 of risk a quantity; the position limit allows 160.
+		Decision decision = decide(longPlan(null), null, new Contract(bd("10"), null, null, null));
+
+		assertThat(decision.approved()).as(decision.failures().toString()).isTrue();
+		assertThat(decision.quantity()).isEqualTo(160);
+		assertThat(decision.riskAmount()).isEqualByComparingTo("3200");
+		assertThat(decision.multiplier()).isEqualByComparingTo("10");
+		assertThat(check(decision, "MULTIPLIER").message()).contains("10 units");
+
+		Decision planned = decide(longPlan(200), null, new Contract(bd("10"), null, null, null));
+		assertThat(failed(planned)).containsExactly("POSITION_SIZE");
+	}
+
+	@Test
+	void anUnknownMultiplierIsNeverGuessed() {
+		Decision decision = decide(longPlan(null), null, new Contract(null, null, null, "No contract multiplier for X."));
+
+		assertThat(decision.approved()).isFalse();
+		assertThat(failed(decision)).containsExactly("MULTIPLIER");
+		assertThat(check(decision, "MULTIPLIER").message()).isEqualTo("No contract multiplier for X.");
+		assertThat(decide(longPlan(null), null, Contract.PLAIN).checks()).noneMatch(c -> c.code().equals("MULTIPLIER"));
+	}
+
+	@Test
+	void sizingStopsAtTheFreezeLimitAndAPlanAboveItIsRefused() {
+		Contract freeze900 = new Contract(BigDecimal.ONE, 900, "INFY on NSE", null);
+		Decision sized = decide(longPlan(null), null, freeze900);
+		assertThat(sized.approved()).as(sized.failures().toString()).isTrue();
+		assertThat(sized.quantity()).isEqualTo(900);
+		assertThat(check(sized, "QUANTITY").message()).contains("the freeze limit of 900 for INFY on NSE");
+		assertThat(check(sized, "FREEZE_QUANTITY").passed()).isTrue();
+
+		Decision above = decide(longPlan(1000), null, freeze900);
+		assertThat(failed(above)).containsExactly("FREEZE_QUANTITY");
+		assertThat(check(above, "FREEZE_QUANTITY").message()).contains("Use 900 or fewer");
+
+		// whole lots under the limit: 1,000 allows 13 lots of 75
+		Decision lots = decide(longPlan(null), NIFTY_FUT, new Contract(BigDecimal.ONE, 1000, "NIFTY on NFO", null));
+		assertThat(lots.quantity()).isEqualTo(975);
+		assertThat(check(decide(longPlan(1050), NIFTY_FUT, new Contract(BigDecimal.ONE, 1000, "NIFTY on NFO", null)),
+				"FREEZE_QUANTITY").message()).contains("Use 975 or fewer");
 	}
 
 	// ---------------------------------------------------------------- intraday (MIS)

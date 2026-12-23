@@ -43,6 +43,8 @@ import com.algotrade.common.cache.CacheService;
  * a rotated token used after that is treated as stolen and every session of the user is
  * revoked. A token ended on purpose (logout, Sessions page, ...) is only rejected: see
  * {@link RevokeReason}.
+ *
+ * <p>Every session also ends at the first daily cutoff after its login ({@link SessionCutoff}).
  */
 @Service
 public class RefreshTokenService {
@@ -56,6 +58,7 @@ public class RefreshTokenService {
 	private final JwtProperties jwtProperties;
 	private final CacheService cacheService;
 	private final Duration rotationGrace;
+	private final SessionCutoff cutoff;
 	private final Clock clock;
 
 	@Autowired
@@ -64,20 +67,22 @@ public class RefreshTokenService {
 			RefreshTokenGenerator generator,
 			JwtProperties jwtProperties,
 			CacheService cacheService,
-			@Value("${app.auth.refresh-grace:10s}") Duration rotationGrace) {
+			@Value("${app.auth.refresh-grace:10s}") Duration rotationGrace,
+			SessionCutoff cutoff) {
 		this(refreshTokenRepository, userRepository, generator, jwtProperties, cacheService, rotationGrace,
-				Clock.systemUTC());
+				cutoff, Clock.systemUTC());
 	}
 
 	RefreshTokenService(RefreshTokenRepository refreshTokenRepository, UserRepository userRepository,
 			RefreshTokenGenerator generator, JwtProperties jwtProperties, CacheService cacheService,
-			Duration rotationGrace, Clock clock) {
+			Duration rotationGrace, SessionCutoff cutoff, Clock clock) {
 		this.refreshTokenRepository = refreshTokenRepository;
 		this.userRepository = userRepository;
 		this.generator = generator;
 		this.jwtProperties = jwtProperties;
 		this.cacheService = cacheService;
 		this.rotationGrace = rotationGrace;
+		this.cutoff = cutoff;
 		this.clock = clock;
 	}
 
@@ -123,7 +128,11 @@ public class RefreshTokenService {
 				return Optional.empty(); // ended on purpose: the browser must log in again
 			}
 			if (cacheService.exists(ROTATED_KEY_PREFIX + tokenHash)) {
-				// Same token refreshed twice within the grace window, e.g. two tabs at once.
+				// Same token refreshed twice within the grace window, e.g. two tabs at once; unless the
+				// session was ended meanwhile (logout-all, password reset, Sessions page).
+				if (!refreshTokenRepository.existsBySessionIdAndRevokedFalse(token.getSessionId())) {
+					return Optional.empty();
+				}
 				return Optional.of(new Rotation(user, continueSession(user, token, client)));
 			}
 			log.warn("Rotated refresh token reused for userId={}; revoking all sessions", user.getId());
@@ -197,7 +206,8 @@ public class RefreshTokenService {
 		refreshToken.setSessionStartedAt(sessionStartedAt);
 		refreshToken.setUserAgent(client.userAgent());
 		refreshToken.setIpAddress(client.ipAddress());
-		refreshToken.setExpiresAt(now.plus(jwtProperties.getRefreshTokenTtl()));
+		// Never past the first daily cutoff after the login, however often the session refreshes.
+		refreshToken.setExpiresAt(cutoff.cap(sessionStartedAt, now.plus(jwtProperties.getRefreshTokenTtl())));
 		refreshToken.setRevoked(false);
 		refreshTokenRepository.save(refreshToken);
 

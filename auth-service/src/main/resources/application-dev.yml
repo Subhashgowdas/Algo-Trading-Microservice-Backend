@@ -6,6 +6,10 @@ app:
   auth:
     refresh-cookie:
       secure: ${AUTH_COOKIE_SECURE:true}       # browsers accept Secure cookies on http://localhost
+  two-factor:
+    # Local development only: a fixed, public key, so secrets survive restarts. Deployed
+    # environments must set TWO_FACTOR_ENCRYPTION_KEY (the prod profile has no default).
+    encryption-key: ${TWO_FACTOR_ENCRYPTION_KEY:ZGV2LW9ubHktdHdvLWZhY3Rvci1rZXktMzJieXRlcyE=}
 
 algotrade:
   email:

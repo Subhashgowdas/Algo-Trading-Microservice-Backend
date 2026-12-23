@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -145,7 +146,8 @@ class ZerodhaOrderChoicesContractTest {
 	@ParameterizedTest(name = "{0} units in {1} legs: {2} a leg")
 	@CsvSource({ "100, 2, 50", "100, 3, 34", "50, 50, 1", "7, 2, 4" })
 	void anIcebergOrderGoesToOrdersIcebergWithItsLegs(int quantity, int legs, int perLeg) {
-		assertThat(place(order("NSE:INFY", OrderSide.BUY, OrderType.LIMIT, quantity, "1500", null,
+		// at Rs 15,000 a share each is worth Rs 1,00,000 or more, Zerodha's least for an equity iceberg
+		assertThat(place(order("NSE:INFY", OrderSide.BUY, OrderType.LIMIT, quantity, "15000", null,
 				new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, legs, null))))
 				.isInstanceOf(SendResult.Accepted.class);
 
@@ -276,6 +278,18 @@ class ZerodhaOrderChoicesContractTest {
 						options(Variety.ICEBERG, Product.CNC, Validity.DAY)),
 				Arguments.of("iceberg smaller than its legs", "NSE:INFY", OrderType.LIMIT, 3,
 						new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, 4, null)),
+				Arguments.of("iceberg at market", "NSE:INFY", OrderType.MARKET, 100,
+						new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, 2, null)),
+				Arguments.of("iceberg as SL-M", "NSE:INFY", OrderType.SL_M, 100,
+						new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, 2, null)),
+				Arguments.of("iceberg on MCX", "MCX:CRUDEOIL26DECFUT", OrderType.LIMIT, 100,
+						new OrderOptions(Variety.ICEBERG, Product.NRML, Validity.DAY, null, null, 2, null)),
+				Arguments.of("iceberg on BCD", "BCD:USDINR26DECFUT", OrderType.LIMIT, 100,
+						new OrderOptions(Variety.ICEBERG, Product.NRML, Validity.DAY, null, null, 2, null)),
+				Arguments.of("equity iceberg under Rs 1,00,000", "NSE:INFY", OrderType.LIMIT, 66,
+						new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, 2, null)),
+				Arguments.of("after-market order with minutes", "NSE:INFY", OrderType.LIMIT, 10,
+						new OrderOptions(Variety.AMO, Product.CNC, Validity.TTL, 30, null, null, null)),
 				Arguments.of("legs on a regular order", "NSE:INFY", OrderType.LIMIT, 100,
 						new OrderOptions(Variety.REGULAR, Product.CNC, Validity.DAY, null, null, 2, null)),
 				Arguments.of("auction without its number", "NSE:INFY", OrderType.LIMIT, 5,
@@ -320,6 +334,26 @@ class ZerodhaOrderChoicesContractTest {
 		assertThat(kite.getAllServeEvents()).isEmpty();
 	}
 
+	@Test
+	void anEquityIcebergOfRs100000OrAnFAndOIcebergIsSent() {
+		assertThat(place(order("NSE:INFY", OrderSide.BUY, OrderType.LIMIT, 67, "1500", null,
+				new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, 2, null))))
+				.isInstanceOf(SendResult.Accepted.class); // Rs 1,00,500
+		assertThat(place(order("NFO:NIFTY26DECFUT", OrderSide.BUY, OrderType.SL, 375, "24000", "23990",
+				new OrderOptions(Variety.ICEBERG, Product.NRML, Validity.DAY, null, null, 5, null))))
+				.isInstanceOf(SendResult.Accepted.class);
+		kite.verify(2, sent("/orders/iceberg"));
+	}
+
+	@Test
+	void anAfterMarketOrderMayBeDayOrIoc() {
+		for (Validity validity : List.of(Validity.DAY, Validity.IOC)) {
+			assertThat(place(order("NSE:INFY", OrderSide.BUY, OrderType.LIMIT, 10, "1500", null,
+					options(Variety.AMO, Product.CNC, validity)))).isInstanceOf(SendResult.Accepted.class);
+		}
+		kite.verify(2, sent("/orders/amo"));
+	}
+
 	/** The same rules answer a plan before it is decided; only the quantity is not known yet. */
 	@Test
 	void theSameRulesAnswerBeforeAnythingIsDecided() {
@@ -331,6 +365,9 @@ class ZerodhaOrderChoicesContractTest {
 				.hasValueSatisfying(reason -> assertThat(reason).startsWith("Zerodha would refuse it: ").contains("CNC"));
 		assertThat(broker.refusal("NSE:INFY", OrderType.LIMIT, options(Variety.REGULAR, Product.CNC, Validity.TTL)))
 				.hasValueSatisfying(reason -> assertThat(reason).contains("TTL"));
+		assertThat(broker.refusal("NSE:INFY", OrderType.MARKET,
+				new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, 5, null)))
+				.hasValueSatisfying(reason -> assertThat(reason).contains("LIMIT or SL")); // a market plan entry
 		assertThat(broker.refusal("NYSE:IBM", OrderType.MARKET, OrderOptions.regular(Product.CNC)))
 				.hasValueSatisfying(reason -> assertThat(reason).contains("NYSE:IBM"));
 		assertThat(kite.getAllServeEvents()).isEmpty();
@@ -377,7 +414,7 @@ class ZerodhaOrderChoicesContractTest {
 					options(variety, Product.CNC, Validity.DAY));
 			case CO -> order("NSE:INFY", OrderSide.BUY, OrderType.LIMIT, 10, "1500", "1480",
 					options(Variety.CO, Product.MIS, Validity.DAY));
-			case ICEBERG -> order("NSE:INFY", OrderSide.BUY, OrderType.LIMIT, 10, "1500", null,
+			case ICEBERG -> order("NSE:INFY", OrderSide.BUY, OrderType.LIMIT, 100, "1500", null,
 					new OrderOptions(Variety.ICEBERG, Product.CNC, Validity.DAY, null, null, 2, null));
 			case AUCTION -> order("NSE:INFY", OrderSide.SELL, OrderType.LIMIT, 10, "1500", null,
 					new OrderOptions(Variety.AUCTION, Product.CNC, Validity.DAY, null, null, null, "2201"));

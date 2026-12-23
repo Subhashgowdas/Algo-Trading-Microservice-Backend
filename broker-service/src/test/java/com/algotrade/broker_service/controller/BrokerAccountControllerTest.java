@@ -50,6 +50,7 @@ import com.algotrade.broker_service.dto.BrokerLoginUrlResponse;
 import com.algotrade.broker_service.security.config.BrokerSecurityConfig;
 import com.algotrade.broker_service.service.BrokerCatalogService;
 import com.algotrade.broker_service.service.BrokerLoginStateService;
+import com.algotrade.broker_service.service.BrokerLogoutService;
 import com.algotrade.broker_service.service.CredentialService;
 import com.algotrade.broker_service.session.SessionState;
 import com.algotrade.broker_service.exception.BrokerException;
@@ -77,6 +78,7 @@ class BrokerAccountControllerTest {
 	@MockitoBean private CredentialService credentials;
 	@MockitoBean private BrokerCatalogService catalog;
 	@MockitoBean private BrokerLoginStateService loginStates;
+	@MockitoBean private BrokerLogoutService logouts;
 
 	/** auth-service's published key set, as the starter would fetch it. */
 	@TestConfiguration
@@ -253,6 +255,14 @@ class BrokerAccountControllerTest {
 		mockMvc.perform(delete("/api/v1/broker/accounts/zerodha").header("Authorization", userToken(7)))
 				.andExpect(status().isNoContent());
 		verify(credentials).deleteAccount(7L, "zerodha");
+	}
+
+	@Test
+	void endingTheSessionLogsOutAtTheBroker() throws Exception {
+		mockMvc.perform(delete("/api/v1/broker/accounts/zerodha/session").header("Authorization", userToken(7)))
+				.andExpect(status().isNoContent());
+		verify(logouts).logout(7L, "zerodha");
+		verify(credentials, never()).clearSession(anyLong(), anyString());
 	}
 
 	private static String userToken(long userId) {

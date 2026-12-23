@@ -44,6 +44,14 @@ public interface TradePlanRepository extends JpaRepository<TradePlan, Long> {
 
 	List<TradePlan> findByUserIdAndStatus(long userId, PlanStatus status);
 
+	/** The user's plans closed in [from, to): a paper period's trades. */
+	List<TradePlan> findByUserIdAndStatusAndClosedAtGreaterThanEqualAndClosedAtLessThanOrderById(long userId,
+			PlanStatus status, java.time.Instant from, java.time.Instant to);
+
+	/** Everyone's plans closed in [from, to): a day's, for its snapshots. */
+	List<TradePlan> findByStatusAndClosedAtGreaterThanEqualAndClosedAtLessThanOrderById(PlanStatus status,
+			java.time.Instant from, java.time.Instant to);
+
 	List<TradePlan> findByStatus(PlanStatus status);
 
 	/** Intraday plans still waiting or open: AlgoTrade closes them before the broker's square-off. */

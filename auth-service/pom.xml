@@ -61,6 +61,12 @@
 		    <version>1.8.2</version>
 		</dependency>
 		<dependency>
+			<!-- Argon2id password hashing (Spring Security's Argon2PasswordEncoder runs on it) -->
+			<groupId>org.bouncycastle</groupId>
+			<artifactId>bcprov-jdk18on</artifactId>
+			<version>1.87</version>
+		</dependency>
+		<dependency>
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
 			<scope>runtime</scope>

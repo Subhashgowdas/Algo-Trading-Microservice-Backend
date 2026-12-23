@@ -1,14 +1,17 @@
 package com.algotrade.orderservice.paper;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 
 import org.springframework.stereotype.Component;
 
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
+
 /**
- * The user's paper account, locked until the transaction ends. Its row is also the user's lock:
- * every change to a user's plans and orders takes it first, so they happen one at a time (two
- * submits cannot both use the last entry of the day), while different users never wait for each
- * other.
+ * The user's paper account (paper.paper_accounts), locked until the transaction ends. Paper only:
+ * with live bound it is refused, so a live decision can never lean on paper money. (The user's lock
+ * for each side is {@code AccountLocks}, taken before this.)
  */
 @Component
 public class PaperAccounts {
@@ -23,8 +26,19 @@ public class PaperAccounts {
 		this.clock = clock;
 	}
 
-	/** Must run inside a transaction. Creates the account on first use. */
+	/** The trader's paper slippage in percent (0 with no account yet). On paper. */
+	public BigDecimal slippagePercent(long userId) {
+		if (ModeContext.current().orElse(null) != TradingMode.PAPER) {
+			throw new IllegalStateException("The paper account is reached on paper only");
+		}
+		return accounts.findById(userId).map(PaperAccount::getSlippagePercent).orElse(BigDecimal.ZERO);
+	}
+
+	/** Must run inside a transaction, on paper. Creates the account on first use. */
 	public PaperAccount locked(long userId) {
+		if (ModeContext.current().orElse(null) != TradingMode.PAPER) {
+			throw new IllegalStateException("The paper account is reached on paper only");
+		}
 		accounts.createIfAbsent(userId, paper.startingCapital(), clock.instant());
 		return accounts.lock(userId).orElseThrow();
 	}
