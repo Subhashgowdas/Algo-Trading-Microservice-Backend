@@ -17,13 +17,18 @@ import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
+import com.algotrade.orderservice.broker.BrokerRegistry;
 import com.algotrade.orderservice.charges.ChargeRate.Component;
 import com.algotrade.orderservice.charges.ChargesCalculator.Breakdown;
+import com.algotrade.orderservice.charges.ExpirySettlement.Outcome;
 import com.algotrade.orderservice.config.TradingProperties;
-import com.algotrade.orderservice.paper.PaperExchange;
-import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.trading.BrokerOrder;
+import com.algotrade.orderservice.broker.model.SettlementPrice;
+import com.algotrade.orderservice.trading.InstrumentSnapshot;
+import com.algotrade.orderservice.trading.SettlementType;
 import com.algotrade.orderservice.trading.OrderSide;
+import com.algotrade.orderservice.trading.TradePlan;
 
 /**
  * The one charges engine, for paper and live alike: when an order fills, its brokerage, taxes and
@@ -42,6 +47,12 @@ import com.algotrade.orderservice.trading.OrderSide;
  * A fill no rate covers (an unknown segment, or no rates kept for that broker) is saved as not
  * recorded, with why: its cost is unknown and is never guessed.
  * <p>
+ * A future or option settled at expiry has no fill: its settlement is charged once, the same way
+ * ({@link #settle}): an index option bought and exercised pays STT on its intrinsic value
+ * ({@link Segment#OPT_EXERCISE}); one that expires worthless, is sold and assigned, or a future settled
+ * in cash pays nothing more; shares delivered by a stock contract, and commodity or currency
+ * settlements, are not modelled (not recorded).
+ * <p>
  * Runs inside the fill's own transaction, on its side, under the trader's lock.
  */
 @Service
@@ -55,19 +66,30 @@ public class ChargesService {
 	 */
 	public record Recorded(BigDecimal total, List<ChargeAdjustment> adjustments) {}
 
-	private final ChargeRateRepository rates;
+	/**
+	 * What settling an expired plan gave.
+	 *
+	 * @param total   its charges; null when not recorded
+	 * @param outcome what the exchange did with it
+	 * @param note    why it costs what it does, or why it is not recorded
+	 */
+	public record Settled(BigDecimal total, Outcome outcome, String note) {}
+
+	private final ChargeRateBook rates;
 	private final FillChargeRepository fills;
 	private final ChargeAdjustmentRepository adjustments;
-	private final PaperPrices paper;
+	private final ExpirySettlementRepository settlements;
+	private final BrokerRegistry brokers;
 	private final ZoneId zone;
 	private final Clock clock;
 
-	public ChargesService(ChargeRateRepository rates, FillChargeRepository fills, ChargeAdjustmentRepository adjustments,
-			PaperPrices paper, TradingProperties trading, Clock clock) {
+	public ChargesService(ChargeRateBook rates, FillChargeRepository fills, ChargeAdjustmentRepository adjustments,
+			ExpirySettlementRepository settlements, BrokerRegistry brokers, TradingProperties trading, Clock clock) {
 		this.rates = rates;
 		this.fills = fills;
 		this.adjustments = adjustments;
-		this.paper = paper;
+		this.settlements = settlements;
+		this.brokers = brokers;
 		this.zone = trading.zone();
 		this.clock = clock;
 	}
@@ -91,7 +113,7 @@ public class ChargesService {
 		Instant now = clock.instant();
 		Instant at = order.getFilledAt() != null ? order.getFilledAt() : now;
 		BigDecimal price = order.getFillPrice();
-		String ratesBroker = PaperExchange.CODE.equals(order.getBrokerCode()) ? paper.feedCode() : order.getBrokerCode();
+		String ratesBroker = brokers.marketCode(order.getBrokerCode());
 		Segment segment = Segment.of(order.getInstrument(), order.getProduct());
 		String why = null;
 		if (price == null) {
@@ -124,6 +146,77 @@ public class ChargesService {
 
 	public List<ChargeAdjustment> adjustmentsOfPlan(long planId) {
 		return adjustments.findByPlanIdOrderById(planId);
+	}
+
+	public Optional<ExpirySettlement> settlementOfPlan(long planId) {
+		return settlements.findByPlanId(planId);
+	}
+
+	/** The shares the user's expired stock contracts delivered, the newest first. */
+	public List<DeliveryView> deliveries(long userId) {
+		return settlements.findByUserIdAndOutcomeOrderByIdDesc(userId, Outcome.DELIVERED).stream().map(DeliveryView::of).toList();
+	}
+
+	// ---------------------------------------------------------------- settled at expiry
+
+	/**
+	 * Records how an open plan's contract settled at expiry and what that cost (a second call for the
+	 * same plan gives the first, nothing more). Runs in the settlement's transaction, under the lock.
+	 *
+	 * @param snapshot the contract as the plan kept it when it was made
+	 * @param price    the close it settled on, and where that came from
+	 * @param type     how it settled (PHYSICAL: the shares are delivered); null when not known
+	 * @param value    what one unit closed at (an option's intrinsic value, a future's price)
+	 * @param pnl      the plan's profit at that, before charges
+	 */
+	public Settled settle(TradePlan plan, InstrumentSnapshot snapshot, SettlementPrice price, SettlementType type,
+			BigDecimal value, BigDecimal pnl, boolean manual) {
+		Optional<ExpirySettlement> done = settlements.findByPlanId(plan.getId());
+		if (done.isPresent()) {
+			return new Settled(done.get().getTotal(), done.get().getOutcome(), done.get().getNote());
+		}
+		Instant now = clock.instant();
+		Segment segment = Segment.of(plan.getInstrument(), plan.getProduct());
+		boolean cashMarket = segment == Segment.FUT || segment == Segment.OPT;
+		Outcome outcome = snapshot.isOption() && value.signum() == 0 ? Outcome.WORTHLESS
+				: !cashMarket ? Outcome.SETTLED
+				: type == SettlementType.PHYSICAL ? Outcome.DELIVERED
+				: !snapshot.isOption() ? Outcome.SETTLED
+				: plan.getSide() == Side.LONG ? Outcome.EXERCISED : Outcome.ASSIGNED;
+		String ratesBroker = brokers.marketCode(plan.getBrokerCode());
+		ExpirySettlement.Settled s = new ExpirySettlement.Settled(plan.getId(), plan.getUserId(), plan.getBrokerCode(),
+				ratesBroker, plan.getInstrument(), plan.getSide(), snapshot, type, price, plan.getEntryFillPrice(), value,
+				plan.getQuantity(), plan.units(), pnl, outcome, manual);
+		ExpirySettlement saved = switch (outcome) {
+			case WORTHLESS -> ExpirySettlement.charged(s, Breakdown.NONE, "Expired out of the money: worth nothing,"
+					+ " nothing more to pay.", now);
+			case ASSIGNED -> ExpirySettlement.charged(s, Breakdown.NONE, "A sold option assigned at expiry: its intrinsic"
+					+ " value is paid out in cash; no more STT (it was paid on the sale).", now);
+			case SETTLED -> cashMarket
+					? ExpirySettlement.charged(s, Breakdown.NONE, "A future settled in cash at expiry: no charges on the"
+							+ " settlement.", now)
+					: ExpirySettlement.notRecorded(s, "Settlement charges of " + Segment.exchangeOf(plan.getInstrument())
+							+ " contracts are not modelled: see the contract note.", now);
+			case DELIVERED -> ExpirySettlement.notRecorded(s, "The shares are delivered: delivery charges (STT on the"
+					+ " delivered value, stamp duty, DP) are on the contract note and not modelled here.", now);
+			case EXERCISED -> exercised(s, ratesBroker, plan.getInstrument(), now);
+		};
+		settlements.save(saved);
+		return new Settled(saved.getTotal(), outcome, saved.getNote());
+	}
+
+	/** An index option bought and exercised: STT (and whatever else is kept) on its intrinsic value. */
+	private ExpirySettlement exercised(ExpirySettlement.Settled s, String ratesBroker, String instrument, Instant now) {
+		if (ratesBroker == null) {
+			return ExpirySettlement.notRecorded(s, "Paper has no price feed broker (app.paper.price-feed), so no rates"
+					+ " price its exercise.", now);
+		}
+		Map<Component, ChargeRate> picked = rates(ratesBroker, Segment.OPT_EXERCISE, now, OrderSide.BUY, instrument);
+		if (picked.isEmpty()) {
+			return ExpirySettlement.notRecorded(s, noRates(ratesBroker, Segment.OPT_EXERCISE, now), now);
+		}
+		Breakdown b = ChargesCalculator.calculate(picked, s.quantity(), s.value(), false, s.multiplier());
+		return ExpirySettlement.charged(s, b, "Exercised in the money: charged on its intrinsic value.", now);
 	}
 
 	// ---------------------------------------------------------------- delivery: netted per scrip and day
@@ -256,10 +349,7 @@ public class ChargesService {
 
 	private Map<Component, ChargeRate> rates(String broker, Segment segment, Instant at, OrderSide side,
 			String instrument) {
-		return ChargesCalculator.pick(
-				rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(broker,
-						segment, at),
-				side, Segment.exchangeOf(instrument));
+		return rates.inForce(broker, segment, at, side, Segment.exchangeOf(instrument));
 	}
 
 	private static String noRates(String broker, Segment segment, Instant at) {

@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.trading.OrderSide;
 
 /**

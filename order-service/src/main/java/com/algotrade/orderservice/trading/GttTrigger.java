@@ -5,9 +5,6 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
 
-import com.algotrade.orderservice.broker.GttRequest;
-import com.algotrade.orderservice.broker.Product;
-
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -17,9 +14,13 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+
+import com.algotrade.orderservice.broker.model.GttRequest;
+import com.algotrade.orderservice.broker.model.Product;
 
 /**
  * A GTT a plan keeps at the broker: its entry (one trigger, a limit order when it fires), or the

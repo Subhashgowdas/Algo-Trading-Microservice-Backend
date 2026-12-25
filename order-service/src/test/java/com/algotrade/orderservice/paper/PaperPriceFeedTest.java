@@ -10,16 +10,17 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.orderservice.broker.BrokerData;
-import com.algotrade.orderservice.broker.BrokerDataException;
-import com.algotrade.orderservice.broker.BrokerDataException.Reason;
-import com.algotrade.orderservice.broker.DayQuote;
-import com.algotrade.orderservice.broker.OrderRequest;
-import com.algotrade.orderservice.broker.SendResult;
+import com.algotrade.orderservice.broker.port.BrokerPrices;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
+import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.DayQuote;
+import com.algotrade.orderservice.broker.model.OrderRequest;
+import com.algotrade.orderservice.broker.model.SendResult;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.trading.OrderSide;
@@ -36,16 +37,19 @@ class PaperPriceFeedTest {
 	static final long OTHER = 8;
 
 	final TradingHarness h = new TradingHarness();
-	final BrokerData zerodha = mock(BrokerData.class);
+	final BrokerPrices zerodha = mock(BrokerPrices.class);
 	PaperPrices prices;
 	PaperPriceFeed feed;
 
 	@BeforeEach
 	void setUp() {
-		when(zerodha.code()).thenReturn("ZERODHA");
-		prices = new PaperPrices(List.of(zerodha), h.prices,
-				new PaperProperties(new BigDecimal("1000000"), "zerodha"), h.clock);
+		prices = new PaperPrices(this::feed, h.prices,
+				new PaperProperties(new BigDecimal("1000000"), "zerodha", null), h.clock);
 		feed = new PaperPriceFeed(h.paper, prices);
+	}
+
+	Optional<BrokerPrices> feed(String code) {
+		return "ZERODHA".equals(code) ? Optional.of(zerodha) : Optional.empty();
 	}
 
 	void live(long userId, String last) {
@@ -123,7 +127,7 @@ class PaperPriceFeedTest {
 
 	@Test
 	void noFeedSetMeansTypedPricesOnly() {
-		PaperPrices none = new PaperPrices(List.of(zerodha), h.prices, new PaperProperties(new BigDecimal("1"), null),
+		PaperPrices none = new PaperPrices(this::feed, h.prices, new PaperProperties(new BigDecimal("1"), null, null),
 				h.clock);
 
 		assertThat(none.hasFeed()).isFalse();

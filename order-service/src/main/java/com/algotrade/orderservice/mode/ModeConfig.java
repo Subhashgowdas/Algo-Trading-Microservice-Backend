@@ -3,11 +3,14 @@ package com.algotrade.orderservice.mode;
 import javax.sql.DataSource;
 
 import org.hibernate.cfg.AvailableSettings;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.hibernate.autoconfigure.HibernatePropertiesCustomizer;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -41,9 +44,10 @@ public class ModeConfig {
 	 */
 	@Bean
 	FilterRegistrationBean<ModeFilter> modeFilter(TraderModeService modes, JsonMapper json,
-			@Value("${app.trading.mode.header-required:false}") boolean headerRequired) {
+			@Value("${app.trading.mode.header-required:false}") boolean headerRequired,
+			@Lazy @Qualifier("handlerExceptionResolver") HandlerExceptionResolver failures) {
 		FilterRegistrationBean<ModeFilter> registration = new FilterRegistrationBean<>(
-				new ModeFilter(modes, json, headerRequired));
+				new ModeFilter(modes, json, headerRequired, failures));
 		registration.setOrder(FILTER_ORDER);
 		registration.addUrlPatterns("/api/trading/*", "/api/paper/*", "/api/settings/*", "/api/market/*",
 				"/api/instruments/*");

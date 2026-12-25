@@ -1,6 +1,7 @@
 package com.algotrade.orderservice.trading;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,10 +36,10 @@ public final class JournalReplay {
 			if (e.getOrderId() != null && e.getOrderStatus() != null) {
 				orders.put(e.getOrderId(), e.getOrderStatus());
 			}
-			if ("POSITION_OPENED".equals(e.getType())) {
+			if (JournalEvent.POSITION_OPENED.name().equals(e.getType())) {
 				entry = e.getPrice();
 			}
-			if ("POSITION_CLOSED".equals(e.getType())) {
+			if (JournalEvent.POSITION_CLOSED.name().equals(e.getType())) {
 				exit = e.getPrice();
 			}
 		}
@@ -47,7 +48,7 @@ public final class JournalReplay {
 
 	/** Differences between the replay and the stored plan and orders; empty when they agree. */
 	public static List<String> differences(Replayed replayed, TradePlan plan, List<BrokerOrder> orders) {
-		List<String> problems = new java.util.ArrayList<>();
+		List<String> problems = new ArrayList<>();
 		if (replayed.planStatus() != plan.getStatus()) {
 			problems.add("plan " + plan.getId() + ": journal says " + replayed.planStatus() + ", table says " + plan.getStatus());
 		}

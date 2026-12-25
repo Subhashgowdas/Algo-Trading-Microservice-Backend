@@ -4,16 +4,6 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
-import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.Validity;
-import com.algotrade.orderservice.broker.Variety;
-import com.algotrade.orderservice.discipline.Decision;
-import com.algotrade.orderservice.discipline.EntryType;
-import com.algotrade.orderservice.discipline.Side;
-import com.algotrade.orderservice.trading.PlanStatus;
-import com.algotrade.orderservice.trading.TradingDtos.PlanBody;
-import com.algotrade.orderservice.trading.TradingDtos.PlanView;
-
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
@@ -23,6 +13,16 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
+
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.Validity;
+import com.algotrade.orderservice.broker.model.Variety;
+import com.algotrade.orderservice.discipline.Decision;
+import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.trading.PlanStatus;
+import com.algotrade.orderservice.trading.TradingDtos.PlanBody;
+import com.algotrade.orderservice.trading.TradingDtos.PlanView;
 
 /** Baskets over HTTP (/api/trading/baskets). */
 public final class BasketDtos {

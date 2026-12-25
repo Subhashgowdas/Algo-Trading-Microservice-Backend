@@ -9,18 +9,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.orderservice.broker.EntryChoices;
-import com.algotrade.orderservice.broker.OrderOptions;
-import com.algotrade.orderservice.broker.OrderRequest;
-import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.Validity;
-import com.algotrade.orderservice.broker.Variety;
+import com.algotrade.orderservice.broker.model.BrokerOrderReport;
+import com.algotrade.orderservice.broker.model.EntryChoices;
+import com.algotrade.orderservice.broker.model.OrderOptions;
+import com.algotrade.orderservice.broker.model.OrderRequest;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.SendResult;
+import com.algotrade.orderservice.broker.model.Validity;
+import com.algotrade.orderservice.broker.model.Variety;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
@@ -92,7 +95,7 @@ class OrderManagerTest {
 				new EntryChoices(Product.MTF, Variety.ICEBERG, Validity.TTL, 30, 2));
 
 		assertThat(broker.placed.get(0).options())
-				.isEqualTo(new OrderOptions(Variety.ICEBERG, Product.MTF, Validity.TTL, 30, null, 2, null));
+				.isEqualTo(new OrderOptions(Variety.ICEBERG, Product.MTF, Validity.TTL, 30, null, 2));
 		assertThat(h.order(id, OrderRole.ENTRY).getVariety()).isEqualTo(Variety.ICEBERG);
 
 		broker.fill(h.order(id, OrderRole.ENTRY).getTag(), "99");
@@ -215,7 +218,7 @@ class OrderManagerTest {
 		// What a crash leaves: the order stored as PENDING_SEND, and the broker holding it.
 		TradePlan plan = acceptedPlan();
 		BrokerOrder entry = pendingEntry(plan);
-		broker.book.put(entry.getTag(), new com.algotrade.orderservice.broker.BrokerOrderReport("B9", entry.getTag(),
+		broker.book.put(entry.getTag(), new com.algotrade.orderservice.broker.model.BrokerOrderReport("B9", entry.getTag(),
 				OrderStatus.FILLED, new BigDecimal("100.5"), "COMPLETE", null));
 
 		h.manager.lookup(entry.getId(), true);
@@ -288,7 +291,7 @@ class OrderManagerTest {
 		// Paper and live streams both can report a fill while place() is still returning.
 		ScriptedBroker eager = new ScriptedBroker() {
 			@Override
-			public com.algotrade.orderservice.broker.SendResult place(com.algotrade.orderservice.broker.OrderRequest r) {
+			public com.algotrade.orderservice.broker.model.SendResult place(com.algotrade.orderservice.broker.model.OrderRequest r) {
 				var result = super.place(r);
 				if (r.side() == OrderSide.BUY) {
 					fill(r.tag(), "100");
@@ -426,7 +429,9 @@ class OrderManagerTest {
 	@Test
 	void nothingIsPlacedWhileRecoveryRuns() {
 		TradingHarness starting = new TradingHarness(broker);
-		org.springframework.test.util.ReflectionTestUtils.setField(starting.manager, "ready", false);
+		// as just after a restart: recovery has not marked the work ready yet
+		org.springframework.test.util.ReflectionTestUtils.setField(
+				org.springframework.test.util.ReflectionTestUtils.getField(starting.manager, "work"), "ready", false);
 
 		assertThatThrownBy(() -> starting.submit(ScriptedBroker.CODE, Side.LONG, EntryType.MARKET, "100", "98", "104",
 				10, null)).isInstanceOf(TradingException.class).hasFieldOrPropertyWithValue("code", "STARTING");

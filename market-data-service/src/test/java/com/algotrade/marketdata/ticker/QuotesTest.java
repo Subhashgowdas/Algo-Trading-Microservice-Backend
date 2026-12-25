@@ -21,12 +21,12 @@ import com.algotrade.marketdata.instruments.Csv;
 import com.algotrade.marketdata.instruments.Instrument;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.kite.KiteSession;
 import com.algotrade.marketdata.kite.MarketDataException;
 import com.algotrade.marketdata.kite.RateGate;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Tick;
 import com.algotrade.marketdata.ticks.TickBook;
+import com.algotrade.security.brokersession.BrokerSession;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -46,7 +46,7 @@ class QuotesTest {
 	final Subscriptions subs = new Subscriptions(Duration.ofSeconds(30), clock);
 	final KiteTicker ticker = mock(KiteTicker.class);
 	final KiteHttp http = mock(KiteHttp.class);
-	final Quotes quotes = new Quotes(new KiteAccess(true, u -> Optional.of(new KiteSession("k", "t"))), http, book, ticker,
+	final Quotes quotes = new Quotes(new KiteAccess(true, u -> Optional.of(new BrokerSession("k", "t"))), http, book, ticker,
 			subs, new RateGate(10, Duration.ofSeconds(1)), clock);
 	final Instrument infy = Csv.snapshot().byName().get("NSE:INFY");
 

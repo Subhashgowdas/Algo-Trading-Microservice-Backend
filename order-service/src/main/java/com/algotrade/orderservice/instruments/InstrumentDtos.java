@@ -10,10 +10,24 @@ public final class InstrumentDtos {
 
 	private InstrumentDtos() {}
 
-	/** One instrument, ready for a plan: {@code instrument} is what the plan names. */
+	/**
+	 * One instrument, ready for a plan: {@code instrument} is what the plan names.
+	 *
+	 * @param settlement     a future's or option's settlement at expiry, CASH or PHYSICAL; null for shares, or a
+	 *                       contract the list gives no rule for
+	 * @param settlementSpot the NSE or BSE instrument whose close it settles on; null when none is given
+	 */
 	public record InstrumentView(String instrument, String exchange, String symbol, String name,
 			String instrumentType, String segment, LocalDate expiry, BigDecimal strike, BigDecimal tickSize,
-			int lotSize) {}
+			int lotSize, String settlement, String settlementSpot) {
+
+		/** An instrument the list gives no settlement rule for (shares, or one read without it). */
+		public InstrumentView(String instrument, String exchange, String symbol, String name, String instrumentType,
+				String segment, LocalDate expiry, BigDecimal strike, BigDecimal tickSize, int lotSize) {
+			this(instrument, exchange, symbol, name, instrumentType, segment, expiry, strike, tickSize, lotSize, null,
+					null);
+		}
+	}
 
 	/**
 	 * The state of a broker's list.

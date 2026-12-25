@@ -5,23 +5,20 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
-import com.algotrade.orderservice.broker.BrokerData;
-import com.algotrade.orderservice.broker.BrokerDataException;
-import com.algotrade.orderservice.broker.DayQuote;
+import com.algotrade.orderservice.broker.Broker;
+import com.algotrade.orderservice.broker.BrokerRegistry;
+import com.algotrade.orderservice.broker.model.DayQuote;
+import com.algotrade.orderservice.broker.model.PriceRead;
 import com.algotrade.orderservice.market.MarketDtos.IndexQuote;
 import com.algotrade.orderservice.market.MarketDtos.Indices;
 import com.algotrade.orderservice.market.MarketDtos.MarketQuote;
 import com.algotrade.orderservice.market.MarketDtos.MarketQuotes;
-import com.algotrade.orderservice.paper.PaperExchange;
-import com.algotrade.orderservice.paper.PaperPriceBook.PaperPrice;
 import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
 
 /**
@@ -41,12 +38,10 @@ public class MarketService {
 	/** More than any one watchlist (50) plus the index strip. */
 	public static final int MAX_INSTRUMENTS = 60;
 
-	private final Map<String, BrokerData> brokers;
-	private final PaperPrices paper;
+	private final BrokerRegistry brokers;
 
-	public MarketService(List<BrokerData> brokerData, PaperPrices paper) {
-		this.brokers = brokerData.stream().collect(Collectors.toUnmodifiableMap(BrokerData::code, Function.identity()));
-		this.paper = paper;
+	public MarketService(BrokerRegistry brokers) {
+		this.brokers = brokers;
 	}
 
 	/** @param brokerCode the account: PAPER or a live broker (checked against the side by the caller) */
@@ -63,30 +58,14 @@ public class MarketService {
 			return new MarketQuotes(List.of(), null, false, brokerCode);
 		}
 		if (names.size() > MAX_INSTRUMENTS) {
-			throw TradingException.invalid("TOO_MANY_INSTRUMENTS",
+			throw new TradingException(TradingError.TOO_MANY_INSTRUMENTS,
 					"At most " + MAX_INSTRUMENTS + " instruments at once; asked for " + names.size() + ".");
 		}
-		if (PaperExchange.CODE.equals(brokerCode)) {
-			PaperPrices.Read read = paper.read(userId, names);
-			List<MarketQuote> quotes = names.stream().map(name -> view(name, read.prices().get(name))).toList();
-			return new MarketQuotes(quotes, read.note(), read.loginNeeded(), brokerCode);
-		}
-		BrokerData data = brokers.get(brokerCode);
-		if (data == null) {
-			throw TradingException.invalid("BROKER_NOT_AVAILABLE", brokerCode + " is not switched on here.");
-		}
-		Map<String, DayQuote> live = Map.of();
-		String note = null;
-		boolean loginNeeded = false;
-		try {
-			live = data.dayQuotes(userId, names);
-		} catch (BrokerDataException e) {
-			note = e.getMessage();
-			loginNeeded = e.reason() == BrokerDataException.Reason.NOT_LOGGED_IN;
-		}
-		Map<String, DayQuote> found = live;
-		List<MarketQuote> quotes = names.stream().map(name -> view(name, found.get(name), brokerCode)).toList();
-		return new MarketQuotes(quotes, note, loginNeeded, brokerCode);
+		Broker broker = brokers.find(brokerCode).orElseThrow(
+				() -> new TradingException(TradingError.BROKER_NOT_AVAILABLE, brokerCode + " is not switched on here."));
+		PriceRead read = broker.prices().read(userId, names);
+		List<MarketQuote> quotes = names.stream().map(name -> view(name, read.quotes().get(name), brokerCode)).toList();
+		return new MarketQuotes(quotes, read.note(), read.loginNeeded(), brokerCode);
 	}
 
 	public Indices indices(long userId, String brokerCode) {
@@ -99,14 +78,10 @@ public class MarketService {
 		return new Indices(strip, quotes.note(), quotes.loginNeeded(), brokerCode);
 	}
 
-	private static MarketQuote view(String instrument, DayQuote live, String source) {
-		return live == null ? none(instrument)
-				: view(instrument, live.lastPrice(), live.previousClose(), source, live.at());
-	}
-
-	private static MarketQuote view(String instrument, PaperPrice price) {
-		return price == null ? none(instrument)
-				: view(instrument, price.lastPrice(), price.previousClose(), price.source(), price.at());
+	/** @param brokerCode the source shown when the quote names none of its own */
+	private static MarketQuote view(String instrument, DayQuote quote, String brokerCode) {
+		return quote == null ? none(instrument) : view(instrument, quote.lastPrice(), quote.previousClose(),
+				quote.source() == null ? brokerCode : quote.source(), quote.at());
 	}
 
 	private static MarketQuote view(String instrument, BigDecimal last, BigDecimal close, String source, Instant at) {

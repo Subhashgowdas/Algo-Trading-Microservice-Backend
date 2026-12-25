@@ -16,8 +16,6 @@ public class MarketDataSecurityConfig {
 	@Bean
 	AuthorizationRules marketDataScopes() {
 		return rules -> rules
-				// Other services, with the service key instead of a user token (InternalApiFilter checks it).
-				.requestMatchers("/internal/**").permitAll()
 				.requestMatchers("/api/market-data/**").hasAuthority(Scopes.authority(Scopes.BROKER_READ));
 	}
 }

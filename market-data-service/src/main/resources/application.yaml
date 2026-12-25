@@ -19,6 +19,14 @@ spring:
     username: ${MARKET_DB_USERNAME:postgres}
     password: ${MARKET_DB_PASSWORD}              # required, no default
     driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: market-data-service
   threads:
     virtual:
       enabled: true

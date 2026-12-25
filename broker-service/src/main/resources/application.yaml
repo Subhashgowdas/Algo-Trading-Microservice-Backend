@@ -20,6 +20,14 @@ spring:
     username: ${BROKER_DB_USERNAME:postgres}
     password: ${BROKER_DB_PASSWORD}              # required, no default
     driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: broker-service
   jpa:
     hibernate:
       ddl-auto: validate                         # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
@@ -97,6 +105,10 @@ app:
         open: "09:00"
         close: "23:30"
         us-winter-close: "23:55"                 # while the US is on winter time (early Nov to early Mar)
+  http:
+    broker:                                      # every broker login call (BrokerHttpConfig); never retried
+      connect-timeout: 1500ms
+      read-timeout: 5s
   brokerOauth:
     # Frontend address; a broker login returns to <this>/<BROKER>/callback (must match the broker app's redirect URL)
     redirect-base-url: ${FRONTEND_BASE_URL}      # required; dev profile: http://localhost:3000

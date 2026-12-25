@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
 import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
-import com.algotrade.orderservice.trading.TradingService;
+import com.algotrade.orderservice.trading.BrokerSides;
 import com.algotrade.security.AuthenticatedUser;
 
 /**
@@ -23,11 +23,11 @@ import com.algotrade.security.AuthenticatedUser;
 public class InstrumentController {
 
 	private final InstrumentService instruments;
-	private final TradingService trading;
+	private final BrokerSides sides;
 
-	public InstrumentController(InstrumentService instruments, TradingService trading) {
+	public InstrumentController(InstrumentService instruments, BrokerSides sides) {
 		this.instruments = instruments;
-		this.trading = trading;
+		this.sides = sides;
 	}
 
 	/** E.g. {@code ?q=infy}, {@code ?q=NSE:INFY}, {@code ?q=nifty 24000 ce&exchange=NFO}. At most 50, best first. */
@@ -35,19 +35,19 @@ public class InstrumentController {
 	public SearchResult search(@AuthenticationPrincipal AuthenticatedUser user, @RequestParam String q,
 			@RequestParam(required = false) String exchange, @RequestParam(required = false) Integer limit,
 			@RequestParam(required = false) String broker) {
-		return instruments.search(user.userId(), trading.listBroker(broker), q, exchange, limit);
+		return instruments.search(user.userId(), sides.listBroker(broker), q, exchange, limit);
 	}
 
 	@GetMapping("/status")
 	public ListStatus status(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) String broker) {
-		return instruments.status(user.userId(), trading.listBroker(broker));
+		return instruments.status(user.userId(), sides.listBroker(broker));
 	}
 
 	/** Downloads the list again in the background; poll {@code /status} until {@code loading} is false. */
 	@PostMapping("/refresh")
 	public ListStatus refresh(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) String broker) {
-		return instruments.refresh(user.userId(), trading.listBroker(broker));
+		return instruments.refresh(user.userId(), sides.listBroker(broker));
 	}
 }

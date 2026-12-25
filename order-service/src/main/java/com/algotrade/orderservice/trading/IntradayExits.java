@@ -12,7 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.discipline.Intraday;
 import com.algotrade.orderservice.mode.ModeContext;
 import com.algotrade.orderservice.mode.TradingMode;
@@ -66,7 +66,7 @@ public class IntradayExits {
 			if (TradingMode.of(plan.getBrokerCode()) != mode) {
 				continue; // never in a schema of its own side (SQL 15 refuses such a row); checked all the same
 			}
-			Instant exitAt = hours.on(plan.getInstrument(), now).map(Intraday::exitAt)
+			Instant exitAt = hours.on(plan.getBrokerCode(), plan.getInstrument(), now).map(Intraday::exitAt)
 					// No time known for the exchange: such a plan was never allowed, so close it.
 					.orElse(now);
 			String key = ModeContext.key(plan.getId());

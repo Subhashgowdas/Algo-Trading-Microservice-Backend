@@ -11,6 +11,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.charges.ChargeRate.Component;
 import com.algotrade.orderservice.charges.ChargeRate.Side;
 import com.algotrade.orderservice.charges.ChargesCalculator.Breakdown;
@@ -126,8 +127,8 @@ class ChargesCalculatorTest {
 
 	@Test
 	void segmentsFollowTheExchangeContractAndProduct() {
-		assertThat(Segment.of("NSE:INFY", com.algotrade.orderservice.broker.Product.MIS)).isEqualTo(Segment.EQ_INTRADAY);
-		assertThat(Segment.of("BSE:INFY", com.algotrade.orderservice.broker.Product.CNC)).isEqualTo(Segment.EQ_DELIVERY);
+		assertThat(Segment.of("NSE:INFY", com.algotrade.orderservice.broker.model.Product.MIS)).isEqualTo(Segment.EQ_INTRADAY);
+		assertThat(Segment.of("BSE:INFY", com.algotrade.orderservice.broker.model.Product.CNC)).isEqualTo(Segment.EQ_DELIVERY);
 		assertThat(Segment.of("NFO:NIFTY26DECFUT", null)).isEqualTo(Segment.FUT);
 		assertThat(Segment.of("NFO:NIFTY26DEC24000CE", null)).isEqualTo(Segment.OPT);
 		assertThat(Segment.of("MCX:CRUDEOIL26DECFUT", null)).isEqualTo(Segment.COM_FUT);

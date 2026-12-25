@@ -1,6 +1,7 @@
 package com.algotrade.orderservice.settings;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -10,13 +11,18 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.Set;
 
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.algotrade.orderservice.cache.Snapshot;
+import com.algotrade.orderservice.cache.TtlCache;
 import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.settings.SettingsDtos.DefinitionView;
 import com.algotrade.orderservice.settings.SettingsDtos.HistoryEntry;
@@ -48,6 +54,8 @@ import com.algotrade.orderservice.settings.SettingsSnapshot.Slot;
  *   <li>nothing is updated or deleted: every change, lock and release is a new row, so history is
  *       complete</li>
  * </ul>
+ * What a plan check reads ({@link #resolvedForTrader}, {@link #precommitted}) is held in memory for
+ * {@link #KEPT}: every definition, and each user's rows with their roles'. Every change here clears it.
  */
 @Service
 @Transactional
@@ -57,11 +65,20 @@ public class SettingsService {
 	private static final Pattern ROLE = Pattern.compile("ROLE_[A-Z][A-Z0-9_]{1,44}");
 	private static final int MAX_BROKERS = 20;
 	private static final Limit HISTORY = Limit.of(200);
+	/** How long a user's rows are kept for plan checks; also how soon a change made by hand in the database is seen. */
+	static final Duration KEPT = Duration.ofMinutes(1);
+	private static final int KEPT_USERS = 1_000;
+
+	private record Holder(long userId, Set<String> roles) {}
+
+	private record Rows(List<SettingValue> values, List<SettingLock> locks) {}
 
 	private final SettingDefinitionRepository definitions;
 	private final SettingValueRepository values;
 	private final SettingLockRepository locks;
 	private final Clock clock;
+	private final Snapshot<List<SettingDefinition>> allDefinitions;
+	private final TtlCache<Holder, Rows> kept;
 
 	public SettingsService(SettingDefinitionRepository definitions, SettingValueRepository values,
 			SettingLockRepository locks, Clock clock) {
@@ -69,6 +86,8 @@ public class SettingsService {
 		this.values = values;
 		this.locks = locks;
 		this.clock = clock;
+		this.allDefinitions = new Snapshot<>(() -> List.copyOf(definitions.findAll()), KEPT, clock);
+		this.kept = new TtlCache<>(KEPT, KEPT_USERS, clock);
 	}
 
 	@Transactional(readOnly = true)
@@ -91,11 +110,11 @@ public class SettingsService {
 	 * Every setting's value as it binds the user on {@code mode} at {@code brokerCode} now, by key:
 	 * what the discipline engine enforces. A value is null when nobody set it.
 	 */
-	@Transactional(readOnly = true)
+	@Transactional(propagation = Propagation.SUPPORTS, readOnly = true)
 	public Map<String, String> resolvedForTrader(long userId, Set<String> roles, TradingMode mode, String brokerCode) {
-		SettingsSnapshot snapshot = snapshotFor(userId, roles, clock.instant());
+		SettingsSnapshot snapshot = keptSnapshot(userId, roles, clock.instant());
 		Map<String, String> resolved = new HashMap<>();
-		for (SettingDefinition d : definitions.findAll()) {
+		for (SettingDefinition d : allDefinitions.get()) {
 			String scope = d.getScopeType() == ScopeType.BROKER ? brokerCode : SettingDefinition.ALL;
 			resolved.put(d.getKey(), snapshot.forTrader(d, scope, roles, mode).value());
 		}
@@ -106,9 +125,9 @@ public class SettingsService {
 	 * Pre-commitment holds the user (live): an admin switched it on for one of their roles, or locked
 	 * it on for them.
 	 */
-	@Transactional(readOnly = true)
+	@Transactional(propagation = Propagation.SUPPORTS, readOnly = true)
 	public boolean precommitted(long userId, Set<String> roles) {
-		return precommitted(snapshotFor(userId, roles, clock.instant()), roles);
+		return precommitted(keptSnapshot(userId, roles, clock.instant()), roles);
 	}
 
 	/** Every setting as it applies to the user on {@code mode}, at all brokers and at each of {@code brokers}. */
@@ -151,7 +170,7 @@ public class SettingsService {
 		if (mode == TradingMode.LIVE) {
 			Lock lock = before.bindingLock(definition, scope, roles);
 			if (lock != null) {
-				throw SettingsException.forbidden("LOCKED_BY_ADMIN", definition.getLabel() + " is locked by the admin"
+				throw new SettingsException(SettingsError.LOCKED_BY_ADMIN, definition.getLabel() + " is locked by the admin"
 						+ (lock.owner() == OwnerType.ROLE ? " for your role" : " for you") + " on live trading.");
 			}
 		}
@@ -170,12 +189,13 @@ public class SettingsService {
 					now);
 		}
 		values.save(change);
+		changed();
 		return traderView(definition, before.with(change), List.of(scope), roles, mode);
 	}
 
 	/** Pre-commitment (live) is on only where an admin switched it on for one of the user's roles, or locked it on. */
 	private boolean precommitted(SettingsSnapshot snapshot, Set<String> roles) {
-		return definitions.findById(PRECOMMIT)
+		return allDefinitions.get().stream().filter(d -> d.getKey().equals(PRECOMMIT)).findFirst()
 				.map(d -> Boolean.parseBoolean(snapshot.forTrader(d, SettingDefinition.ALL, roles, TradingMode.LIVE).value()))
 				.orElse(false);
 	}
@@ -183,6 +203,28 @@ public class SettingsService {
 	private Instant nextDay(Instant now) {
 		LocalDate today = LocalDate.ofInstant(now, clock.getZone());
 		return today.plusDays(1).atStartOfDay(clock.getZone()).toInstant();
+	}
+
+	/** The user's settings from the rows kept in memory (read once per {@link #KEPT}). */
+	private SettingsSnapshot keptSnapshot(long userId, Set<String> roles, Instant now) {
+		Rows rows = kept.get(new Holder(userId, Set.copyOf(roles)), holder -> holder.roles().isEmpty()
+				? new Rows(List.copyOf(values.findByUserIdOrderById(userId)), List.copyOf(locks.findByUserIdOrderById(userId)))
+				: new Rows(List.copyOf(values.findForUser(userId, roles)), List.copyOf(locks.findForUser(userId, roles))));
+		return SettingsSnapshot.of(rows.values(), rows.locks(), now);
+	}
+
+	/** A value, lock or definition changed: plan checks read the rows again (now, and after the commit). */
+	private void changed() {
+		kept.invalidateAll();
+		allDefinitions.changed();
+		if (TransactionSynchronizationManager.isSynchronizationActive()) {
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void afterCommit() {
+					kept.invalidateAll();
+				}
+			});
+		}
 	}
 
 	private SettingsSnapshot snapshotFor(long userId, Set<String> roles, Instant now) {
@@ -227,11 +269,12 @@ public class SettingsService {
 	public DefinitionView setOverridable(long adminId, String key, boolean traderOverridable) {
 		SettingDefinition definition = find(key);
 		if (definition.getKey().equals(PRECOMMIT) && traderOverridable) {
-			throw SettingsException.invalid("PRECOMMIT_ADMIN_ONLY",
+			throw new SettingsException(SettingsError.PRECOMMIT_ADMIN_ONLY,
 					"Pre-commitment is a platform rule: traders cannot turn it off for themselves.");
 		}
 		definition.setTraderOverridable(traderOverridable, adminId, clock.instant());
 		definitions.flush();
+		changed();
 		return DefinitionView.of(definition);
 	}
 
@@ -255,6 +298,7 @@ public class SettingsService {
 		SettingValue change = SettingValue.role(roleCode, definition.getKey(), scope, value, now, adminId,
 				blankToNull(reason), now);
 		values.save(change);
+		changed();
 		return roleView(definition, before.with(change), List.of(scope), roleCode);
 	}
 
@@ -282,6 +326,7 @@ public class SettingsService {
 				? SettingLock.forUser(userId, definition.getKey(), at, true, pinned, adminId, blankToNull(reason), now)
 				: SettingLock.forRole(roleCode(role), definition.getKey(), at, true, pinned, adminId, blankToNull(reason),
 						now));
+		changed();
 		return locksOf(userId, role);
 	}
 
@@ -300,6 +345,7 @@ public class SettingsService {
 					? SettingLock.forUser(userId, definition.getKey(), at, false, null, adminId, blankToNull(reason), now)
 					: SettingLock.forRole(roleCode(role), definition.getKey(), at, false, null, adminId,
 							blankToNull(reason), now));
+			changed();
 		}
 		return locksOf(userId, role);
 	}
@@ -330,13 +376,13 @@ public class SettingsService {
 	private static boolean forUser(Long userId, String role) {
 		boolean hasRole = role != null && !role.isBlank();
 		if (userId != null && hasRole) {
-			throw SettingsException.invalid("ONE_TARGET", "Lock for a trader (userId) or for a role, not both.");
+			throw new SettingsException(SettingsError.ONE_TARGET, "Lock for a trader (userId) or for a role, not both.");
 		}
 		if (userId == null && !hasRole) {
-			throw SettingsException.invalid("ONE_TARGET", "Lock for a trader (userId) or for a role.");
+			throw new SettingsException(SettingsError.ONE_TARGET, "Lock for a trader (userId) or for a role.");
 		}
 		if (userId != null && userId <= 0) {
-			throw SettingsException.invalid("ONE_TARGET", "No trader " + userId + ".");
+			throw new SettingsException(SettingsError.ONE_TARGET, "No trader " + userId + ".");
 		}
 		if (hasRole) {
 			roleCode(role);
@@ -404,7 +450,7 @@ public class SettingsService {
 			brokers.stream().filter(b -> b != null && !b.isBlank()).map(SettingRules::brokerCode).forEach(scopes::add);
 		}
 		if (scopes.size() > MAX_BROKERS + 1) {
-			throw SettingsException.invalid("TOO_MANY_BROKERS", "Ask for at most " + MAX_BROKERS + " brokers.");
+			throw new SettingsException(SettingsError.TOO_MANY_BROKERS, "Ask for at most " + MAX_BROKERS + " brokers.");
 		}
 		return List.copyOf(scopes);
 	}
@@ -413,21 +459,21 @@ public class SettingsService {
 
 	private static String roleCode(String role) {
 		if (role == null || !ROLE.matcher(role.trim()).matches()) {
-			throw SettingsException.invalid("ROLE_INVALID", "Choose a role, e.g. ROLE_TRADER.");
+			throw new SettingsException(SettingsError.ROLE_INVALID, "Choose a role, e.g. ROLE_TRADER.");
 		}
 		return role.trim();
 	}
 
 	private SettingDefinition find(String key) {
 		return definitions.findById(key)
-				.orElseThrow(() -> SettingsException.notFound("SETTING_NOT_FOUND", "No setting " + key));
+				.orElseThrow(() -> new SettingsException(SettingsError.SETTING_NOT_FOUND, "No setting " + key));
 	}
 
 	/** A setting the trader may set on {@code mode} (locks are checked with the snapshot). */
 	private SettingDefinition settable(String key, TradingMode mode) {
 		SettingDefinition definition = find(key);
 		if (!SettingsSnapshot.ownValueCounts(definition, mode)) {
-			throw SettingsException.forbidden("SETTING_LOCKED", mode == TradingMode.PAPER
+			throw new SettingsException(SettingsError.SETTING_LOCKED, mode == TradingMode.PAPER
 					? definition.getLabel() + " is about live trading: paper changes always apply at once."
 					: definition.getLabel() + " is set by the admin; traders cannot change it.");
 		}

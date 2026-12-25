@@ -20,6 +20,10 @@ public class MutableClock extends Clock {
 		now = now.plus(by);
 	}
 
+	public void setInstant(Instant at) {
+		now = at;
+	}
+
 	@Override
 	public ZoneId getZone() {
 		return zone;

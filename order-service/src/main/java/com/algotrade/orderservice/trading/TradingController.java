@@ -12,6 +12,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.algotrade.orderservice.charges.DeliveryView;
+import com.algotrade.orderservice.charges.PlanChargesView;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.killswitch.KillSwitchView;
 import com.algotrade.orderservice.trading.TradingDtos.BrokerChoices;
@@ -38,16 +40,22 @@ import jakarta.validation.constraints.Size;
 @RequestMapping("/api/trading")
 public class TradingController {
 
-	private final TradingService trading;
+	private final BrokerSides sides;
+	private final PlanService plans;
+	private final PortfolioService portfolio;
+	private final StatusService status;
 
-	public TradingController(TradingService trading) {
-		this.trading = trading;
+	public TradingController(BrokerSides sides, PlanService plans, PortfolioService portfolio, StatusService status) {
+		this.sides = sides;
+		this.plans = plans;
+		this.portfolio = portfolio;
+		this.status = status;
 	}
 
 	/** The brokers a plan can name on the side you are working on: PAPER, or the live brokers switched on (ZERODHA). */
 	@GetMapping("/brokers")
 	public List<String> brokers() {
-		return trading.brokers();
+		return sides.codes();
 	}
 
 	/**
@@ -56,41 +64,41 @@ public class TradingController {
 	 */
 	@GetMapping("/brokers/{code}/choices")
 	public BrokerChoices choices(@PathVariable String code) {
-		return trading.choices(code);
+		return plans.choices(code);
 	}
 
 	@PostMapping("/plans/check")
 	public Decision check(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody PlanBody body) {
-		return trading.check(user.userId(), user.roles(), body.toRequest());
+		return plans.check(user.userId(), user.roles(), body.toRequest());
 	}
 
 	@PostMapping("/plans")
 	public PlanView submit(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody PlanBody body) {
-		return trading.submit(user.userId(), user.roles(), body.toRequest(), body.clientKey());
+		return plans.submit(user.userId(), user.roles(), body.toRequest(), body.clientKey());
 	}
 
 	@GetMapping("/plans")
 	public List<PlanView> plans(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(defaultValue = "TODAY") PlanList view) {
-		return trading.plans(user.userId(), view);
+		return portfolio.plans(user.userId(), view);
 	}
 
 	/** The order book: today's orders and older ones still live, newest first. */
 	@GetMapping("/orders")
 	public List<TradingDtos.BookOrder> orders(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.orders(user.userId());
+		return portfolio.orders(user.userId());
 	}
 
 	/** One order's journal. */
 	@GetMapping("/orders/{id}/events")
 	public List<EventView> orderEvents(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
-		return trading.orderEvents(user.userId(), id);
+		return portfolio.orderEvents(user.userId(), id);
 	}
 
 	/** Your GTTs, newest first (live ones, and the last that fired, ended or were deleted). */
 	@GetMapping("/gtts")
 	public List<TradingDtos.GttView> gtts(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.gtts(user.userId());
+		return portfolio.gtts(user.userId());
 	}
 
 	/**
@@ -100,19 +108,26 @@ public class TradingController {
 	@GetMapping("/positions")
 	public TradingDtos.PositionsView positions(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) @Size(max = 20) String broker) {
-		return trading.positions(user.userId(), broker);
+		return portfolio.positions(user.userId(), broker);
 	}
 
 	/** The shares in a live broker's demat account. */
 	@GetMapping("/holdings")
 	public TradingDtos.HoldingsView holdings(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam @Size(max = 20) String broker) {
-		return trading.holdings(user.userId(), broker);
+		return portfolio.holdings(user.userId(), broker);
+	}
+
+	/** The shares your stock futures and options delivered when they expired. */
+	@GetMapping("/deliveries")
+	public List<DeliveryView> deliveries(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) @Size(max = 20) String broker) {
+		return portfolio.deliveries(user.userId(), broker);
 	}
 
 	@GetMapping("/plans/{id}")
 	public PlanView plan(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
-		return trading.plan(user.userId(), id);
+		return portfolio.plan(user.userId(), id);
 	}
 
 	/**
@@ -122,12 +137,12 @@ public class TradingController {
 	@GetMapping("/plans/{id}/charges")
 	public com.algotrade.orderservice.charges.PlanChargesView charges(@AuthenticationPrincipal AuthenticatedUser user,
 			@PathVariable long id) {
-		return trading.planCharges(user.userId(), id);
+		return portfolio.planCharges(user.userId(), id);
 	}
 
 	@GetMapping("/plans/{id}/events")
 	public List<EventView> events(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
-		return trading.events(user.userId(), id);
+		return portfolio.events(user.userId(), id);
 	}
 
 	/**
@@ -137,12 +152,23 @@ public class TradingController {
 	@PostMapping("/plans/{id}/convert")
 	public PlanView convert(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id,
 			@Valid @RequestBody TradingDtos.ConvertBody body) {
-		return trading.convert(user.userId(), id, body.product());
+		return plans.convert(user.userId(), id, body.product());
 	}
 
 	@PostMapping("/plans/{id}/exit")
 	public PlanView exit(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
-		return trading.exit(user.userId(), id);
+		return plans.exit(user.userId(), id);
+	}
+
+	/**
+	 * Settles an open future or option whose contract has stopped trading, at the settlement price given:
+	 * for one AlgoTrade does not settle itself (MCX, CDS, BCD), or whose price could not be read. 409
+	 * CONTRACT_NOT_EXPIRED while it still trades.
+	 */
+	@PostMapping("/plans/{id}/settle")
+	public PlanView settle(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id,
+			@Valid @RequestBody TradingDtos.SettleBody body) {
+		return plans.settle(user.userId(), id, body);
 	}
 
 	/**
@@ -152,19 +178,19 @@ public class TradingController {
 	@PostMapping("/plans/{id}/change")
 	public PlanView change(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id,
 			@Valid @RequestBody TradingDtos.ChangeBody body) {
-		return trading.change(user.userId(), user.roles(), id, body);
+		return plans.change(user.userId(), user.roles(), id, body);
 	}
 
 	@PostMapping("/plans/{id}/cancel")
 	public PlanView cancel(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id) {
-		return trading.cancel(user.userId(), id);
+		return plans.cancel(user.userId(), id);
 	}
 
 	/** The plan rebuilt from its journal alone, compared with what is stored (they must agree). */
 	@GetMapping("/plans/{id}/journal-check")
 	public TradingDtos.JournalCheck journalCheck(@AuthenticationPrincipal AuthenticatedUser user,
 			@PathVariable long id) {
-		return trading.journalCheck(user.userId(), id);
+		return portfolio.journalCheck(user.userId(), id);
 	}
 
 	/**
@@ -174,7 +200,7 @@ public class TradingController {
 	@GetMapping("/kill-switch")
 	public KillSwitchView killSwitch(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) @Size(max = 20) String scope) {
-		return trading.killSwitch(user.userId(), scope);
+		return status.killSwitch(user.userId(), scope);
 	}
 
 	/** Stops new entries on the scope now and cancels entries still waiting there. Open positions keep their stops. */
@@ -182,7 +208,7 @@ public class TradingController {
 	public KillSwitchView engageKillSwitch(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) @Size(max = 20) String scope,
 			@Valid @RequestBody(required = false) KillSwitchBody body) {
-		return trading.engageKillSwitch(user.userId(), scope, body == null ? null : body.reason());
+		return status.engageKillSwitch(user.userId(), scope, body == null ? null : body.reason());
 	}
 
 	/**
@@ -192,7 +218,7 @@ public class TradingController {
 	@DeleteMapping("/kill-switch")
 	public KillSwitchView releaseKillSwitch(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) @Size(max = 20) String scope) {
-		return trading.releaseKillSwitch(user.userId(), user.roles(), scope);
+		return status.releaseKillSwitch(user.userId(), user.roles(), scope);
 	}
 
 	/**
@@ -203,6 +229,6 @@ public class TradingController {
 	@GetMapping("/status")
 	public StatusView status(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(name = "broker", required = false) @Size(max = 30) String broker) {
-		return trading.status(user.userId(), user.roles(), broker);
+		return status.status(user.userId(), user.roles(), broker);
 	}
 }

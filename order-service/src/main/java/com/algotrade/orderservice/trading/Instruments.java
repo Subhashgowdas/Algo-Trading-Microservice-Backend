@@ -13,7 +13,7 @@ public final class Instruments {
 	public static String normalize(String raw) {
 		String name = raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
 		if (!NAME.matcher(name).matches()) {
-			throw TradingException.invalid("INVALID_INSTRUMENT",
+			throw new TradingException(TradingError.INVALID_INSTRUMENT,
 					"Write the instrument as EXCHANGE:SYMBOL, e.g. NSE:RELIANCE.");
 		}
 		return name;

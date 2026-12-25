@@ -1,6 +1,7 @@
 package com.algotrade.orderservice.trading;
 
 import java.time.Clock;
+import java.util.List;
 
 import org.springframework.stereotype.Component;
 
@@ -23,6 +24,12 @@ public class AccountLocks {
 	public AccountLocks(AccountLockRepository locks, Clock clock) {
 		this.locks = locks;
 		this.clock = clock;
+	}
+
+	/** Everyone who has ever traded on the bound side: each took this lock first. */
+	public List<Long> traders() {
+		ModeContext.require();
+		return locks.userIds();
 	}
 
 	/** Must run inside a transaction, with a trading mode bound. */

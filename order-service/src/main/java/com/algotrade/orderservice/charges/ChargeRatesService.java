@@ -11,8 +11,11 @@ import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.algotrade.orderservice.broker.BrokerProfile;
 import com.algotrade.orderservice.charges.ChargeRate.Component;
-import com.algotrade.orderservice.paper.PaperExchange;
+import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.mode.TradingMode;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
 
 /**
@@ -40,10 +43,12 @@ public class ChargeRatesService {
 			Instant effectiveFrom, String note) {}
 
 	private final ChargeRateRepository rates;
+	private final ChargeRateBook book;
 	private final Clock clock;
 
-	public ChargeRatesService(ChargeRateRepository rates, Clock clock) {
+	public ChargeRatesService(ChargeRateRepository rates, ChargeRateBook book, Clock clock) {
 		this.rates = rates;
+		this.book = book;
 		this.clock = clock;
 	}
 
@@ -60,29 +65,29 @@ public class ChargeRatesService {
 	public RateView add(long adminId, RateRequest body) {
 		String broker = broker(body.brokerCode());
 		if (body.segment() == null || body.component() == null || body.side() == null) {
-			throw TradingException.invalid("RATE_INVALID", "A rate needs segment, component and side.");
+			throw new TradingException(TradingError.RATE_INVALID, "A rate needs segment, component and side.");
 		}
 		String exchange = body.exchange() == null || body.exchange().isBlank() ? ChargeRate.ANY_EXCHANGE
 				: body.exchange().trim().toUpperCase(Locale.ROOT);
 		if (!ChargeRate.ANY_EXCHANGE.equals(exchange) && !exchange.matches("[A-Z]{2,6}")) {
-			throw TradingException.invalid("RATE_INVALID", "An exchange is 2-6 letters (NSE), or * for every exchange.");
+			throw new TradingException(TradingError.RATE_INVALID, "An exchange is 2-6 letters (NSE), or * for every exchange.");
 		}
 		BigDecimal percent = body.percent() == null ? BigDecimal.ZERO : body.percent();
 		BigDecimal flat = body.flat() == null ? BigDecimal.ZERO : body.flat();
 		if (percent.signum() < 0 || percent.compareTo(BigDecimal.valueOf(100)) > 0 || percent.scale() > 8) {
-			throw TradingException.invalid("RATE_INVALID", "percent is 0 to 100, at most 8 decimals.");
+			throw new TradingException(TradingError.RATE_INVALID, "percent is 0 to 100, at most 8 decimals.");
 		}
 		if (flat.signum() < 0 || flat.scale() > 2 || (body.cap() != null && (body.cap().signum() < 0 || body.cap().scale() > 2))) {
-			throw TradingException.invalid("RATE_INVALID", "flat and cap are rupees, 0 or more, at most 2 decimals.");
+			throw new TradingException(TradingError.RATE_INVALID, "flat and cap are rupees, 0 or more, at most 2 decimals.");
 		}
 		Instant now = clock.instant();
 		Instant from = body.effectiveFrom() == null ? now : body.effectiveFrom();
 		if (from.isBefore(now.minus(SLACK))) {
-			throw TradingException.invalid("RATE_BACKDATED", "A rate starts now or later: fills already priced keep"
+			throw new TradingException(TradingError.RATE_BACKDATED, "A rate starts now or later: fills already priced keep"
 					+ " the charges they had.");
 		}
 		if (from.isAfter(now.plus(MAX_AHEAD))) {
-			throw TradingException.invalid("RATE_INVALID", "A rate starts within a year.");
+			throw new TradingException(TradingError.RATE_INVALID, "A rate starts within a year.");
 		}
 		boolean taxable = body.taxable() != null ? body.taxable() : switch (body.component()) {
 			case BROKERAGE, EXCHANGE, SEBI, IPFT -> true;
@@ -90,10 +95,11 @@ public class ChargeRatesService {
 		};
 		String note = body.note() == null ? null : body.note().trim();
 		if (note != null && note.length() > 300) {
-			throw TradingException.invalid("RATE_INVALID", "A note is at most 300 characters.");
+			throw new TradingException(TradingError.RATE_INVALID, "A note is at most 300 characters.");
 		}
 		ChargeRate saved = rates.save(ChargeRate.of(broker, body.segment(), exchange, body.component(), body.side(),
 				percent, flat, body.cap(), taxable, from.isBefore(now) ? now : from, adminId, note, now));
+		book.changed();
 		List<ChargeRate> all = rates.findByBrokerCodeOrderByEffectiveFromDescIdDesc(broker);
 		return view(saved, inForce(saved, all, now));
 	}
@@ -116,8 +122,8 @@ public class ChargeRatesService {
 
 	private static String broker(String brokerCode) {
 		String code = brokerCode == null ? "" : brokerCode.trim().toUpperCase(Locale.ROOT);
-		if (!code.matches("[A-Z][A-Z0-9_]{1,19}") || PaperExchange.CODE.equals(code)) {
-			throw TradingException.invalid("RATE_INVALID", "Rates are a live broker's; paper uses its feed"
+		if (!BrokerProfile.isCode(code) || TradingMode.of(code) == TradingMode.PAPER) {
+			throw new TradingException(TradingError.RATE_INVALID, "Rates are a live broker's; paper uses its feed"
 					+ " broker's.");
 		}
 		return code;

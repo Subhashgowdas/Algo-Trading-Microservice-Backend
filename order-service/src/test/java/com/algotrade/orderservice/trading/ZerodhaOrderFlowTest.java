@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -22,12 +23,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.orderservice.broker.zerodha.KiteSession;
-import com.algotrade.orderservice.broker.zerodha.ZerodhaBroker;
-import com.algotrade.orderservice.broker.zerodha.ZerodhaProperties;
+import com.algotrade.orderservice.zerodha.ZerodhaBroker;
+import com.algotrade.orderservice.zerodha.ZerodhaProperties;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.support.TestBrokers;
 import com.algotrade.orderservice.support.WireMocks;
+import com.algotrade.security.brokersession.BrokerSession;
 import com.github.tomakehurst.wiremock.WireMockServer;
 
 /**
@@ -42,7 +44,7 @@ class ZerodhaOrderFlowTest {
 	static final long USER = TradingHarness.USER;
 	static WireMockServer kite;
 
-	Optional<KiteSession> session = Optional.of(new KiteSession("kite_api_key", "kite_access_token"));
+	Optional<BrokerSession> session = Optional.of(new BrokerSession("kite_api_key", "kite_access_token"));
 	ZerodhaBroker zerodha;
 	TradingHarness h;
 
@@ -62,8 +64,9 @@ class ZerodhaOrderFlowTest {
 	void setUp() {
 		kite.resetAll();
 		zerodha = new ZerodhaBroker(new ZerodhaProperties(true, URI.create(kite.baseUrl()), "CNC", "-1",
-				Duration.ofSeconds(1), Duration.ofMillis(800)), userId -> session);
-		h = new TradingHarness(zerodha);
+				Duration.ofSeconds(1), Duration.ofSeconds(2)), userId -> session, TestBrokers.NO_PRICES,
+				Clock.systemUTC());
+		h = new TradingHarness(zerodha.broker());
 	}
 
 	@AfterEach
@@ -93,7 +96,7 @@ class ZerodhaOrderFlowTest {
 
 	/** What Kite's order stream will do: report the order's new state to the manager. */
 	private void kiteReports(String tag) {
-		h.manager.onUpdate(ZerodhaBroker.CODE, USER, zerodha.findByTag(USER, tag).orElseThrow());
+		h.manager.onUpdate(ZerodhaBroker.CODE, USER, zerodha.broker().orders().findByTag(USER, tag).orElseThrow());
 	}
 
 	@Test
@@ -132,7 +135,7 @@ class ZerodhaOrderFlowTest {
 	@Test
 	void aTimedOutEntryIsFoundAtZerodhaByItsTagAndNeverSentAgain() {
 		kite.stubFor(post("/orders/regular").willReturn(okJson("{\"status\":\"success\",\"data\":{\"order_id\":\"2001\"}}")
-				.withFixedDelay(1_500)));
+				.withFixedDelay(2_700)));
 
 		long id = marketLong();
 		BrokerOrder entry = h.order(id, OrderRole.ENTRY);
@@ -148,7 +151,7 @@ class ZerodhaOrderFlowTest {
 
 	@Test
 	void aTimedOutEntryZerodhaNeverGotFailsThePlanAfterTheLastLookup() {
-		kite.stubFor(post("/orders/regular").willReturn(aResponse().withFixedDelay(1_500)));
+		kite.stubFor(post("/orders/regular").willReturn(aResponse().withFixedDelay(2_700)));
 		long id = marketLong();
 		BrokerOrder entry = h.order(id, OrderRole.ENTRY);
 		book(kiteOrder("9", "ATSOMEONEELSE1", "COMPLETE", "10", 10));

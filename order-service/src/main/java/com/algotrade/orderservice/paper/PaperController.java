@@ -15,7 +15,6 @@ import com.algotrade.orderservice.trading.TradingDtos.PricesBody;
 import com.algotrade.orderservice.trading.TradingDtos.ResetBody;
 import com.algotrade.orderservice.trading.TradingDtos.SlippageBody;
 import com.algotrade.orderservice.trading.TradingDtos.SlippageView;
-import com.algotrade.orderservice.trading.TradingService;
 import com.algotrade.security.AuthenticatedUser;
 
 import jakarta.validation.Valid;
@@ -28,16 +27,16 @@ import jakarta.validation.Valid;
 @RequestMapping("/api/paper")
 public class PaperController {
 
-	private final TradingService trading;
+	private final PaperAccountService account;
 
-	public PaperController(TradingService trading) {
-		this.trading = trading;
+	public PaperController(PaperAccountService account) {
+		this.account = account;
 	}
 
 	/** The trader's own paper prices, each with its source (the feed's broker, or TYPED). */
 	@GetMapping("/prices")
 	public List<PaperPrice> prices(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.prices(user.userId());
+		return account.prices(user.userId());
 	}
 
 	/**
@@ -47,30 +46,30 @@ public class PaperController {
 	@PutMapping("/prices")
 	public List<PaperPrice> setPrices(@AuthenticationPrincipal AuthenticatedUser user,
 			@Valid @RequestBody PricesBody body) {
-		return trading.updatePrices(user.userId(), body.prices());
+		return account.updatePrices(user.userId(), body.prices());
 	}
 
 	/** Every run of the paper account (a reset starts the next), newest first, with its results. */
 	@GetMapping("/periods")
 	public List<PaperPeriods.PeriodView> periods(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.paperPeriods(user.userId());
+		return account.periods(user.userId());
 	}
 
 	@GetMapping("/slippage")
 	public SlippageView slippage(@AuthenticationPrincipal AuthenticatedUser user) {
-		return trading.slippage(user.userId());
+		return account.slippage(user.userId());
 	}
 
 	/** How much worse than the price paper market and stop orders fill: {@code {"percent":0.05}} (0 to 1; 0: off). */
 	@PutMapping("/slippage")
 	public SlippageView setSlippage(@AuthenticationPrincipal AuthenticatedUser user,
 			@Valid @RequestBody SlippageBody body) {
-		return trading.setSlippage(user.userId(), body.percent());
+		return account.setSlippage(user.userId(), body.percent());
 	}
 
 	/** Starts the paper account again with this much money (only with no open plans); the old period is kept. */
 	@PutMapping("/account")
 	public AccountView reset(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody ResetBody body) {
-		return trading.resetAccount(user.userId(), body.startingCapital());
+		return account.reset(user.userId(), body.startingCapital());
 	}
 }

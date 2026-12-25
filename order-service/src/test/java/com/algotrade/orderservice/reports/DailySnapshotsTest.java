@@ -14,6 +14,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,10 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import com.algotrade.orderservice.charges.ChargeAdjustment;
+import com.algotrade.orderservice.charges.ChargeAdjustmentRepository;
+import com.algotrade.orderservice.charges.Charged;
+import com.algotrade.orderservice.charges.ChargesCalculator.Breakdown;
 import com.algotrade.orderservice.charges.FillCharge;
 import com.algotrade.orderservice.charges.FillChargeRepository;
 import com.algotrade.orderservice.config.TradingProperties;
@@ -46,6 +51,8 @@ class DailySnapshotsTest {
 	private final FillChargeRepository fills = mock(FillChargeRepository.class);
 	private final com.algotrade.orderservice.charges.ChargeAdjustmentRepository adjustmentRepo = mock(
 			com.algotrade.orderservice.charges.ChargeAdjustmentRepository.class);
+	private final com.algotrade.orderservice.charges.ExpirySettlementRepository settlementRepo = mock(
+			com.algotrade.orderservice.charges.ExpirySettlementRepository.class);
 	private final DailySnapshotRepository repo = mock(DailySnapshotRepository.class);
 	private final PaperAccountRepository accounts = mock(PaperAccountRepository.class);
 	private final List<DailySnapshot> written = new ArrayList<>();
@@ -73,12 +80,13 @@ class DailySnapshotsTest {
 		com.algotrade.orderservice.charges.ChargeAdjustment sameDay = mock(com.algotrade.orderservice.charges.ChargeAdjustment.class);
 		when(sameDay.getUserId()).thenReturn(7L);
 		when(sameDay.getBrokerCode()).thenReturn("PAPER");
-		when(sameDay.getTotal()).thenReturn(new BigDecimal("-11.50"));
+		charged(sameDay, "-11.50");
 		when(adjustmentRepo.findByAtGreaterThanEqualAndAtLessThanOrderById(any(), any())).thenReturn(List.of(sameDay));
 		PaperAccount account = BeanUtils.instantiateClass(PaperAccount.class);
 		account.reset(new BigDecimal("1000167.03"), clock.instant());
 		when(accounts.findById(7L)).thenReturn(Optional.of(account));
-		snapshots = new DailySnapshots(plans, fills, adjustmentRepo, repo, accounts, tx, new TradingProperties(IST), clock);
+		snapshots = new DailySnapshots(new TradeResults(plans, fills, adjustmentRepo, settlementRepo, new TradingProperties(IST)),
+				repo, accounts, tx, new TradingProperties(IST), clock);
 	}
 
 	private static TradePlan plan(long user, String broker, String pnl) {
@@ -93,8 +101,16 @@ class DailySnapshotsTest {
 		FillCharge c = mock(FillCharge.class);
 		when(c.getUserId()).thenReturn(user);
 		when(c.getBrokerCode()).thenReturn(broker);
-		when(c.getTotal()).thenReturn(total == null ? null : new BigDecimal(total));
+		charged(c, total);
 		return c;
+	}
+
+	private static void charged(Charged row, String total) {
+		BigDecimal t = total == null ? null : new BigDecimal(total);
+		BigDecimal zero = BigDecimal.ZERO;
+		when(row.getTotal()).thenReturn(t);
+		when(row.breakdown()).thenReturn(new Breakdown(zero, zero, zero, zero, zero, zero, zero, zero, zero,
+				t == null ? zero : t, List.of()));
 	}
 
 	private DailySnapshot of(long user) {
@@ -128,6 +144,26 @@ class DailySnapshotsTest {
 		DailySnapshot nine = of(9); // only fills that day (a trade still open)
 		assertThat(nine.getTrades()).isZero();
 		assertThat(nine.getNetPnl()).isEqualByComparingTo("-10.00");
+	}
+
+	@Test
+	void whatAContractSettledAtExpiryCostIsInItsDaysCharges() {
+		var exercised = mock(com.algotrade.orderservice.charges.ExpirySettlement.class);
+		when(exercised.getUserId()).thenReturn(7L);
+		when(exercised.getBrokerCode()).thenReturn("PAPER");
+		charged(exercised, "9.83");
+		var delivered = mock(com.algotrade.orderservice.charges.ExpirySettlement.class);
+		when(delivered.getUserId()).thenReturn(9L);
+		when(delivered.getBrokerCode()).thenReturn("PAPER");
+		when(delivered.getTotal()).thenReturn(null); // not recorded
+		when(settlementRepo.findBySettledAtGreaterThanEqualAndSettledAtLessThanOrderById(any(), any()))
+				.thenReturn(List.of(exercised, delivered));
+
+		snapshots.write(TradingMode.PAPER, DAY, true);
+
+		assertThat(of(7).getCharges()).isEqualByComparingTo("81.30"); // 71.47 + 9.83
+		assertThat(of(7).getFills()).isEqualTo(2); // a settlement is no fill
+		assertThat(of(9).getCharges()).isNull();
 	}
 
 	@Test

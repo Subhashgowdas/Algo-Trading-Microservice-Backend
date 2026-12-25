@@ -5,11 +5,13 @@ import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -25,6 +27,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import com.algotrade.security.token.AccessTokenAuthenticationConverter;
 import com.algotrade.security.token.AccessTokenDecoders;
 import com.algotrade.security.web.CommonExceptionHandler;
+import com.algotrade.security.web.OutageExceptionHandler;
 import com.algotrade.security.web.ProblemDetailSecurityHandlers;
 import com.algotrade.security.web.RequestIdFilter;
 
@@ -144,5 +147,18 @@ public class AlgoTradeSecurityAutoConfiguration {
 	@ConditionalOnMissingBean
 	CommonExceptionHandler commonExceptionHandler() {
 		return new CommonExceptionHandler();
+	}
+
+	/** For services with a database or Redis. */
+	@Configuration(proxyBeanMethods = false)
+	@ConditionalOnClass(name = { "org.springframework.transaction.CannotCreateTransactionException",
+			"org.springframework.dao.DataAccessResourceFailureException" })
+	static class Outages {
+
+		@Bean
+		@ConditionalOnMissingBean
+		OutageExceptionHandler outageExceptionHandler() {
+			return new OutageExceptionHandler();
+		}
 	}
 }

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import com.algotrade.marketdata.TestClock;
 import com.algotrade.marketdata.candles.Candle;
+import com.algotrade.marketdata.candles.Candles;
 import com.algotrade.marketdata.candles.HistoricalService;
 import com.algotrade.marketdata.candles.Interval;
 import com.algotrade.marketdata.kite.MarketDataException;
@@ -38,7 +39,7 @@ class PreviousOiTest {
 
 	private void answer(String instrument, List<Candle> candles) {
 		when(history.candles(anyLong(), eq(instrument), eq(Interval.DAY), any(), any(), eq(false)))
-				.thenReturn(new HistoricalService.Candles("ZERODHA", instrument, "day", false, candles, false));
+				.thenReturn(new Candles("ZERODHA", instrument, "day", false, candles, false));
 	}
 
 	private void runQueued() {
@@ -67,7 +68,7 @@ class PreviousOiTest {
 	void aFailedReadIsTriedAgainAfterAMinuteAndANewDayReadsAgain() {
 		when(history.candles(anyLong(), eq("NFO:A"), eq(Interval.DAY), any(), any(), eq(false)))
 				.thenThrow(new MarketDataException(MarketDataException.Reason.NOT_LOGGED_IN, "Log in to Zerodha."))
-				.thenReturn(new HistoricalService.Candles("ZERODHA", "NFO:A", "day", false, List.of(day(1, 900L)), false));
+				.thenReturn(new Candles("ZERODHA", "NFO:A", "day", false, List.of(day(1, 900L)), false));
 
 		previous.of(7, List.of("NFO:A"));
 		runQueued();

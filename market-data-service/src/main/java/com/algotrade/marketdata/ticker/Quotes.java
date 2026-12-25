@@ -13,13 +13,14 @@ import java.util.Map;
 import com.algotrade.marketdata.instruments.Instrument;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.kite.KiteSession;
 import com.algotrade.marketdata.kite.RateGate;
+import com.algotrade.marketdata.port.QuoteSnapshot;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Numbers;
 import com.algotrade.marketdata.ticks.Tick;
 import com.algotrade.marketdata.ticks.Tick.Depth;
 import com.algotrade.marketdata.ticks.TickBook;
+import com.algotrade.security.brokersession.BrokerSession;
 
 import tools.jackson.databind.JsonNode;
 
@@ -28,7 +29,7 @@ import tools.jackson.databind.JsonNode;
  * from Kite's quote API (500 a call, at its 1-a-second limit), which also fills the book. Every
  * read subscribes what it read for a while, so the next one comes from the stream.
  */
-public class Quotes {
+public class Quotes implements QuoteSnapshot {
 
 	private static final DateTimeFormatter KITE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 	private static final int PER_CALL = 500;
@@ -57,8 +58,9 @@ public class Quotes {
 	 *
 	 * @throws com.algotrade.marketdata.kite.MarketDataException OFF, NOT_LOGGED_IN, UNAVAILABLE, RATE_LIMITED
 	 */
+	@Override
 	public Map<Long, Tick> read(long userId, Collection<Instrument> instruments, Mode mode) {
-		KiteSession session = kite.session(userId);
+		BrokerSession session = kite.session(userId);
 		Map<Long, Mode> wanted = new LinkedHashMap<>();
 		instruments.forEach(i -> wanted.put(i.token(), mode));
 		subscriptions.touch(userId, wanted);

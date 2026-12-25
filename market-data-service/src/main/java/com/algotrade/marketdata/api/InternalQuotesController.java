@@ -7,7 +7,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.algotrade.marketdata.internal.InternalApiFilter;
+import com.algotrade.security.internal.InternalApiFilter;
 
 /**
  * Prices for other AlgoTrade services (order-service), behind the service key ({@link InternalApiFilter}),

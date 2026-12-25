@@ -69,19 +69,19 @@ public class DailySnapshot {
 	@Column(name = "created_at", nullable = false)
 	private Instant createdAt;
 
-	static DailySnapshot of(long userId, String brokerCode, LocalDate day, int trades, int wins, int losses,
-			BigDecimal grossPnl, BigDecimal charges, int fills, BigDecimal cashEnd, Instant now) {
+	static DailySnapshot of(long userId, String brokerCode, LocalDate day, Totals totals, BigDecimal cashEnd,
+			Instant now) {
 		DailySnapshot s = new DailySnapshot();
 		s.userId = userId;
 		s.brokerCode = brokerCode;
 		s.day = day;
-		s.trades = trades;
-		s.wins = wins;
-		s.losses = losses;
-		s.grossPnl = grossPnl;
-		s.charges = charges;
-		s.netPnl = charges == null ? null : grossPnl.subtract(charges);
-		s.fills = fills;
+		s.trades = totals.trades();
+		s.wins = totals.wins();
+		s.losses = totals.losses();
+		s.grossPnl = totals.grossPnl();
+		s.charges = totals.costs().complete();
+		s.netPnl = s.charges == null ? null : totals.netPnl();
+		s.fills = totals.fills();
 		s.cashEnd = cashEnd;
 		s.createdAt = now;
 		return s;

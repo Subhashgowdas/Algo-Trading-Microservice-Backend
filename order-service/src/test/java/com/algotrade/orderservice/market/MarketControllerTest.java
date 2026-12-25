@@ -11,10 +11,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
+import java.math.BigDecimal;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -36,22 +37,25 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+
 import com.algotrade.orderservice.charges.ChargesEstimateController;
 import com.algotrade.orderservice.charges.ChargesEstimator;
 import com.algotrade.orderservice.market.MarketDtos.MarketQuotes;
 import com.algotrade.orderservice.security.OrderSecurityConfig;
+import com.algotrade.orderservice.trading.OrderSide;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
 import com.algotrade.orderservice.trading.TradingExceptionHandler;
-import com.algotrade.orderservice.trading.TradingService;
+import com.algotrade.orderservice.trading.BrokerSides;
 import com.algotrade.orderservice.watchlist.WatchlistController;
 import com.algotrade.orderservice.watchlist.WatchlistDtos.Watchlists;
 import com.algotrade.orderservice.watchlist.WatchlistService;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 import com.algotrade.security.AlgoTradeSecurityProperties;
 import com.algotrade.security.token.AccessTokenDecoders;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 
 /** Prices and watchlists need broker:read, nothing more; behind the real security chain. */
 @WebMvcTest(controllers = { MarketController.class, WatchlistController.class, ChargesEstimateController.class }, properties = {
@@ -67,7 +71,7 @@ class MarketControllerTest {
 	@Autowired private MockMvc mockMvc;
 	@MockitoBean private MarketService market;
 	@MockitoBean private WatchlistService watchlists;
-	@MockitoBean private TradingService trading;
+	@MockitoBean private BrokerSides trading;
 	@MockitoBean private ChargesEstimator estimator;
 
 	@TestConfiguration
@@ -96,7 +100,7 @@ class MarketControllerTest {
 
 	@Test
 	void theAccountNamedIsCheckedAgainstTheSide() throws Exception {
-		when(trading.brokerFor("ZERODHA")).thenThrow(TradingException.conflict("MODE_MISMATCH", "Switch to live first."));
+		when(trading.brokerFor("ZERODHA")).thenThrow(new TradingException(TradingError.MODE_MISMATCH, "Switch to live first."));
 
 		mockMvc.perform(get("/api/market/indices?broker=ZERODHA").header("Authorization", token("broker:read")))
 				.andExpect(status().isConflict())
@@ -128,7 +132,7 @@ class MarketControllerTest {
 
 	@Test
 	void chargesEstimateNeedsBrokerReadAndPassesTheQuestionOn() throws Exception {
-		when(estimator.estimate(any())).thenThrow(TradingException.conflict("NO_CHARGE_RATES", "No rates."));
+		when(estimator.estimate(any())).thenThrow(new TradingException(TradingError.NO_CHARGE_RATES, "No rates."));
 
 		mockMvc.perform(get("/api/trading/charges/estimate?broker=ZERODHA&instrument=NSE:INFY&side=BUY&quantity=1&entry=100")
 				.header("Authorization", token("profile"))).andExpect(status().isForbidden());

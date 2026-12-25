@@ -2,7 +2,6 @@ package com.algotrade.orderservice.charges;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -11,20 +10,24 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.stereotype.Component;
 
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.charges.ChargesEstimator.Estimate;
 import com.algotrade.orderservice.charges.ChargesEstimator.Request;
 import com.algotrade.orderservice.contracts.ContractSpecs;
 import com.algotrade.orderservice.discipline.Contract;
+import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
-import com.algotrade.orderservice.instruments.InstrumentStore;
-import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.instruments.InstrumentService;
+import com.algotrade.orderservice.broker.BrokerRegistry;
+import com.algotrade.orderservice.support.TestBrokers;
 import com.algotrade.orderservice.support.MutableClock;
 import com.algotrade.orderservice.trading.OrderSide;
 import com.algotrade.orderservice.trading.TradingException;
@@ -34,38 +37,32 @@ class ChargesEstimatorTest {
 
 	private final MutableClock clock = new MutableClock(Instant.parse("2026-12-23T05:00:00Z"), ZoneId.of("Asia/Kolkata"));
 	private final ChargeRateRepository rates = mock(ChargeRateRepository.class);
-	private final PaperPrices paper = mock(PaperPrices.class);
+	private final List<ChargeRate> table = new ArrayList<>();
+	private final ChargeRateBook book = new ChargeRateBook(rates, clock);
+	private final BrokerRegistry brokers = TestBrokers.registry(TestBrokers.paper("ZERODHA"));
 	private final ContractSpecs contracts = mock(ContractSpecs.class);
-	private final InstrumentStore instruments = mock(InstrumentStore.class);
+	private final InstrumentService instruments = mock(InstrumentService.class);
 	private ChargesEstimator estimator;
 
 	@BeforeEach
 	void setUp() {
-		when(paper.feedCode()).thenReturn("ZERODHA");
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(anyString(),
-				any(), any())).thenReturn(List.of());
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.EQ_INTRADAY), any())).thenReturn(Rates.intraday());
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.EQ_DELIVERY), any())).thenReturn(Rates.delivery());
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.OPT), any())).thenReturn(Rates.options());
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.OPT_EXERCISE), any())).thenReturn(List.of(Rates.rate(Segment.OPT_EXERCISE, "*",
-						ChargeRate.Component.STT, ChargeRate.Side.BUY, "0.15", "0", null, false, Rates.FROM)));
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.COM_FUT), any())).thenReturn(List.of(
-						Rates.rate(Segment.COM_FUT, "*", ChargeRate.Component.BROKERAGE, ChargeRate.Side.BOTH, "0.03", "0",
-								"20", true, Rates.FROM),
-						Rates.rate(Segment.COM_FUT, "*", ChargeRate.Component.STT, ChargeRate.Side.SELL, "0.01", "0", null,
-								false, Rates.FROM)));
+		table.addAll(Rates.intraday());
+		table.addAll(Rates.delivery());
+		table.addAll(Rates.options());
+		table.add(Rates.rate(Segment.OPT_EXERCISE, "*", ChargeRate.Component.STT, ChargeRate.Side.BUY, "0.15", "0", null,
+				false, Rates.FROM));
+		table.add(Rates.rate(Segment.COM_FUT, "*", ChargeRate.Component.BROKERAGE, ChargeRate.Side.BOTH, "0.03", "0", "20",
+				true, Rates.FROM));
+		table.add(Rates.rate(Segment.COM_FUT, "*", ChargeRate.Component.STT, ChargeRate.Side.SELL, "0.01", "0", null,
+				false, Rates.FROM));
+		when(rates.findAll()).thenAnswer(call -> List.copyOf(table));
 		when(contracts.contract(anyString(), anyString())).thenReturn(Contract.PLAIN);
 		when(instruments.find(eq("ZERODHA"), eq("NFO"), anyString())).thenAnswer(call -> {
 			String symbol = call.getArgument(2);
 			return Optional.of(new InstrumentView("NFO:" + symbol, "NFO", symbol, "NIFTY", symbol.substring(symbol.length() - 2),
 					"NFO-OPT", null, new BigDecimal("24100"), new BigDecimal("0.05"), 75));
 		});
-		estimator = new ChargesEstimator(rates, paper, contracts, instruments, clock);
+		estimator = new ChargesEstimator(book, brokers, contracts, instruments, clock);
 	}
 
 	private Estimate estimate(String broker, String instrument, Product product, OrderSide side, int qty, String entry,
@@ -223,7 +220,7 @@ class ChargesEstimatorTest {
 				.hasFieldOrPropertyWithValue("code", "INVALID_REQUEST");
 		assertThatThrownBy(() -> estimate("ZERODHA", "NSE:INFY", null, OrderSide.BUY, 1, "0", null, false))
 				.hasFieldOrPropertyWithValue("code", "INVALID_REQUEST");
-		when(paper.feedCode()).thenReturn(null);
+		estimator = new ChargesEstimator(book, TestBrokers.registry(TestBrokers.paper(null)), contracts, instruments, clock);
 		assertThatThrownBy(() -> estimate("PAPER", "NSE:INFY", null, OrderSide.BUY, 1, "100", null, false))
 				.hasFieldOrPropertyWithValue("code", "NO_CHARGE_RATES");
 	}

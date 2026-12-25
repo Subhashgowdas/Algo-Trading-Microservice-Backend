@@ -21,6 +21,14 @@ spring:
     username: ${AUTH_DB_USERNAME:postgres}
     password: ${AUTH_DB_PASSWORD}                # required, no default
     driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: auth-service
   jpa:
     hibernate:
       ddl-auto: validate                       # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
@@ -32,8 +40,12 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      timeout: 2s                                # with Redis away a call gives up after this, not after 60 s
+      connect-timeout: 2s
 
 app:
+  internal:                                    # API for other AlgoTrade services (notification-service): off without a key
+    api-key: ${INTERNAL_API_KEY:}              # the same value in every service; at least 32 characters
   jwt:                                         # see JwtProperties
     # Never stored in the repository: generate with scripts/generate-jwt-keys.sh, e.g.
     # JWT_PRIVATE_KEY_PATH=file:../.secrets/jwt/private_pkcs8.pem
@@ -41,7 +53,7 @@ app:
     # During a key rotation: the old public key(s), comma-separated, until their tokens expire
     previous-public-key-paths: ${JWT_PREVIOUS_PUBLIC_KEY_PATHS:}
     issuer: algotrade-auth-service
-    audiences: auth-service,broker-service,order-service,market-data-service  # services a user token is valid for
+    audiences: auth-service,broker-service,order-service,market-data-service,notification-service  # services a user token is valid for
     access-token-ttl: 15m
     refresh-token-ttl: 7d
   auth:
@@ -83,6 +95,7 @@ algotrade:
   email:
     mode: ${EMAIL_PROVIDER:smtp}               # smtp | mock (mock writes emails to the log; dev profile default)
     from: ${MAIL_FROM:${MAIL_USERNAME:}}       # the sender; Gmail sends only as the signed-in account
+    template-store: database                   # the email_templates table, edited at /api/admin/email-templates
     from-name: AlgoTrade                       # shown as "AlgoTrade <address>"
     providers:                                 # tried in this order; one with an empty host is skipped
       - name: ${EMAIL_PRIMARY_NAME:gmail}

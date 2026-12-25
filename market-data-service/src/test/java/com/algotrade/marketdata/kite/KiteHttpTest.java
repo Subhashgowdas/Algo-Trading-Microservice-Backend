@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.kite.MarketDataException.Reason;
+import com.algotrade.security.brokersession.BrokerSession;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 
@@ -30,7 +31,7 @@ import tools.jackson.databind.JsonNode;
 /** Kite's REST API as the contract says: headers, query parameters, answers and refusals. */
 class KiteHttpTest {
 
-	static final KiteSession SESSION = new KiteSession("apikey", "access");
+	static final BrokerSession SESSION = new BrokerSession("apikey", "access");
 
 	WireMockServer kite;
 	KiteHttp http;

@@ -34,7 +34,7 @@ import lombok.NoArgsConstructor;
 @Table(name = "fill_charges")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-public class FillCharge {
+public class FillCharge implements Charged {
 
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -125,6 +125,12 @@ public class FillCharge {
 	/** Exchange units per quantity the turnover counted (MCX, CDS, BCD); 1 otherwise. */
 	@Column(nullable = false, precision = 14, scale = 4)
 	private BigDecimal multiplier = BigDecimal.ONE;
+
+	@Override
+	public ChargesCalculator.Breakdown breakdown() {
+		return new ChargesCalculator.Breakdown(turnover, brokerage, stt, exchangeFee, sebiFee, stampDuty, ipft, dpCharge, gst,
+				total == null ? BigDecimal.ZERO : total, List.of());
+	}
 
 	/** The same row, its turnover having counted {@code units} per quantity. */
 	FillCharge multiplied(BigDecimal units) {

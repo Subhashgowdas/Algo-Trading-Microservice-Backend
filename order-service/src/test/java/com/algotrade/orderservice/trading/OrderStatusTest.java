@@ -10,6 +10,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.algotrade.orderservice.broker.model.OrderOptions;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.PlanRequest;
@@ -49,7 +51,7 @@ class OrderStatusTest {
 	@Test
 	void anOrderRefusesAnIllegalMoveAndChangesNothing() {
 		BrokerOrder order = BrokerOrder.pending(plan(), OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null,
-				com.algotrade.orderservice.broker.OrderOptions.regular(com.algotrade.orderservice.broker.Product.CNC), NOW);
+				com.algotrade.orderservice.broker.model.OrderOptions.regular(com.algotrade.orderservice.broker.model.Product.CNC), NOW);
 		assertThat(order.moveTo(OrderStatus.FILLED, new BigDecimal("100"), "COMPLETE", null, NOW)).isTrue();
 
 		assertThat(order.moveTo(OrderStatus.OPEN, null, "OPEN", "late", NOW)).isFalse();

@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.io.IOException;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,8 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.dao.UncategorizedDataAccessException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -145,6 +148,25 @@ class StarterWebTest {
 	}
 
 	@Test
+	void anUnreachableDatabaseIs503ToBeTriedAgainNotAFault() throws Exception {
+		mvc.perform(get("/api/outage").header(HttpHeaders.AUTHORIZATION, bearer(7)))
+				.andExpect(status().isServiceUnavailable())
+				.andExpect(header().string(HttpHeaders.RETRY_AFTER, "5"))
+				.andExpect(jsonPath("$.code").value("TEMPORARILY_UNAVAILABLE"))
+				.andExpect(content().string(not(containsString("db-host-7"))));
+	}
+
+	@Test
+	void aConnectionThatBreaksMidCallIsAnOutageButABadCommandIsAFault() throws Exception {
+		mvc.perform(get("/api/outage/dropped").header(HttpHeaders.AUTHORIZATION, bearer(7)))
+				.andExpect(status().isServiceUnavailable())
+				.andExpect(jsonPath("$.code").value("TEMPORARILY_UNAVAILABLE"));
+		mvc.perform(get("/api/outage/bad-command").header(HttpHeaders.AUTHORIZATION, bearer(7)))
+				.andExpect(status().isInternalServerError())
+				.andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
+	}
+
+	@Test
 	void wellFormedCallerRequestIdIsKeptOthersAreReplaced() throws Exception {
 		mvc.perform(get("/api/me").header(RequestIdFilter.HEADER, "frontend-1234abcd"))
 				.andExpect(header().string(RequestIdFilter.HEADER, "frontend-1234abcd"))
@@ -211,6 +233,21 @@ class StarterWebTest {
 		@GetMapping("/api/boom")
 		String boom() {
 			throw new IllegalStateException("secret-internal-state");
+		}
+
+		@GetMapping("/api/outage")
+		String outage() {
+			throw new CannotCreateTransactionException("no connection", new IllegalStateException("db-host-7:5432"));
+		}
+
+		@GetMapping("/api/outage/dropped")
+		String dropped() {
+			throw new UncategorizedDataAccessException("Redis exception", new IOException("aborted")) {};
+		}
+
+		@GetMapping("/api/outage/bad-command")
+		String badCommand() {
+			throw new UncategorizedDataAccessException("Redis exception", new IllegalStateException("WRONGTYPE")) {};
 		}
 
 		@PostMapping("/api/echo")

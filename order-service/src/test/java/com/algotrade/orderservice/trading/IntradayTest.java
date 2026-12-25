@@ -4,19 +4,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.orderservice.broker.EntryChoices;
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.model.EntryChoices;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.config.IntradayProperties;
 import com.algotrade.orderservice.config.TradingProperties;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Intraday;
 import com.algotrade.orderservice.discipline.Side;
-
 
 /**
  * Intraday (MIS) plans: entries only while there is time, and AlgoTrade closes them before the
@@ -30,7 +31,7 @@ class IntradayTest {
 	private final ScriptedBroker broker = new ScriptedBroker();
 	private final TradingHarness h = new TradingHarness(broker);
 	private final IntradayHours hours = new IntradayHours(new IntradayProperties(null, Duration.ofMinutes(10),
-			Duration.ofMinutes(15)), new TradingProperties(IST));
+			Duration.ofMinutes(15)), h.registry, new TradingProperties(IST));
 	private final IntradayExits exits;
 
 	{
@@ -39,7 +40,7 @@ class IntradayTest {
 	}
 
 	private TradePlanRepository planRepository() {
-		return (TradePlanRepository) org.springframework.test.util.ReflectionTestUtils.getField(h.manager, "plans");
+		return h.planRepository();
 	}
 
 	static Instant ist(String time) {
@@ -52,14 +53,15 @@ class IntradayTest {
 
 	@Test
 	void todaysTimesComeFromTheExchangesSquareOff() {
-		assertThat(hours.on("NSE:INFY", ist("10:30:00"))).contains(
+		assertThat(hours.on(ScriptedBroker.CODE, "NSE:INFY", ist("10:30:00"))).contains(
 				new Intraday(ist("15:00:00"), ist("15:15:00"), ist("15:25:00")));
-		assertThat(hours.on("NFO:NIFTY26DEC24000CE", ist("10:30:00")).map(Intraday::squareOffAt))
+		assertThat(hours.on(ScriptedBroker.CODE, "NFO:NIFTY26DEC24000CE", ist("10:30:00")).map(Intraday::squareOffAt))
 				.contains(ist("15:26:00"));
-		assertThat(hours.on("MCX:CRUDEOIL26JANFUT", ist("10:30:00")).map(Intraday::exitAt)).contains(ist("23:20:00"));
-		assertThat(hours.on("XYZ:ABC", ist("10:30:00"))).isEmpty();
+		assertThat(hours.on(ScriptedBroker.CODE, "MCX:CRUDEOIL26JANFUT", ist("10:30:00")).map(Intraday::exitAt)).contains(ist("23:20:00"));
+		assertThat(hours.on(ScriptedBroker.CODE, "XYZ:ABC", ist("10:30:00"))).isEmpty();
 		assertThat(new IntradayHours(new IntradayProperties(Map.of("NSE", java.time.LocalTime.of(15, 20)),
-				Duration.ofMinutes(5), Duration.ZERO), new TradingProperties(IST)).on("NSE:INFY", ist("10:30:00")))
+				Duration.ofMinutes(5), Duration.ZERO), h.registry, new TradingProperties(IST))
+				.on(ScriptedBroker.CODE, "NSE:INFY", ist("10:30:00")))
 				.contains(new Intraday(ist("15:15:00"), ist("15:15:00"), ist("15:20:00")));
 	}
 

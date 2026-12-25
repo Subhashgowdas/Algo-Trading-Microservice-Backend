@@ -26,18 +26,18 @@ public class Journal {
 	}
 
 	/** A plan event: the plan's state as it is now. */
-	public void plan(TradePlan plan, String type, String detail) {
+	public void plan(TradePlan plan, JournalEvent type, String detail) {
 		plan(plan, type, detail, null);
 	}
 
-	public void plan(TradePlan plan, String type, String detail, BigDecimal price) {
-		events.save(new OrderEvent(plan.getUserId(), plan.getId(), null, type, detail, plan.getStatus(), null, price,
+	public void plan(TradePlan plan, JournalEvent type, String detail, BigDecimal price) {
+		events.save(new OrderEvent(plan.getUserId(), plan.getId(), null, type.name(), detail, plan.getStatus(), null, price,
 				clock.instant()));
 	}
 
 	/** An order event: the order's state as it is now. */
-	public void order(BrokerOrder order, String type, String detail) {
-		events.save(new OrderEvent(order.getUserId(), order.getPlanId(), order.getId(), type, detail, null,
+	public void order(BrokerOrder order, JournalEvent type, String detail) {
+		events.save(new OrderEvent(order.getUserId(), order.getPlanId(), order.getId(), type.name(), detail, null,
 				order.getStatus(), order.getStatus() == OrderStatus.FILLED ? order.getFillPrice() : null,
 				clock.instant()));
 	}
@@ -47,8 +47,8 @@ public class Journal {
 	 * an order whose outcome stayed unknown. Journalled and logged at error level (the log is where
 	 * alerts are raised from).
 	 */
-	public void alert(long userId, long planId, Long orderId, String type, String detail) {
+	public void alert(long userId, long planId, Long orderId, JournalEvent type, String detail) {
 		log.error("Trading alert {} for user {} plan {} order {}: {}", type, userId, planId, orderId, detail);
-		events.save(new OrderEvent(userId, planId, orderId, type, detail, clock.instant()));
+		events.save(new OrderEvent(userId, planId, orderId, type.name(), detail, clock.instant()));
 	}
 }

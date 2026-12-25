@@ -1,11 +1,8 @@
 package com.algotrade.orderservice.paper;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
-
-import com.algotrade.orderservice.broker.OrderRequest;
-import com.algotrade.orderservice.trading.OrderSide;
-import com.algotrade.orderservice.trading.OrderType;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -15,9 +12,14 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+
+import com.algotrade.orderservice.broker.model.OrderRequest;
+import com.algotrade.orderservice.trading.OrderSide;
+import com.algotrade.orderservice.trading.OrderType;
 
 /** An order in the paper broker's own book (what a real broker's book is to its adapter). */
 @Entity

@@ -2,7 +2,6 @@ package com.algotrade.orderservice.paper;
 
 import java.math.BigDecimal;
 import java.time.Clock;
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,19 +12,17 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.algotrade.orderservice.broker.BrokerAdapter;
-import com.algotrade.orderservice.broker.BrokerCapabilities;
-import com.algotrade.orderservice.broker.BrokerOrderReport;
-import com.algotrade.orderservice.broker.CancelRequest;
-import com.algotrade.orderservice.broker.ConvertRequest;
-import com.algotrade.orderservice.broker.ModifyRequest;
-import com.algotrade.orderservice.broker.ErrorCategory;
-import com.algotrade.orderservice.broker.OrderRequest;
-import com.algotrade.orderservice.broker.OrderUpdateListener;
-import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.SendResult;
-import com.algotrade.orderservice.broker.Validity;
-import com.algotrade.orderservice.broker.Variety;
+import com.algotrade.orderservice.broker.model.BrokerOrderReport;
+import com.algotrade.orderservice.broker.model.CancelRequest;
+import com.algotrade.orderservice.broker.model.ConvertRequest;
+import com.algotrade.orderservice.broker.model.ErrorCategory;
+import com.algotrade.orderservice.broker.model.ModifyRequest;
+import com.algotrade.orderservice.broker.model.OrderRequest;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.SendResult;
+import com.algotrade.orderservice.broker.port.BrokerOrders;
+import com.algotrade.orderservice.broker.port.OrderUpdates;
+import com.algotrade.orderservice.broker.port.PositionConversion;
 import com.algotrade.orderservice.mode.ModeContext;
 import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.trading.OrderStatus;
@@ -36,43 +33,29 @@ import com.algotrade.orderservice.trading.OrderType;
  * keeps its own book (paper_orders), fills against each trader's own prices in {@link PaperPriceBook}
  * (live from {@link PaperPrices}, or typed; see {@link PaperOrder#fillOn}, with the trader's paper slippage),
  * and reports fills and cancels through the
- * {@link OrderUpdateListener} after its own transaction commits, as a live broker's order stream
+ * {@link OrderUpdates} after its own transaction commits, as a live broker's order stream
  * would. It knows nothing about plans, stops or money.
  */
 @Component
-public class PaperExchange implements BrokerAdapter {
+public class PaperExchange implements BrokerOrders, PositionConversion {
 
 	public static final String CODE = "PAPER";
-
-	private static final BrokerCapabilities CAPABILITIES = new BrokerCapabilities(
-			EnumSet.of(OrderType.MARKET, OrderType.LIMIT, OrderType.SL_M), EnumSet.of(Variety.REGULAR),
-			EnumSet.allOf(Product.class), EnumSet.of(Validity.DAY), true); // a product changes nothing on paper
 
 	private final PaperOrderRepository book;
 	private final PaperPriceBook prices;
 	private final TransactionTemplate transactions;
 	private final Clock clock;
-	private final ObjectProvider<OrderUpdateListener> listener;
+	private final ObjectProvider<OrderUpdates> listener;
 	private final PaperAccounts accounts;
 
 	public PaperExchange(PaperOrderRepository book, PaperPriceBook prices, TransactionTemplate transactions,
-			Clock clock, ObjectProvider<OrderUpdateListener> listener, PaperAccounts accounts) {
+			Clock clock, ObjectProvider<OrderUpdates> listener, PaperAccounts accounts) {
 		this.accounts = accounts;
 		this.book = book;
 		this.prices = prices;
 		this.transactions = transactions;
 		this.clock = clock;
 		this.listener = listener;
-	}
-
-	@Override
-	public String code() {
-		return CODE;
-	}
-
-	@Override
-	public BrokerCapabilities capabilities() {
-		return CAPABILITIES;
 	}
 
 	/** Takes the order; one that can fill at the last price fills at once. */
@@ -107,6 +90,12 @@ public class PaperExchange implements BrokerAdapter {
 	@Override
 	public SendResult convert(ConvertRequest request) {
 		return new SendResult.Accepted(request.instrument());
+	}
+
+	/** Paper's positions are AlgoTrade's own plans: there is no other book to ask. */
+	@Override
+	public Optional<Integer> positionQuantity(long userId, String instrument, Product product) {
+		return Optional.empty();
 	}
 
 	@Override

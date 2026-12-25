@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.algotrade.orderservice.market.MarketDtos.Indices;
 import com.algotrade.orderservice.market.MarketDtos.MarketQuotes;
-import com.algotrade.orderservice.trading.TradingService;
+import com.algotrade.orderservice.trading.BrokerSides;
 import com.algotrade.security.AuthenticatedUser;
 
 /**
@@ -24,11 +24,11 @@ import com.algotrade.security.AuthenticatedUser;
 public class MarketController {
 
 	private final MarketService market;
-	private final TradingService trading;
+	private final BrokerSides sides;
 
-	public MarketController(MarketService market, TradingService trading) {
+	public MarketController(MarketService market, BrokerSides sides) {
 		this.market = market;
-		this.trading = trading;
+		this.sides = sides;
 	}
 
 	/** E.g. {@code ?i=NSE:INFY&i=NSE:NIFTY 50} (or comma-separated), at most 60; in the order asked. */
@@ -36,13 +36,13 @@ public class MarketController {
 	public MarketQuotes quotes(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(name = "i", required = false) List<String> instruments,
 			@RequestParam(required = false) String broker) {
-		return market.quotes(user.userId(), trading.brokerFor(broker), instruments);
+		return market.quotes(user.userId(), sides.brokerFor(broker), instruments);
 	}
 
 	/** NIFTY 50, NIFTY BANK and SENSEX. */
 	@GetMapping("/indices")
 	public Indices indices(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) String broker) {
-		return market.indices(user.userId(), trading.brokerFor(broker));
+		return market.indices(user.userId(), sides.brokerFor(broker));
 	}
 }

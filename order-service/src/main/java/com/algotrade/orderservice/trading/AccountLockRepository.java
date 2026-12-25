@@ -1,6 +1,7 @@
 package com.algotrade.orderservice.trading;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -20,6 +21,10 @@ public interface AccountLockRepository extends JpaRepository<AccountLock, Long> 
 			ON CONFLICT (user_id) DO NOTHING
 			""", nativeQuery = true)
 	int createIfAbsent(long userId, Instant now);
+
+	/** Everyone who has ever traded on the bound side. */
+	@Query("select l.userId from AccountLock l order by l.userId")
+	List<Long> userIds();
 
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select l from AccountLock l where l.userId = :userId")

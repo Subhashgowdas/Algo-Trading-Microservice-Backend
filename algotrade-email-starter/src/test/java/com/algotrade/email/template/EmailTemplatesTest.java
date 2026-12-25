@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -80,6 +81,58 @@ class EmailTemplatesTest {
 		assertThatThrownBy(() -> templates.render("REG_OTP", Map.of("otp", "1"))).isInstanceOf(IllegalArgumentException.class);
 
 		assertThatThrownBy(() -> templates.render("NOPE", Map.of())).isInstanceOf(IllegalArgumentException.class);
+	}
+
+	@Test
+	void aSectionRepeatsForEachRowWithTheValuesAroundItInReach() {
+		var email = EmailTemplates.render(new EmailTemplate("{{count}} stocks",
+				"<ul>{{#stocks}}<li>{{name}} {{currency}}{{pnl}}</li>{{/stocks}}</ul>",
+				"""
+				Stocks
+				{{#stocks}}
+				- {{name}}: {{pnl}}
+				{{/stocks}}
+				{{^stocks}}
+				None.
+				{{/stocks}}
+				End"""),
+				Map.of("count", 2, "currency", "Rs ", "stocks", List.of(Map.of("name", "M&M", "pnl", "10"),
+						Map.of("name", "INFY", "pnl", "-5"))));
+
+		assertThat(email.html()).isEqualTo("<ul><li>M&amp;M Rs 10</li><li>INFY Rs -5</li></ul>");
+		assertThat(email.text()).isEqualTo("Stocks\n- M&M: 10\n- INFY: -5\nEnd");
+	}
+
+	@Test
+	void aSectionShowsForYesAndItsOppositeForNoOrAnEmptyList() {
+		var template = new EmailTemplate("x", "{{#up}}up{{/up}}{{^up}}down{{/up}} {{#rows}}{{a}}{{/rows}}{{^rows}}none{{/rows}}", null);
+
+		assertThat(EmailTemplates.render(template, Map.of("up", true, "rows", List.of())).html()).isEqualTo("up none");
+		assertThat(EmailTemplates.render(template, Map.of("up", false, "rows", List.of(Map.of("a", 1)))).html())
+				.isEqualTo("down 1");
+	}
+
+	@Test
+	void aBrokenOrUnknownSectionFailsBeforeSending() {
+		for (String html : List.of("{{#a}}x", "x{{/a}}", "{{#a}}{{#b}}x{{/a}}{{/b}}")) {
+			assertThatThrownBy(() -> EmailTemplates.check(new EmailTemplate("x", html, null)))
+					.isInstanceOf(IllegalArgumentException.class);
+		}
+		assertThatThrownBy(() -> EmailTemplates.render(new EmailTemplate("x", "{{#a}}x{{/a}}", null), Map.of()))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("a");
+		assertThatThrownBy(() -> EmailTemplates.render(new EmailTemplate("x", "{{#a}}x{{/a}}", null), Map.of("a", "text")))
+				.isInstanceOf(IllegalStateException.class);
+	}
+
+	@Test
+	void aChangedTemplateIsReadAgainOnceForgotten() {
+		stored.set(new EmailTemplate("Hi", "one", null));
+		assertThat(templates.render("REG_OTP", Map.of()).html()).isEqualTo("one");
+		stored.set(new EmailTemplate("Hi", "two", null));
+
+		templates.forget("REG_OTP");
+
+		assertThat(templates.render("REG_OTP", Map.of()).html()).isEqualTo("two");
 	}
 
 	@Test

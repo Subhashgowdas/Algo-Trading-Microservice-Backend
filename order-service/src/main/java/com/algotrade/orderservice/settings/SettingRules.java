@@ -26,7 +26,7 @@ public final class SettingRules {
 				if (Math.max(number.stripTrailingZeros().scale(), 0) > MAX_DECIMALS) {
 					throw invalid(definition, "at most " + MAX_DECIMALS + " decimal places");
 				}
-				requireWithin(definition, number, definition.getMinValue(), definition.getMaxValue(), "INVALID_VALUE");
+				requireWithin(definition, number, definition.getMinValue(), definition.getMaxValue(), SettingsError.INVALID_VALUE);
 				yield plain(number);
 			}
 			case INTEGER -> {
@@ -34,7 +34,7 @@ public final class SettingRules {
 				if (number.stripTrailingZeros().scale() > 0) {
 					throw invalid(definition, "a whole number");
 				}
-				requireWithin(definition, number, definition.getMinValue(), definition.getMaxValue(), "INVALID_VALUE");
+				requireWithin(definition, number, definition.getMinValue(), definition.getMaxValue(), SettingsError.INVALID_VALUE);
 				yield plain(number);
 			}
 			case BOOLEAN -> {
@@ -61,7 +61,7 @@ public final class SettingRules {
 	public static void requireWithinGuard(SettingDefinition definition, String normalized) {
 		if (definition.getValueType() == ValueType.DECIMAL || definition.getValueType() == ValueType.INTEGER) {
 			requireWithin(definition, new BigDecimal(normalized), definition.getGuardMin(), definition.getGuardMax(),
-					"OUTSIDE_GUARD_RAIL");
+					SettingsError.OUTSIDE_GUARD_RAIL);
 		}
 	}
 
@@ -94,7 +94,7 @@ public final class SettingRules {
 			return scope;
 		}
 		if (definition.getScopeType() != ScopeType.BROKER) {
-			throw SettingsException.invalid("SCOPE_NOT_ALLOWED",
+			throw new SettingsException(SettingsError.SCOPE_NOT_ALLOWED,
 					definition.getKey() + " has one value for all brokers; it cannot be set per broker.");
 		}
 		return brokerCode(scope);
@@ -104,7 +104,7 @@ public final class SettingRules {
 	public static String brokerCode(String raw) {
 		String code = raw.trim().toUpperCase(Locale.ROOT);
 		if (!BROKER_CODE.matcher(code).matches()) {
-			throw SettingsException.invalid("INVALID_BROKER", "Not a broker code: " + raw);
+			throw new SettingsException(SettingsError.INVALID_BROKER, "Not a broker code: " + raw);
 		}
 		return code;
 	}
@@ -118,19 +118,19 @@ public final class SettingRules {
 	}
 
 	private static void requireWithin(SettingDefinition definition, BigDecimal number, BigDecimal min, BigDecimal max,
-			String code) {
+			SettingsError code) {
 		boolean below = min != null && number.compareTo(min) < 0;
 		boolean above = max != null && number.compareTo(max) > 0;
 		if (below || above) {
 			String range = min != null && max != null ? "between " + plain(min) + " and " + plain(max)
 					: min != null ? "at least " + plain(min) : "at most " + plain(max);
-			String who = code.equals("OUTSIDE_GUARD_RAIL") ? "The platform default for " : "";
-			throw SettingsException.invalid(code, who + definition.getLabel() + " must be " + range + ".");
+			String who = code == SettingsError.OUTSIDE_GUARD_RAIL ? "The platform default for " : "";
+			throw new SettingsException(code, who + definition.getLabel() + " must be " + range + ".");
 		}
 	}
 
 	private static SettingsException invalid(SettingDefinition definition, String expected) {
-		return SettingsException.invalid("INVALID_VALUE", definition.getLabel() + " must be " + expected + ".");
+		return new SettingsException(SettingsError.INVALID_VALUE, definition.getLabel() + " must be " + expected + ".");
 	}
 
 	private static String plain(BigDecimal number) {

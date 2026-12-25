@@ -1,5 +1,7 @@
 package com.algotrade.orderservice.mode;
 
+import com.algotrade.orderservice.paper.PaperExchange;
+
 /**
  * The two sides a user trades on, kept wholly apart (see SQL 15). Each has its own database schema
  * with the same tables, so a paper action can neither read nor change a live row, nor the reverse.
@@ -26,6 +28,6 @@ public enum TradingMode {
 
 	/** The mode a broker code belongs to: PAPER for the paper broker, LIVE for any real one. */
 	public static TradingMode of(String brokerCode) {
-		return "PAPER".equalsIgnoreCase(brokerCode == null ? null : brokerCode.trim()) ? PAPER : LIVE;
+		return PaperExchange.CODE.equalsIgnoreCase(brokerCode == null ? null : brokerCode.trim()) ? PAPER : LIVE;
 	}
 }

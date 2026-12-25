@@ -30,12 +30,13 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.algotrade.marketdata.candles.Candle;
+import com.algotrade.marketdata.candles.Candles;
 import com.algotrade.marketdata.candles.HistoricalService;
 import com.algotrade.marketdata.candles.Interval;
 import com.algotrade.marketdata.instruments.Csv;
 import com.algotrade.marketdata.instruments.InstrumentIndex;
+import com.algotrade.marketdata.instruments.InstrumentList;
 import com.algotrade.marketdata.kite.KiteAccess;
-import com.algotrade.marketdata.kite.KiteSession;
 import com.algotrade.marketdata.kite.MarketDataException;
 import com.algotrade.marketdata.kite.MarketDataException.Reason;
 import com.algotrade.marketdata.options.OptionChainService;
@@ -45,6 +46,7 @@ import com.algotrade.marketdata.ticker.Quotes;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Tick;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
+import com.algotrade.security.brokersession.BrokerSession;
 
 /** Who may read market data, what each answer looks like, and how refusals read, behind the real security chain. */
 @WebMvcTest(controllers = MarketDataController.class, properties = {
@@ -63,7 +65,7 @@ class MarketDataControllerTest {
 	@MockitoBean private StreamHub hub;
 	@MockitoBean private KiteTicker ticker;
 
-	final InstrumentIndex.Snapshot snapshot = Csv.snapshot();
+	final InstrumentList snapshot = Csv.snapshot();
 
 	@BeforeEach
 	void setUp() {
@@ -78,7 +80,7 @@ class MarketDataControllerTest {
 				.andExpect(status().isUnauthorized());
 		mockMvc.perform(get("/api/market-data/status").header("Authorization", Tokens.bearer("profile")))
 				.andExpect(status().isForbidden());
-		when(kite.find(7)).thenReturn(Optional.of(new KiteSession("k", "t")));
+		when(kite.find(7)).thenReturn(Optional.of(new BrokerSession("k", "t")));
 		mockMvc.perform(get("/api/market-data/status").header("Authorization", Tokens.bearer("broker:read")))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.broker").value("ZERODHA"))
@@ -115,7 +117,7 @@ class MarketDataControllerTest {
 	@Test
 	void candlesAreCompactArraysAndADateAsToIncludesThatDay() throws Exception {
 		when(history.candles(eq(7L), eq("NSE:INFY"), eq(Interval.FIVE_MINUTE), eq(LocalDateTime.parse("2026-12-01T00:00")),
-				eq(LocalDateTime.parse("2026-12-03T00:00")), eq(false))).thenReturn(new HistoricalService.Candles("ZERODHA",
+				eq(LocalDateTime.parse("2026-12-03T00:00")), eq(false))).thenReturn(new Candles("ZERODHA",
 						"NSE:INFY", "5minute", false, List.of(new Candle(1_766_000_000L, new BigDecimal("1500"),
 								new BigDecimal("1510"), new BigDecimal("1495"), new BigDecimal("1505"), 1234, null)), false));
 		mockMvc.perform(get("/api/market-data/candles?i=NSE:INFY&interval=5minute&from=2026-12-01&to=2026-12-02")

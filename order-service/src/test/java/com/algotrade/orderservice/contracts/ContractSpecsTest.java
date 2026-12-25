@@ -9,10 +9,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -24,8 +24,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.algotrade.orderservice.discipline.Contract;
 import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
-import com.algotrade.orderservice.instruments.InstrumentStore;
-import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.instruments.InstrumentService;
+import com.algotrade.orderservice.broker.BrokerRegistry;
+import com.algotrade.orderservice.support.TestBrokers;
 import com.algotrade.orderservice.support.MutableClock;
 import com.algotrade.orderservice.trading.TradingException;
 
@@ -35,8 +36,8 @@ class ContractSpecsTest {
 	private final MutableClock clock = new MutableClock(Instant.parse("2026-12-23T05:00:00Z"), ZoneId.of("Asia/Kolkata"));
 	private final ContractMultiplierRepository multipliers = mock(ContractMultiplierRepository.class);
 	private final FreezeLimitRepository freezes = mock(FreezeLimitRepository.class);
-	private final InstrumentStore store = mock(InstrumentStore.class);
-	private final PaperPrices paper = mock(PaperPrices.class);
+	private final InstrumentService store = mock(InstrumentService.class);
+	private final BrokerRegistry brokers = TestBrokers.registry(TestBrokers.paper("ZERODHA"));
 	private final List<ContractMultiplier> mRows = new ArrayList<>();
 	private final List<FreezeLimit> fRows = new ArrayList<>();
 	private final AtomicLong ids = new AtomicLong();
@@ -44,32 +45,19 @@ class ContractSpecsTest {
 
 	@BeforeEach
 	void setUp() {
-		when(paper.feedCode()).thenReturn("ZERODHA");
 		when(store.find(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
 		listed("MCX", "CRUDEOIL26JANFUT", "CRUDEOIL");
 		listed("NFO", "NIFTY26D3124100CE", "NIFTY");
 		listed("NFO", "RELIANCE26DECFUT", "RELIANCE");
 		when(multipliers.save(any())).thenAnswer(c -> saved(mRows, c.getArgument(0)));
 		when(freezes.save(any())).thenAnswer(c -> saved(fRows, c.getArgument(0)));
-		when(multipliers.findByBrokerCodeAndExchangeAndUnderlyingAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(
-				anyString(), anyString(), anyString(), any())).thenAnswer(c -> mRows.stream()
-						.filter(m -> m.getBrokerCode().equals(c.getArgument(0)) && m.getExchange().equals(c.getArgument(1))
-								&& m.getUnderlying().equals(c.getArgument(2))
-								&& !m.getEffectiveFrom().isAfter(c.getArgument(3)))
-						.sorted(Comparator.comparing(ContractMultiplier::getEffectiveFrom).reversed()).toList());
-		when(freezes.findByBrokerCodeAndExchangeAndUnderlyingInAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(
-				anyString(), anyString(), any(), any())).thenAnswer(c -> {
-					Collection<?> keys = c.getArgument(2);
-					return fRows.stream().filter(f -> f.getBrokerCode().equals(c.getArgument(0))
-							&& f.getExchange().equals(c.getArgument(1)) && keys.contains(f.getUnderlying())
-							&& !f.getEffectiveFrom().isAfter(c.getArgument(3)))
-							.sorted(Comparator.comparing(FreezeLimit::getEffectiveFrom).reversed()).toList();
-				});
+		when(multipliers.findAll()).thenAnswer(c -> List.copyOf(mRows));
+		when(freezes.findAll()).thenAnswer(c -> List.copyOf(fRows));
 		when(multipliers.findByBrokerCodeOrderByEffectiveFromDescIdDesc(anyString())).thenAnswer(c -> mRows.stream()
 				.sorted(Comparator.comparing(ContractMultiplier::getEffectiveFrom).reversed()).toList());
 		when(freezes.findByBrokerCodeOrderByEffectiveFromDescIdDesc(anyString())).thenAnswer(c -> fRows.stream()
 				.sorted(Comparator.comparing(FreezeLimit::getEffectiveFrom).reversed()).toList());
-		specs = new ContractSpecs(multipliers, freezes, store, paper, clock);
+		specs = new ContractSpecs(multipliers, freezes, store, brokers, clock);
 	}
 
 	private void listed(String exchange, String symbol, String name) {

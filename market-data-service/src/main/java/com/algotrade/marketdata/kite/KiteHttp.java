@@ -19,6 +19,7 @@ import org.springframework.web.util.UriBuilder;
 
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.kite.MarketDataException.Reason;
+import com.algotrade.security.brokersession.BrokerSession;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -38,6 +39,7 @@ public class KiteHttp {
 		void read(InputStream body) throws IOException;
 	}
 
+	private static final String AUTHORIZATION = "token {apiKey}:{accessToken}";
 	private static final int MAX_MESSAGE = 300;
 
 	private final RestClient rest;
@@ -58,11 +60,11 @@ public class KiteHttp {
 	}
 
 	/** {@code GET /instruments}: the CSV (usually gzipped) goes to {@code reader}. */
-	public void instruments(KiteSession session, BodyReader reader) {
+	public void instruments(BrokerSession session, BodyReader reader) {
 		try {
 			rest.get()
 					.uri("/instruments")
-					.header(HttpHeaders.AUTHORIZATION, session.authorization())
+					.header(HttpHeaders.AUTHORIZATION, session.authorization(AUTHORIZATION))
 					.header(HttpHeaders.ACCEPT_ENCODING, "gzip")
 					.exchange((req, res) -> {
 						int status = res.getStatusCode().value();
@@ -84,7 +86,7 @@ public class KiteHttp {
 	}
 
 	/** {@code GET /quote?i=...} for at most 500 names (EXCHANGE:SYMBOL): Kite's {@code data} object. */
-	public JsonNode quote(KiteSession session, List<String> names) {
+	public JsonNode quote(BrokerSession session, List<String> names) {
 		if (names.size() > 500) {
 			throw new IllegalArgumentException("Kite quotes at most 500 instruments a call");
 		}
@@ -100,7 +102,7 @@ public class KiteHttp {
 	 * {@code data} object (with {@code candles}). {@code from} and {@code to} are
 	 * {@code yyyy-MM-dd HH:mm:ss} in IST.
 	 */
-	public JsonNode historical(KiteSession session, long token, String interval, String from, String to,
+	public JsonNode historical(BrokerSession session, long token, String interval, String from, String to,
 			boolean continuous, boolean oi) {
 		return get(b -> b.path("/instruments/historical/{token}/{interval}")
 				.queryParam("from", "{from}").queryParam("to", "{to}")
@@ -108,11 +110,11 @@ public class KiteHttp {
 				.build(Map.of("token", token, "interval", interval, "from", from, "to", to)), session);
 	}
 
-	private JsonNode get(Function<UriBuilder, URI> uri, KiteSession session) {
+	private JsonNode get(Function<UriBuilder, URI> uri, BrokerSession session) {
 		try {
 			return rest.get()
 					.uri(uri)
-					.header(HttpHeaders.AUTHORIZATION, session.authorization())
+					.header(HttpHeaders.AUTHORIZATION, session.authorization(AUTHORIZATION))
 					.exchange((req, res) -> {
 						try (InputStream body = res.getBody()) {
 							return data(res.getStatusCode().value(), new String(body.readAllBytes(), StandardCharsets.UTF_8));

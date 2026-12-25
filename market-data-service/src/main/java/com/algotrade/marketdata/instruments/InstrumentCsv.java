@@ -85,7 +85,7 @@ final class InstrumentCsv {
 			BigDecimal tick = tickText.isEmpty() ? BigDecimal.ZERO : new BigDecimal(tickText);
 			String lotText = get(f, column, "lot_size");
 			int lot = lotText.isEmpty() ? 0 : Integer.parseInt(lotText);
-			boolean index = "INDICES".equals(segment);
+			boolean index = Instrument.INDEX_SEGMENT.equals(segment);
 			if (type.isEmpty() || type.length() > 10 || (!index && (tick.signum() <= 0 || lot <= 0))) {
 				return null;
 			}

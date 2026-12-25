@@ -4,16 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
-
-import com.algotrade.orderservice.broker.EntryChoices;
-import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.Validity;
-import com.algotrade.orderservice.broker.Variety;
-import com.algotrade.orderservice.discipline.Check;
-import com.algotrade.orderservice.discipline.DisciplineStatus;
-import com.algotrade.orderservice.discipline.EntryType;
-import com.algotrade.orderservice.discipline.PlanRequest;
-import com.algotrade.orderservice.discipline.Side;
+import java.util.Map;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
@@ -27,6 +18,18 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
+
+import com.algotrade.orderservice.broker.model.BrokerHolding;
+import com.algotrade.orderservice.broker.model.EntryChoices;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.Validity;
+import com.algotrade.orderservice.broker.model.Variety;
+import com.algotrade.orderservice.discipline.Check;
+import com.algotrade.orderservice.discipline.DisciplineStatus;
+import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanRequest;
+import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.killswitch.KillSwitchView;
 
 /** Bodies of the trading and paper APIs. Prices in rupees, at most 2 decimals. */
 public final class TradingDtos {
@@ -56,7 +59,7 @@ public final class TradingDtos {
 			@Min(2) @Max(50) Integer icebergLegs) {
 
 		public PlanRequest toRequest() {
-			String broker = brokerCode == null || brokerCode.isBlank() ? TradingService.PAPER
+			String broker = brokerCode == null || brokerCode.isBlank() ? BrokerSides.PAPER
 					: brokerCode.trim().toUpperCase(Locale.ROOT);
 			return new PlanRequest(broker, Instruments.normalize(instrument), side, entryType,
 					entryType == EntryType.LIMIT ? entryPrice : null, stopPrice, targetPrice, quantity,
@@ -177,6 +180,17 @@ public final class TradingDtos {
 	/** Converting an open position to another product. */
 	public record ConvertBody(@jakarta.validation.constraints.NotNull Product product) {}
 
+	/**
+	 * An expired contract settled by hand (MCX, CDS, BCD, or when its price could not be read).
+	 *
+	 * @param price     the underlying's settlement price (an option closes at its intrinsic value from it)
+	 * @param delivered settled by delivering the underlying; null: as the plan's instrument snapshot says (a
+	 *                  contract whose snapshot has a rule may not be given the other one)
+	 */
+	public record SettleBody(
+			@NotNull @jakarta.validation.constraints.PositiveOrZero @Digits(integer = 10, fraction = 4) BigDecimal price,
+			Boolean delivered) {}
+
 	/** How an open position is protected now: a GTT (lasts overnight), day orders, or nothing (in a change). */
 	public enum Protection { GTT, ORDERS, NONE }
 
@@ -208,7 +222,7 @@ public final class TradingDtos {
 			String brokerError, String priceError, List<String> warnings) {}
 
 	/** The demat account's shares (a live broker only); {@code error}: why they could not be read. */
-	public record HoldingsView(Instant asOf, List<com.algotrade.orderservice.broker.BrokerHolding> holdings,
+	public record HoldingsView(Instant asOf, List<com.algotrade.orderservice.broker.model.BrokerHolding> holdings,
 			String error) {}
 
 	/** A journal line, with the state its plan or order moved to. */

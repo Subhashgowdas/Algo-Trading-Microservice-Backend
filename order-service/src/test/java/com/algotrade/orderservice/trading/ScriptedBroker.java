@@ -1,5 +1,7 @@
 package com.algotrade.orderservice.trading;
 
+import static org.mockito.Mockito.mock;
+
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -10,25 +12,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import com.algotrade.orderservice.broker.BrokerAdapter;
-import com.algotrade.orderservice.broker.BrokerCapabilities;
-import com.algotrade.orderservice.broker.BrokerOrderReport;
-import com.algotrade.orderservice.broker.CancelRequest;
-import com.algotrade.orderservice.broker.ConvertRequest;
-import com.algotrade.orderservice.broker.ErrorCategory;
-import com.algotrade.orderservice.broker.ModifyRequest;
-import com.algotrade.orderservice.broker.OrderRequest;
-import com.algotrade.orderservice.broker.OrderUpdateListener;
-import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.SendResult;
-import com.algotrade.orderservice.broker.Validity;
-import com.algotrade.orderservice.broker.Variety;
+import com.algotrade.orderservice.broker.Broker;
+import com.algotrade.orderservice.broker.BrokerProfile;
+import com.algotrade.orderservice.broker.FreezeHandling;
+import com.algotrade.orderservice.broker.model.BrokerOrderReport;
+import com.algotrade.orderservice.broker.model.CancelRequest;
+import com.algotrade.orderservice.broker.model.ConvertRequest;
+import com.algotrade.orderservice.broker.model.ErrorCategory;
+import com.algotrade.orderservice.broker.model.ModifyRequest;
+import com.algotrade.orderservice.broker.model.OrderOptions;
+import com.algotrade.orderservice.broker.model.OrderRequest;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.SendResult;
+import com.algotrade.orderservice.broker.model.Validity;
+import com.algotrade.orderservice.broker.model.Variety;
+import com.algotrade.orderservice.broker.port.BrokerAccount;
+import com.algotrade.orderservice.broker.port.BrokerOrders;
+import com.algotrade.orderservice.broker.port.BrokerPrices;
+import com.algotrade.orderservice.broker.port.BrokerRules;
+import com.algotrade.orderservice.broker.port.OrderUpdates;
+import com.algotrade.orderservice.broker.port.PositionConversion;
+import com.algotrade.orderservice.support.TestBrokers;
 
 /**
  * A broker that does what the test says: accept, refuse, time out (with the order placed or
  * lost), throw, report fills late or twice. Unscripted sends are accepted.
  */
-public class ScriptedBroker implements BrokerAdapter {
+public class ScriptedBroker implements BrokerOrders, BrokerRules, PositionConversion {
 
 	public static final String CODE = "FAKE";
 
@@ -55,7 +65,7 @@ public class ScriptedBroker implements BrokerAdapter {
 	public boolean changesNotApplied;
 	/** The price and trigger of each order in the book: tag → {limit, trigger}. */
 	private final Map<String, BigDecimal[]> prices = new LinkedHashMap<>();
-	public OrderUpdateListener listener;
+	public OrderUpdates listener;
 	public boolean lookupsFail;
 	public boolean cancelsTimeOut;
 	private int sequence;
@@ -65,15 +75,35 @@ public class ScriptedBroker implements BrokerAdapter {
 		return this;
 	}
 
-	@Override
 	public String code() {
 		return CODE;
 	}
 
+	/** A live broker offering everything, with Zerodha's limits and the exchanges' square-off times. */
+	public BrokerProfile profile() {
+		return new BrokerProfile(code(), false, code(), EnumSet.allOf(OrderType.class), EnumSet.allOf(Variety.class),
+				EnumSet.allOf(Product.class), EnumSet.allOf(Validity.class), 25, 10, FreezeHandling.REFUSE,
+				TestBrokers.SQUARE_OFF);
+	}
+
+	/** This script as a broker: orders, rules and conversion; no account or prices (never asked here). */
+	public Broker broker() {
+		return builder().build();
+	}
+
+	protected Broker.Builder builder() {
+		return Broker.builder(profile()).orders(this).rules(this).conversion(this)
+				.account(mock(BrokerAccount.class)).prices(mock(BrokerPrices.class));
+	}
+
 	@Override
-	public BrokerCapabilities capabilities() {
-		return new BrokerCapabilities(EnumSet.allOf(OrderType.class), EnumSet.allOf(Variety.class),
-				EnumSet.allOf(Product.class), EnumSet.allOf(Validity.class), false);
+	public Optional<String> refusal(String instrument, OrderType type, OrderOptions options) {
+		return Optional.empty();
+	}
+
+	@Override
+	public Product defaultProduct(String instrument) {
+		return Product.CNC;
 	}
 
 	@Override

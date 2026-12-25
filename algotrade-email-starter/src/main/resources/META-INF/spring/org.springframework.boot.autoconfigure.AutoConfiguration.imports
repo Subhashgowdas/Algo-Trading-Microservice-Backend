@@ -1,1 +1,2 @@
 com.algotrade.email.AlgoTradeEmailAutoConfiguration
+com.algotrade.email.template.store.EmailTemplateStoreAutoConfiguration

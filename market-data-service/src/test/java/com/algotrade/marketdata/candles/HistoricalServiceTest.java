@@ -38,13 +38,13 @@ import com.algotrade.marketdata.instruments.Instrument;
 import com.algotrade.marketdata.instruments.InstrumentIndex;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.kite.KiteSession;
 import com.algotrade.marketdata.kite.MarketDataException;
 import com.algotrade.marketdata.kite.RateGate;
 import com.algotrade.marketdata.ticker.Subscriptions;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Tick;
 import com.algotrade.marketdata.ticks.TickBook;
+import com.algotrade.security.brokersession.BrokerSession;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -62,7 +62,7 @@ class HistoricalServiceTest {
 	final LiveCandles live = new LiveCandles(sessions, t -> "NSE", clock);
 	final TickBook book = new TickBook();
 	final Subscriptions subs = new Subscriptions(Duration.ofSeconds(30), clock);
-	final KiteAccess kite = new KiteAccess(true, u -> Optional.of(new KiteSession("k", "t")));
+	final KiteAccess kite = new KiteAccess(true, u -> Optional.of(new BrokerSession("k", "t")));
 	HistoricalService history;
 	final Instrument infy = Csv.snapshot().byName().get("NSE:INFY");
 	final Instrument fut = Csv.snapshot().byName().get("NFO:NIFTY26DECFUT");

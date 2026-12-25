@@ -23,10 +23,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.algotrade.orderservice.broker.BrokerAdapter;
-import com.algotrade.orderservice.broker.Brokers;
-import com.algotrade.orderservice.broker.EntryChoices;
-import com.algotrade.orderservice.broker.OrderUpdateListener;
+import com.algotrade.orderservice.broker.Broker;
+import com.algotrade.orderservice.broker.BrokerRegistry;
+import com.algotrade.orderservice.broker.OrderRateGate;
+import com.algotrade.orderservice.broker.model.EntryChoices;
+import com.algotrade.orderservice.broker.port.OrderUpdates;
 import com.algotrade.orderservice.charges.ChargesService;
 import com.algotrade.orderservice.config.GttProperties;
 import com.algotrade.orderservice.discipline.Decision;
@@ -35,10 +36,15 @@ import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.paper.PaperAccount;
 import com.algotrade.orderservice.paper.PaperAccounts;
+import com.algotrade.orderservice.paper.PaperBroker;
+import com.algotrade.orderservice.paper.PaperMargins;
 import com.algotrade.orderservice.paper.PaperExchange;
+import com.algotrade.orderservice.paper.PaperLedger;
 import com.algotrade.orderservice.paper.PaperOrder;
 import com.algotrade.orderservice.paper.PaperOrderRepository;
 import com.algotrade.orderservice.paper.PaperPriceBook;
+import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.paper.PaperProperties;
 import com.algotrade.orderservice.support.MutableClock;
 
 /**
@@ -61,11 +67,16 @@ public class TradingHarness {
 	public final PaperAccount account;
 	public final OrderManager manager;
 	public final PaperExchange paper;
+	public final BrokerRegistry registry;
 	/** The charges engine, mocked: no charges unless a test says otherwise. */
 	public final ChargesService charges = mock(ChargesService.class);
+	/** Contracts stop trading at the defaults (NFO 15:30). */
+	public final ExpiryHours expiries = new ExpiryHours(com.algotrade.orderservice.config.ExpiryProperties.defaults(),
+			new com.algotrade.orderservice.config.TradingProperties(ZoneId.of("Asia/Kolkata")));
 	private final AtomicLong ids = new AtomicLong();
 
-	public TradingHarness(BrokerAdapter... others) {
+	/** @param others more brokers: a {@link ScriptedBroker}, or a {@link Broker} as it is */
+	public TradingHarness(Object... others) {
 		PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
 		when(txManager.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
 		TransactionTemplate transactions = new TransactionTemplate(txManager);
@@ -77,19 +88,39 @@ public class TradingHarness {
 		when(accounts.locked(anyLong())).thenReturn(account);
 		when(accounts.slippagePercent(anyLong())).thenAnswer(call -> account.getSlippagePercent());
 		when(charges.record(any(), any())).thenReturn(new ChargesService.Recorded(BigDecimal.ZERO, List.of()));
+		when(charges.settle(any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+				.thenReturn(new ChargesService.Settled(BigDecimal.ZERO,
+						com.algotrade.orderservice.charges.ExpirySettlement.Outcome.SETTLED, "No charges."));
 
 		OrderEventRepository eventRepo = mock(OrderEventRepository.class);
 		when(eventRepo.save(any(OrderEvent.class))).thenAnswer(call -> saved(events, call.getArgument(0)));
 		Journal journal = new Journal(eventRepo, clock);
 
 		@SuppressWarnings("unchecked")
-		ObjectProvider<OrderUpdateListener> listener = mock(ObjectProvider.class);
+		ObjectProvider<OrderUpdates> listener = mock(ObjectProvider.class);
 		paper = new PaperExchange(paperRepository(), prices, transactions, clock, listener, accounts);
 
-		List<BrokerAdapter> adapters = new ArrayList<>(List.of(others));
-		adapters.add(paper);
-		manager = new OrderManager(new Brokers(adapters), planRepository(), orderRepository(), changeRepository(),
-				gttRepository(), GttProperties.defaults(), accounts, mock(AccountLocks.class), journal, clock, transactions, charges);
+		PaperProperties paperProperties = new PaperProperties(new BigDecimal("1000000"), null, null);
+		PaperPrices paperPrices = new PaperPrices(code -> Optional.empty(), prices, paperProperties, clock);
+		List<Broker> brokers = new ArrayList<>();
+		for (Object other : others) {
+			brokers.add(switch (other) {
+				case ScriptedBroker scripted -> scripted.broker();
+				case Broker broker -> broker;
+				default -> throw new IllegalArgumentException("Not a broker: " + other);
+			});
+		}
+		brokers.add(PaperBroker.create(paperProperties, paper, paperPrices,
+				new PaperMargins(code -> Optional.empty(), paperProperties), accounts, transactions));
+		registry = new BrokerRegistry(brokers);
+		PaperLedger ledger = new PaperLedger(accounts);
+		manager = new OrderManager(registry, planRepository(), orderRepository(), changeRepository(),
+				gttRepository(), GttProperties.defaults(), accounts, mock(AccountLocks.class), journal, clock, transactions, charges,
+				event -> {
+					if (event instanceof PlanMoney money) {
+						ledger.on(money); // as Spring delivers it: on this thread, in the plan's transaction
+					}
+				}, OrderRateGate.open(), expiries);
 		when(listener.getObject()).thenReturn(manager);
 		manager.markReady();
 	}
@@ -111,6 +142,26 @@ public class TradingHarness {
 		BigDecimal risk = new BigDecimal(entry).subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
 		return manager.submit(USER, request, clientKey, new BigDecimal(entry), new BigDecimal("0.05"),
 				a -> new Decision(true, quantity, new BigDecimal(entry), risk, List.of()));
+	}
+
+	/**
+	 * An approved plan on a future or option {@code instrument} with its {@code snapshot}, at market (filled
+	 * at the paper price): the engine's decision is given.
+	 */
+	public long submitContract(String broker, String instrument, InstrumentSnapshot snapshot, Side side, String last,
+			String stop,
+			String target, int quantity, EntryChoices choices) {
+		PlanRequest request = new PlanRequest(broker, instrument, side, EntryType.MARKET, null, new BigDecimal(stop),
+				new BigDecimal(target), quantity, choices);
+		BigDecimal risk = new BigDecimal(last).subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
+		return manager.submit(USER, request, null, new BigDecimal(last), new BigDecimal("0.05"), snapshot,
+				a -> new Decision(true, quantity, new BigDecimal(last), risk, List.of()));
+	}
+
+	/** Sets the paper price of {@code instrument}, which fills what it reaches. */
+	public void price(String instrument, String last) {
+		prices.typed(USER, instrument, new BigDecimal(last));
+		paper.onPrice(USER, instrument, new BigDecimal(last));
 	}
 
 	/** The same, judged at {@code last} (a GTT entry is sent with the last price). */
@@ -171,7 +222,8 @@ public class TradingHarness {
 		return entity;
 	}
 
-	private TradePlanRepository planRepository() {
+	/** The plans table, as the order manager reads it. */
+	public TradePlanRepository planRepository() {
 		TradePlanRepository repo = mock(TradePlanRepository.class);
 		when(repo.save(any(TradePlan.class))).thenAnswer(call -> saved(plans, call.getArgument(0)));
 		when(repo.findById(anyLong())).thenAnswer(call -> find(plans, call.getArgument(0)));
@@ -182,6 +234,9 @@ public class TradingHarness {
 				.filter(p -> p.getStatus() == call.getArgument(1)).toList());
 		when(repo.findByStatus(any())).thenAnswer(call -> plans.stream()
 				.filter(p -> p.getStatus() == call.getArgument(0)).toList());
+		when(repo.findByExpiryLessThanEqualAndStatusInOrderById(any(), any())).thenAnswer(call -> plans.stream()
+				.filter(p -> p.getExpiry() != null && !p.getExpiry().isAfter(call.getArgument(0))
+						&& ((java.util.Collection<?>) call.getArgument(1)).contains(p.getStatus())).toList());
 		when(repo.findByProductAndStatusIn(any(), any())).thenAnswer(call -> plans.stream()
 				.filter(p -> p.getProduct() == call.getArgument(0)
 						&& ((java.util.Collection<?>) call.getArgument(1)).contains(p.getStatus()))
@@ -220,7 +275,8 @@ public class TradingHarness {
 		return repo;
 	}
 
-	private BrokerOrderRepository orderRepository() {
+	/** The orders table, as the order manager reads it. */
+	public BrokerOrderRepository orderRepository() {
 		BrokerOrderRepository repo = mock(BrokerOrderRepository.class);
 		when(repo.save(any(BrokerOrder.class))).thenAnswer(call -> saved(orders, call.getArgument(0)));
 		when(repo.findById(anyLong())).thenAnswer(call -> find(orders, call.getArgument(0)));

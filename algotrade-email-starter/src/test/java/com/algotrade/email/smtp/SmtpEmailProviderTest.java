@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -40,6 +41,17 @@ class SmtpEmailProviderTest {
 		assertThat(received.getSubject()).isEqualTo("Your code");
 		String raw = GreenMailUtil.getWholeMessage(received);
 		assertThat(raw).contains("text/plain").contains("text/html").contains("123456");
+	}
+
+	@Test
+	void extraHeadersAreSentAndCannotSmuggleOthersIn() throws Exception {
+		provider("app-password").send(new EmailMessage("user@example.com", "Report", "<p>x</p>", null, "DAILY_AUDIT",
+				Map.of("List-Unsubscribe", "<https://app.example.com/u>")));
+
+		assertThat(smtp.getReceivedMessages()[0].getHeader("List-Unsubscribe"))
+				.containsExactly("<https://app.example.com/u>");
+		assertThatThrownBy(() -> new EmailMessage("user@example.com", "x", "x", null, null,
+				Map.of("X-A", "1\r\nBcc: other@example.com"))).isInstanceOf(IllegalArgumentException.class);
 	}
 
 	@Test

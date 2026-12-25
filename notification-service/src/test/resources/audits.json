@@ -1,0 +1,54 @@
+[
+  {
+    "userId": 7, "mode": "LIVE", "from": "2026-12-23", "to": "2026-12-23",
+    "totals": {
+      "trades": 3, "wins": 2, "losses": 1, "successPercent": 66.67, "fills": 6,
+      "won": 125000.00, "lost": 25000.00, "grossPnl": 100000.00,
+      "costs": {
+        "brokerage": 120.00, "exchangeFee": 60.50, "sebiFee": 2.00, "ipft": 0.20, "dpCharge": 15.34, "fees": 198.04,
+        "stt": 400.00, "stampDuty": 60.00, "gst": 32.86, "taxes": 492.86, "total": 690.90, "notRecorded": 1
+      },
+      "netPnl": 99309.10, "invested": 2000000.00, "returnBeforePercent": 5.00, "returnAfterPercent": 4.97,
+      "ofWinnings": { "lossesPercent": 20.00, "feesPercent": 0.16, "taxesPercent": 0.39, "keptPercent": 79.45 }
+    },
+    "refusedEntries": 4,
+    "compared": {
+      "from": "2026-12-21", "to": "2026-12-21",
+      "totals": {
+        "trades": 1, "wins": 0, "losses": 1, "successPercent": 0.00, "fills": 2, "won": 0.00, "lost": 500.00, "grossPnl": -500.00,
+        "costs": {
+          "brokerage": 0, "exchangeFee": 0, "sebiFee": 0, "ipft": 0, "dpCharge": 0, "fees": 0,
+          "stt": 0, "stampDuty": 0, "gst": 0, "taxes": 0, "total": 0.00, "notRecorded": 0
+        },
+        "netPnl": -500.00, "invested": 10000.00, "returnBeforePercent": -5.00, "returnAfterPercent": -5.00, "ofWinnings": null
+      },
+      "netChange": 99809.10, "netChangePercent": 19961.82
+    },
+    "instruments": [
+      { "instrument": "NSE:INFY", "trades": 2, "wins": 2, "losses": 0, "grossPnl": 125000.00, "charges": 400.90, "netPnl": 124599.10 },
+      { "instrument": "NSE:M&M", "trades": 1, "wins": 0, "losses": 1, "grossPnl": -25000.00, "charges": 290.00, "netPnl": -25290.00 }
+    ],
+    "losingTrades": [
+      {
+        "planId": 12, "brokerCode": "ZERODHA", "instrument": "NSE:M&M", "side": "LONG", "product": "MIS", "quantity": 100,
+        "entryPrice": 3000.00, "exitPrice": 2750.00, "exitReason": "STOP", "realizedPnl": -25000.00, "closedAt": "2026-12-23T08:00:00Z"
+      }
+    ]
+  },
+  {
+    "userId": 8, "mode": "LIVE", "from": "2026-12-23", "to": "2026-12-23",
+    "totals": {
+      "trades": 0, "wins": 0, "losses": 0, "successPercent": null, "fills": 1, "won": 0.00, "lost": 0.00, "grossPnl": 0.00,
+      "costs": {
+        "brokerage": 0, "exchangeFee": 1.00, "sebiFee": 0, "ipft": 0, "dpCharge": 0, "fees": 1.00,
+        "stt": 10.00, "stampDuty": 1.00, "gst": 0.18, "taxes": 11.18, "total": 12.18, "notRecorded": 0
+      },
+      "netPnl": -12.18, "invested": 0.00, "returnBeforePercent": null, "returnAfterPercent": null, "ofWinnings": null
+    },
+    "refusedEntries": 0, "compared": null,
+    "instruments": [
+      { "instrument": "NSE:SBIN", "trades": 0, "wins": 0, "losses": 0, "grossPnl": 0.00, "charges": 12.18, "netPnl": -12.18 }
+    ],
+    "losingTrades": []
+  }
+]

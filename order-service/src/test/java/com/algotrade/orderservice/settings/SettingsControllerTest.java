@@ -13,10 +13,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -39,15 +39,16 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+
 import com.algotrade.orderservice.mode.TraderModeService;
 import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.security.OrderSecurityConfig;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 import com.algotrade.security.AlgoTradeSecurityProperties;
 import com.algotrade.security.token.AccessTokenDecoders;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 
 /** Who may read and change which settings, behind the real security chain with real signed tokens. */
 @WebMvcTest(controllers = { SettingsController.class, AdminSettingsController.class }, properties = {
@@ -113,7 +114,7 @@ class SettingsControllerTest {
 	@Test
 	void refusalsCarryTheirCode() throws Exception {
 		when(settings.setForRole(anyLong(), anyString(), anyString(), any(), anyString(), any()))
-				.thenThrow(SettingsException.invalid("OUTSIDE_GUARD_RAIL", "too low"));
+				.thenThrow(new SettingsException(SettingsError.OUTSIDE_GUARD_RAIL, "too low"));
 
 		mockMvc.perform(put("/api/admin/settings/risk.perTrade.percent?role=ROLE_TRADER")
 				.header("Authorization", token("profile settings:defaults"))

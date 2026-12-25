@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +24,7 @@ import com.algotrade.orderservice.charges.ChargeRate.Side;
 import com.algotrade.orderservice.charges.ChargeRatesService.RateRequest;
 import com.algotrade.orderservice.charges.ChargeRatesService.RateView;
 import com.algotrade.orderservice.support.MutableClock;
+import com.algotrade.orderservice.trading.OrderSide;
 import com.algotrade.orderservice.trading.TradingException;
 
 class ChargeRatesServiceTest {
@@ -30,7 +32,8 @@ class ChargeRatesServiceTest {
 	private final MutableClock clock = new MutableClock(Instant.parse("2026-12-23T05:00:00Z"), ZoneId.of("Asia/Kolkata"));
 	private final ChargeRateRepository repo = mock(ChargeRateRepository.class);
 	private final List<ChargeRate> table = new ArrayList<>();
-	private final ChargeRatesService service = new ChargeRatesService(repo, clock);
+	private final ChargeRateBook book = new ChargeRateBook(repo, clock);
+	private final ChargeRatesService service = new ChargeRatesService(repo, book, clock);
 
 	@BeforeEach
 	void setUp() {
@@ -40,9 +43,10 @@ class ChargeRatesServiceTest {
 			table.add(r);
 			return r;
 		});
+		when(repo.findAll()).thenAnswer(call -> List.copyOf(table));
 		when(repo.findByBrokerCodeOrderByEffectiveFromDescIdDesc(anyString())).thenAnswer(call -> table.stream()
 				.filter(r -> r.getBrokerCode().equals(call.getArgument(0)))
-				.sorted(java.util.Comparator.comparing(ChargeRate::getEffectiveFrom).thenComparing(ChargeRate::getId)
+				.sorted(Comparator.comparing(ChargeRate::getEffectiveFrom).thenComparing(ChargeRate::getId)
 						.reversed())
 				.toList());
 	}
@@ -80,6 +84,20 @@ class ChargeRatesServiceTest {
 		assertThat(list).extracting(RateView::percent, RateView::inForce)
 				.containsExactly(org.assertj.core.groups.Tuple.tuple(new BigDecimal("0.03"), true),
 						org.assertj.core.groups.Tuple.tuple(new BigDecimal("0.025"), false));
+	}
+
+	@Test
+	void anAddedRateIsChargedAtOnceAndALaterOneFromItsDate() {
+		assertThat(book.inForce("ZERODHA", Segment.EQ_INTRADAY, clock.instant(), OrderSide.SELL, "NSE")).isEmpty();
+
+		service.add(1, stt("0.025", null));
+		service.add(1, stt("0.03", clock.instant().plus(Duration.ofDays(10))));
+
+		assertThat(book.inForce("ZERODHA", Segment.EQ_INTRADAY, clock.instant(), OrderSide.SELL, "NSE"))
+				.extractingByKey(Component.STT).extracting(ChargeRate::getPercent).isEqualTo(new BigDecimal("0.025"));
+		assertThat(book.inForce("ZERODHA", Segment.EQ_INTRADAY, clock.instant(), OrderSide.BUY, "NSE")).isEmpty();
+		assertThat(book.inForce("ZERODHA", Segment.EQ_INTRADAY, clock.instant().plus(Duration.ofDays(11)), OrderSide.SELL,
+				"NSE")).extractingByKey(Component.STT).extracting(ChargeRate::getPercent).isEqualTo(new BigDecimal("0.03"));
 	}
 
 	@Test

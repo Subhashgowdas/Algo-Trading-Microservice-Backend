@@ -1,0 +1,12 @@
+# Local development profile: the default when SPRING_PROFILES_ACTIVE is not set.
+
+algotrade:
+  email:
+    mode: ${EMAIL_PROVIDER:mock}                 # emails are written to the log; see auth-service for a local inbox (Mailpit)
+  security:
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
+
+springdoc:
+  api-docs:
+    enabled: true                                # http://localhost:8086/v3/api-docs

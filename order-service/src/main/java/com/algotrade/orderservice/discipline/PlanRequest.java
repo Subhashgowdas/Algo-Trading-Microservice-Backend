@@ -2,7 +2,7 @@ package com.algotrade.orderservice.discipline;
 
 import java.math.BigDecimal;
 
-import com.algotrade.orderservice.broker.EntryChoices;
+import com.algotrade.orderservice.broker.model.EntryChoices;
 
 /**
  * A trade plan: entry, stop and target. {@code quantity} null: let the engine size it.

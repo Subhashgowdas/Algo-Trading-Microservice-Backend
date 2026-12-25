@@ -9,18 +9,22 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 
 import com.algotrade.marketdata.config.MarketDataProperties;
+import com.algotrade.marketdata.instruments.Exchange;
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.instruments.InstrumentIndex;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.MarketDataException;
-import com.algotrade.marketdata.ticker.Quotes;
+import com.algotrade.marketdata.port.InstrumentCatalog;
+import com.algotrade.marketdata.port.QuoteSnapshot;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Numbers;
 import com.algotrade.marketdata.ticks.Tick;
@@ -41,7 +45,6 @@ import com.algotrade.marketdata.ticks.Tick;
  */
 public class OptionChainService {
 
-	public static final Set<String> EXCHANGES = Set.of("NFO", "BFO", "MCX", "CDS", "BCD");
 	private static final LocalTime DEFAULT_CLOSE = LocalTime.of(15, 30);
 	private static final double YEAR_SECONDS = 365 * 24 * 3600.0;
 	/** A parity forward this far from the spot is bad data, not carry. */
@@ -83,18 +86,18 @@ public class OptionChainService {
 		}
 	}
 
-	private final InstrumentIndex index;
-	private final Quotes quotes;
+	private final InstrumentCatalog index;
+	private final QuoteSnapshot quotes;
 	private final MarketDataProperties.Options settings;
 	private final Clock clock;
 	private final PreviousOi previousOi;
 
-	public OptionChainService(InstrumentIndex index, Quotes quotes, MarketDataProperties.Options settings, Clock clock) {
+	public OptionChainService(InstrumentCatalog index, QuoteSnapshot quotes, MarketDataProperties.Options settings, Clock clock) {
 		this(index, quotes, settings, clock, null);
 	}
 
 	/** @param previousOi the last close's OI of each leg, for the day's change; null: no change shown */
-	public OptionChainService(InstrumentIndex index, Quotes quotes, MarketDataProperties.Options settings, Clock clock,
+	public OptionChainService(InstrumentCatalog index, QuoteSnapshot quotes, MarketDataProperties.Options settings, Clock clock,
 			PreviousOi previousOi) {
 		this.index = index;
 		this.quotes = quotes;
@@ -140,7 +143,7 @@ public class OptionChainService {
 		String name = name(underlying);
 		List<Instrument> chain = index.options(userId, ex, name, expiry);
 		Instrument spot = spotOf(userId, ex, name, expiry);
-		List<BigDecimal> all = InstrumentIndex.strikes(chain);
+		List<BigDecimal> all = Instrument.strikes(chain);
 		int at = reference == null ? all.size() / 2 : nearest(all, reference);
 		int n = Math.min(strikes(strikes), all.size());
 		int from = Math.max(0, at - n);
@@ -330,9 +333,9 @@ public class OptionChainService {
 		if (mapped != null) {
 			return index.require(userId, mapped);
 		}
-		if ("NFO".equals(exchange) || "BFO".equals(exchange)) {
-			String cash = ("NFO".equals(exchange) ? "NSE:" : "BSE:") + underlying;
-			return index.require(userId, cash);
+		Optional<Exchange> cash = Exchange.find(exchange).flatMap(Exchange::cash);
+		if (cash.isPresent()) {
+			return index.require(userId, cash.get().name() + ":" + underlying);
 		}
 		return index.nearestFuture(userId, exchange, underlying, expiry)
 				.orElseThrow(() -> MarketDataException.notFound("No " + exchange + " " + underlying
@@ -356,11 +359,11 @@ public class OptionChainService {
 	}
 
 	static String exchange(String exchange) {
-		String ex = exchange == null || exchange.isBlank() ? "NFO" : exchange.trim().toUpperCase(Locale.ROOT);
-		if (!EXCHANGES.contains(ex)) {
-			throw MarketDataException.invalid("Options are on NFO, BFO, MCX, CDS or BCD (not " + exchange + ").");
+		if (exchange == null || exchange.isBlank()) {
+			return Exchange.NFO.name();
 		}
-		return ex;
+		return Exchange.find(exchange).filter(Exchange::hasOptions).map(Exchange::name)
+				.orElseThrow(() -> MarketDataException.invalid("Options are on NFO, BFO, MCX, CDS or BCD (not " + exchange + ")."));
 	}
 
 	private static String name(String underlying) {
@@ -370,17 +373,25 @@ public class OptionChainService {
 		return underlying.trim().toUpperCase(Locale.ROOT);
 	}
 
-	private static int nearest(List<BigDecimal> sorted, BigDecimal value) {
-		int best = 0;
-		BigDecimal gap = null;
-		for (int i = 0; i < sorted.size(); i++) {
-			BigDecimal g = sorted.get(i).subtract(value).abs();
-			if (gap == null || g.compareTo(gap) < 0) {
-				gap = g;
-				best = i;
-			}
+	/**
+	 * The index of the strike nearest {@code value} in an ascending list, by binary search: the insertion
+	 * point and the strike below it are the only candidates. Halfway between two, the lower wins.
+	 */
+	static int nearest(List<BigDecimal> sorted, BigDecimal value) {
+		int found = Collections.binarySearch(sorted, value);
+		if (found >= 0) {
+			return found;
 		}
-		return best;
+		int above = -found - 1;
+		if (above == 0) {
+			return 0;
+		}
+		if (above == sorted.size()) {
+			return sorted.size() - 1;
+		}
+		BigDecimal below = value.subtract(sorted.get(above - 1));
+		BigDecimal over = sorted.get(above).subtract(value);
+		return below.compareTo(over) <= 0 ? above - 1 : above;
 	}
 
 	static BigDecimal price(Tick tick) {

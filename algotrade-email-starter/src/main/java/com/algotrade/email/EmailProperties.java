@@ -41,6 +41,7 @@ import jakarta.validation.constraints.NotNull;
  * @param delivery         how long and how often to try
  * @param recheckInterval  how often each provider's login is checked (also at startup)
  * @param templateCacheTtl how long a parsed template is kept before it is read again
+ * @param templateStore    where the templates are: classpath or database
  */
 @Validated
 @ConfigurationProperties(prefix = "algotrade.email")
@@ -52,7 +53,15 @@ public record EmailProperties(
 		@DefaultValue List<@Valid Provider> providers,
 		@DefaultValue @Valid Delivery delivery,
 		@DefaultValue("5m") @NotNull Duration recheckInterval,
-		@DefaultValue("5m") @NotNull Duration templateCacheTtl) {
+		@DefaultValue("5m") @NotNull Duration templateCacheTtl,
+		@DefaultValue("classpath") @NotNull TemplateStore templateStore) {
+
+	public enum TemplateStore {
+		/** {@code classpath:email-templates/}. */
+		CLASSPATH,
+		/** The service's {@code email_templates} table, edited by admins ({@code template.store}). */
+		DATABASE
+	}
 
 	public enum Mode {
 		SMTP,

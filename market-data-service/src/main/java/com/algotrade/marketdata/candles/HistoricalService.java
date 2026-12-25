@@ -18,11 +18,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.instruments.InstrumentIndex;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.KiteHttp;
 import com.algotrade.marketdata.kite.MarketDataException;
 import com.algotrade.marketdata.kite.RateGate;
+import com.algotrade.marketdata.port.CandleHistory;
+import com.algotrade.marketdata.port.InstrumentCatalog;
 import com.algotrade.marketdata.ticker.Subscriptions;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Numbers;
@@ -42,20 +43,16 @@ import tools.jackson.databind.JsonNode;
  * </ul>
  * Futures can be read as Kite's continuous series. Open interest comes with every derivative.
  */
-public class HistoricalService {
+public class HistoricalService implements CandleHistory {
 
 	private static final DateTimeFormatter KITE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssZ");
 	private static final DateTimeFormatter REQUEST_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-
-	/** A read's answer. @param live whether live ticks are folded into today's candles */
-	public record Candles(String broker, String instrument, String interval, boolean continuous, List<Candle> candles,
-			boolean live) {}
 
 	private record Today(Instant fetchedAt, List<Candle> candles) {}
 
 	private final KiteAccess kite;
 	private final KiteHttp http;
-	private final InstrumentIndex index;
+	private final InstrumentCatalog index;
 	private final CandleStore store;
 	private final LiveCandles live;
 	private final TickBook book;
@@ -65,7 +62,7 @@ public class HistoricalService {
 	private final Clock clock;
 	private final Map<String, Today> today = new ConcurrentHashMap<>();
 
-	public HistoricalService(KiteAccess kite, KiteHttp http, InstrumentIndex index, CandleStore store, LiveCandles live,
+	public HistoricalService(KiteAccess kite, KiteHttp http, InstrumentCatalog index, CandleStore store, LiveCandles live,
 			TickBook book, Subscriptions subscriptions, RateGate gate, MarketDataProperties.History settings, Clock clock) {
 		this.kite = kite;
 		this.http = http;
@@ -79,11 +76,7 @@ public class HistoricalService {
 		this.clock = clock;
 	}
 
-	/**
-	 * Candles starting in [from, to) (IST), oldest first; {@code to} null or later than now: up to now.
-	 *
-	 * @throws MarketDataException INVALID for a bad range, NOT_FOUND for an unknown instrument
-	 */
+	@Override
 	public Candles candles(long userId, String name, Interval interval, LocalDateTime from, LocalDateTime to,
 			boolean continuous) {
 		Instrument instrument = index.require(userId, name);

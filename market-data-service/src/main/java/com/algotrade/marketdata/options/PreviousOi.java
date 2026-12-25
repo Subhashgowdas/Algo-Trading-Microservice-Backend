@@ -19,6 +19,7 @@ import com.algotrade.marketdata.candles.Candle;
 import com.algotrade.marketdata.candles.HistoricalService;
 import com.algotrade.marketdata.candles.Interval;
 import com.algotrade.marketdata.kite.MarketDataException;
+import com.algotrade.marketdata.port.CandleHistory;
 
 /**
  * Each contract's open interest at the last close, so a chain can show the day's OI change. Kite's ticks and
@@ -38,7 +39,7 @@ public class PreviousOi {
 	static final Duration RETRY_AFTER = Duration.ofMinutes(1);
 	private static final long NONE = -1;
 
-	private final HistoricalService history;
+	private final CandleHistory history;
 	private final Executor worker;
 	private final Clock clock;
 	private final Map<String, Long> known = new ConcurrentHashMap<>();
@@ -47,7 +48,7 @@ public class PreviousOi {
 	private volatile LocalDate day;
 
 	/** @param worker runs the reads one after another (a single thread: the historical API allows 3 a second) */
-	public PreviousOi(HistoricalService history, Executor worker, Clock clock) {
+	public PreviousOi(CandleHistory history, Executor worker, Clock clock) {
 		this.history = history;
 		this.worker = worker;
 		this.clock = clock;

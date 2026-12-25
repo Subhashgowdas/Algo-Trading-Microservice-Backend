@@ -2,37 +2,28 @@ package com.algotrade.orderservice.trading;
 
 import org.springframework.http.HttpStatus;
 
-import lombok.Getter;
-
 /** A refused trading request, with the status and the stable code the client sees. */
-@Getter
 public class TradingException extends RuntimeException {
 
 	private static final long serialVersionUID = 1L;
 
-	private final HttpStatus status;
-	private final String code;
+	private final TradingError error;
 
-	private TradingException(HttpStatus status, String code, String message) {
+	public TradingException(TradingError error, String message) {
 		super(message);
-		this.status = status;
-		this.code = code;
+		this.error = error;
 	}
 
-	public static TradingException notFound(String code, String message) {
-		return new TradingException(HttpStatus.NOT_FOUND, code, message);
+	public TradingError getError() {
+		return error;
 	}
 
-	public static TradingException invalid(String code, String message) {
-		return new TradingException(HttpStatus.BAD_REQUEST, code, message);
+	public HttpStatus getStatus() {
+		return error.status();
 	}
 
-	public static TradingException conflict(String code, String message) {
-		return new TradingException(HttpStatus.CONFLICT, code, message);
-	}
-
-	/** Fail closed: something an order needs cannot be read right now; nothing was placed. */
-	public static TradingException unavailable(String code, String message) {
-		return new TradingException(HttpStatus.SERVICE_UNAVAILABLE, code, message);
+	/** The code the client sees, e.g. PLAN_NOT_FOUND. */
+	public String getCode() {
+		return error.name();
 	}
 }

@@ -16,11 +16,11 @@ import org.junit.jupiter.api.Test;
 
 import com.algotrade.marketdata.TestClock;
 import com.algotrade.marketdata.kite.KiteAccess;
-import com.algotrade.marketdata.kite.KiteSession;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Packets;
 import com.algotrade.marketdata.ticks.Tick;
 import com.algotrade.marketdata.ticks.TickBook;
+import com.algotrade.security.brokersession.BrokerSession;
 
 /** Ticker sockets follow what is watched: opened, subscribed, re-moded, unsubscribed, reopened, closed. */
 class KiteTickerTest {
@@ -31,7 +31,7 @@ class KiteTickerTest {
 	final List<Tick> heard = new CopyOnWriteArrayList<>();
 	final List<FakeSocket> sockets = new ArrayList<>();
 	final List<URI> uris = new ArrayList<>();
-	final AtomicReference<Optional<KiteSession>> session = new AtomicReference<>(Optional.of(new KiteSession("k", "t0k3n")));
+	final AtomicReference<Optional<BrokerSession>> session = new AtomicReference<>(Optional.of(new BrokerSession("k", "t0k3n")));
 	final KiteTicker ticker = new KiteTicker(new KiteAccess(true, userId -> session.get()), subs, book, List.of(heard::add),
 			URI.create("wss://ws.kite.test"), 3, Duration.ofSeconds(10), clock, (uri, listener) -> {
 				uris.add(uri);
@@ -118,7 +118,7 @@ class KiteTickerTest {
 		String id = subs.open(7, Map.of(1L, Mode.QUOTE));
 		ticker.tick();
 		assertThat(sockets).isEmpty();
-		session.set(Optional.of(new KiteSession("k", "t")));
+		session.set(Optional.of(new BrokerSession("k", "t")));
 		clock.advance(Duration.ofSeconds(3));
 		ticker.tick();
 		assertThat(sockets).hasSize(1);

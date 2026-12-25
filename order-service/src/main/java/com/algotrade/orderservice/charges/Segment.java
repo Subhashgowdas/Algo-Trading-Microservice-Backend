@@ -2,7 +2,8 @@ package com.algotrade.orderservice.charges;
 
 import java.util.Locale;
 
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.instruments.Exchange;
 
 /**
  * What a fill is charged as. Equity is delivery or intraday by its product (MIS: intraday);
@@ -26,12 +27,15 @@ public enum Segment {
 		String symbol = instrument.substring(colon + 1).toUpperCase(Locale.ROOT);
 		boolean future = symbol.endsWith("FUT");
 		boolean option = symbol.endsWith("CE") || symbol.endsWith("PE");
-		return switch (exchange) {
-			case "NSE", "BSE" -> product == Product.MIS ? EQ_INTRADAY : EQ_DELIVERY;
-			case "NFO", "BFO" -> future ? FUT : option ? OPT : null;
-			case "CDS", "BCD" -> future ? CUR_FUT : option ? CUR_OPT : null;
-			case "MCX" -> future ? COM_FUT : option ? COM_OPT : null;
-			default -> null;
+		Exchange.Kind kind = Exchange.find(exchange).map(Exchange::kind).orElse(null);
+		if (kind == null) {
+			return null;
+		}
+		return switch (kind) {
+			case EQUITY -> product == Product.MIS ? EQ_INTRADAY : EQ_DELIVERY;
+			case DERIVATIVE -> future ? FUT : option ? OPT : null;
+			case CURRENCY -> future ? CUR_FUT : option ? CUR_OPT : null;
+			case COMMODITY -> future ? COM_FUT : option ? COM_OPT : null;
 		};
 	}
 

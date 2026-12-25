@@ -11,11 +11,12 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.orderservice.broker.OrderRequest;
+import com.algotrade.orderservice.broker.model.OrderRequest;
 import com.algotrade.orderservice.charges.ChargeAdjustment;
 import com.algotrade.orderservice.charges.ChargesService;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.trading.BrokerOrder;
 import com.algotrade.orderservice.trading.OrderRole;
 import com.algotrade.orderservice.trading.OrderSide;
 import com.algotrade.orderservice.trading.OrderType;

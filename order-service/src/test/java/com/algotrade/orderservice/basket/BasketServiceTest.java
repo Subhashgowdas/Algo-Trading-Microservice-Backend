@@ -35,17 +35,22 @@ import com.algotrade.orderservice.basket.BasketDtos.ItemBody;
 import com.algotrade.orderservice.basket.BasketDtos.ItemEntry;
 import com.algotrade.orderservice.basket.BasketDtos.Outcome;
 import com.algotrade.orderservice.basket.BasketDtos.PlaceView;
-import com.algotrade.orderservice.broker.BasketMargin;
-import com.algotrade.orderservice.broker.BrokerAdapter;
-import com.algotrade.orderservice.broker.Brokers;
-import com.algotrade.orderservice.broker.MarginOrder;
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.port.BrokerPrices;
+import com.algotrade.orderservice.broker.model.BasketMargin;
+import com.algotrade.orderservice.broker.model.EntryChoices;
+import com.algotrade.orderservice.broker.model.MarginOrder;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.Validity;
+import com.algotrade.orderservice.broker.model.Variety;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Layer;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.paper.PaperProperties;
+import com.algotrade.orderservice.support.TestBrokers;
 import com.algotrade.orderservice.trading.OrderRole;
 import com.algotrade.orderservice.trading.OrderSide;
 import com.algotrade.orderservice.trading.OrderStatus;
@@ -55,8 +60,11 @@ import com.algotrade.orderservice.trading.TradePlan;
 import com.algotrade.orderservice.trading.TradePlanRepository;
 import com.algotrade.orderservice.trading.TradingDtos.OrderView;
 import com.algotrade.orderservice.trading.TradingDtos.PlanView;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
-import com.algotrade.orderservice.trading.TradingService;
+import com.algotrade.orderservice.trading.BrokerSides;
+import com.algotrade.orderservice.trading.PlanService;
+import com.algotrade.orderservice.trading.PortfolioService;
 
 /**
  * Baskets: saved whole, checked item by item with the margin priced together, and placed in order,
@@ -68,7 +76,8 @@ class BasketServiceTest {
 	static final Set<String> ROLES = Set.of("ROLE_TRADER");
 	static final Instant NOW = Instant.parse("2026-12-22T05:00:00Z");
 
-	final TradingService trading = mock(TradingService.class);
+	final PlanService trading = mock(PlanService.class);
+	final PortfolioService portfolio = mock(PortfolioService.class);
 	final BasketRepository repo = mock(BasketRepository.class);
 	final TradePlanRepository plans = mock(TradePlanRepository.class);
 	final List<Basket> saved = new ArrayList<>();
@@ -79,10 +88,6 @@ class BasketServiceTest {
 	void setUp() {
 		PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
 		when(tx.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
-		BrokerAdapter paper = mock(BrokerAdapter.class);
-		when(paper.code()).thenReturn("PAPER");
-		BrokerAdapter zerodha = mock(BrokerAdapter.class);
-		when(zerodha.code()).thenReturn("ZERODHA");
 		when(repo.save(any(Basket.class))).thenAnswer(call -> store(call.getArgument(0)));
 		when(repo.saveAndFlush(any(Basket.class))).thenAnswer(call -> store(call.getArgument(0)));
 		when(repo.findByIdAndUserId(anyLong(), eq(USER))).thenAnswer(call -> saved.stream()
@@ -90,14 +95,15 @@ class BasketServiceTest {
 		when(repo.findByUserIdOrderByName(USER)).thenAnswer(call -> List.copyOf(saved));
 		when(repo.countByUserId(USER)).thenAnswer(call -> (long) saved.size());
 		when(plans.findByUserIdAndClientKey(anyLong(), anyString())).thenReturn(Optional.empty());
-		when(trading.brokerFor(any())).thenCallRealMethod(); // no side bound here: any broker, upper-cased
-		when(trading.resolved(any())).thenAnswer(call -> {
+		when(trading.resolve(any())).thenAnswer(call -> {
 			PlanRequest r = call.getArgument(0);
-			return r.with(new com.algotrade.orderservice.broker.EntryChoices(Product.MIS,
-					com.algotrade.orderservice.broker.Variety.REGULAR, com.algotrade.orderservice.broker.Validity.DAY,
+			return r.with(new com.algotrade.orderservice.broker.model.EntryChoices(Product.MIS,
+					com.algotrade.orderservice.broker.model.Variety.REGULAR, com.algotrade.orderservice.broker.model.Validity.DAY,
 					null, null));
 		});
-		service = new BasketService(repo, plans, trading, new Brokers(List.of(paper, zerodha)),
+		service = new BasketService(repo, plans, trading, portfolio, new BrokerSides(TestBrokers.registry(
+				TestBrokers.paper(new PaperProperties(BigDecimal.ONE, null, null), mock(PaperPrices.class)),
+				TestBrokers.live("ZERODHA", mock(BrokerPrices.class)))),
 				Clock.fixed(NOW, ZoneId.of("Asia/Kolkata")), tx);
 	}
 
@@ -190,7 +196,7 @@ class BasketServiceTest {
 	void anItemThatCannotBeDecidedStopsThePlacing() {
 		long id = basket("PAPER", item("NSE:INFY", Side.LONG, "1500"), item("NSE:TCS", Side.SHORT, "3000"));
 		when(trading.submit(eq(USER), eq(ROLES), any(), anyString()))
-				.thenThrow(TradingException.conflict("KILL_SWITCH", "The kill switch is on."));
+				.thenThrow(new TradingException(TradingError.KILL_SWITCH, "The kill switch is on."));
 
 		PlaceView view = service.place(USER, ROLES, id, "run-key-3");
 
@@ -206,7 +212,7 @@ class BasketServiceTest {
 		when(open.getId()).thenReturn(1L);
 		when(open.getStatus()).thenReturn(PlanStatus.OPEN);
 		when(plans.findAllById(any())).thenReturn(List.of(open));
-		when(trading.plan(USER, 1L)).thenReturn(plan(1, PlanStatus.OPEN, List.of()));
+		when(portfolio.plan(USER, 1L)).thenReturn(plan(1, PlanStatus.OPEN, List.of()));
 		when(trading.submit(eq(USER), eq(ROLES), any(), anyString())).thenReturn(plan(2, PlanStatus.OPEN, List.of()));
 
 		PlaceView view = service.place(USER, ROLES, id, "run-key-4");
@@ -266,9 +272,9 @@ class BasketServiceTest {
 	void anUnreadableMarginOrAnUncheckableItemSaysWhy() {
 		long id = basket("ZERODHA", item("NSE:INFY", Side.LONG, "1500"), item("NSE:TCS", Side.SHORT, "3000"));
 		when(trading.check(eq(USER), eq(ROLES), any())).thenReturn(approved(10, "1500"))
-				.thenThrow(TradingException.invalid("NOT_SUPPORTED_BY_BROKER", "Zerodha would refuse it."));
+				.thenThrow(new TradingException(TradingError.NOT_SUPPORTED_BY_BROKER, "Zerodha would refuse it."));
 		when(trading.basketMargin(eq(USER), eq("ZERODHA"), any()))
-				.thenThrow(TradingException.conflict("BROKER_LOGIN_REQUIRED", "Log in to Zerodha."));
+				.thenThrow(new TradingException(TradingError.BROKER_LOGIN_REQUIRED, "Log in to Zerodha."));
 
 		CheckView view = service.check(USER, ROLES, id);
 

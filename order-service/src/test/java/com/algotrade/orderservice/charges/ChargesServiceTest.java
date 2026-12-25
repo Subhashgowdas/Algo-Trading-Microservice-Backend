@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -22,12 +21,20 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.BeanUtils;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.charges.ChargesService.Recorded;
 import com.algotrade.orderservice.config.TradingProperties;
-import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.broker.BrokerRegistry;
+import com.algotrade.orderservice.support.TestBrokers;
 import com.algotrade.orderservice.support.MutableClock;
+import com.algotrade.orderservice.discipline.Decision;
+import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.trading.BrokerOrder;
+import com.algotrade.orderservice.trading.InstrumentSnapshot;
+import com.algotrade.orderservice.trading.SettlementType;
+import com.algotrade.orderservice.broker.model.SettlementPrice;
+import com.algotrade.orderservice.trading.TradePlan;
 import com.algotrade.orderservice.trading.OrderSide;
 
 /** The charges engine over in-memory tables: segments, rates, DP, and same-day delivery netting. */
@@ -35,9 +42,12 @@ class ChargesServiceTest {
 
 	private final MutableClock clock = new MutableClock(Instant.parse("2026-12-23T05:00:00Z"), ZoneId.of("Asia/Kolkata"));
 	private final ChargeRateRepository rates = mock(ChargeRateRepository.class);
+	private final List<ChargeRate> table = new ArrayList<>();
+	private final ChargeRateBook book = new ChargeRateBook(rates, clock);
 	private final FillChargeRepository fillRepo = mock(FillChargeRepository.class);
 	private final ChargeAdjustmentRepository adjustmentRepo = mock(ChargeAdjustmentRepository.class);
-	private final PaperPrices paper = mock(PaperPrices.class);
+	private final ExpirySettlementRepository settlementRepo = mock(ExpirySettlementRepository.class);
+	private final BrokerRegistry brokers = TestBrokers.registry(TestBrokers.paper("ZERODHA"));
 	private final List<FillCharge> fills = new ArrayList<>();
 	private final List<ChargeAdjustment> adjustments = new ArrayList<>();
 	private final AtomicLong ids = new AtomicLong();
@@ -45,7 +55,6 @@ class ChargesServiceTest {
 
 	@BeforeEach
 	void setUp() {
-		when(paper.feedCode()).thenReturn("ZERODHA");
 		when(fillRepo.findByOrderId(anyLong()))
 				.thenAnswer(call -> fills.stream().filter(f -> f.getOrderId() == (long) call.getArgument(0)).findFirst());
 		when(fillRepo.save(any(FillCharge.class))).thenAnswer(call -> saved(fills, call.getArgument(0)));
@@ -61,15 +70,15 @@ class ChargesServiceTest {
 			Collection<?> of = call.getArgument(0);
 			return adjustments.stream().filter(a -> of.contains(a.getOrderId())).toList();
 		});
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(anyString(),
-				any(), any())).thenReturn(List.of());
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.EQ_INTRADAY), any())).thenReturn(Rates.intraday());
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.EQ_DELIVERY), any())).thenReturn(Rates.delivery());
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.OPT), any())).thenReturn(Rates.options());
-		service = new ChargesService(rates, fillRepo, adjustmentRepo, paper, new TradingProperties(ZoneId.of("Asia/Kolkata")),
+		table.addAll(Rates.intraday());
+		table.addAll(Rates.delivery());
+		table.addAll(Rates.options());
+		when(rates.findAll()).thenAnswer(call -> List.copyOf(table));
+		service = service(brokers);
+	}
+
+	ChargesService service(BrokerRegistry brokers) {
+		return new ChargesService(book, fillRepo, adjustmentRepo, settlementRepo, brokers, new TradingProperties(ZoneId.of("Asia/Kolkata")),
 				clock);
 	}
 
@@ -148,7 +157,7 @@ class ChargesServiceTest {
 	@Test
 	void anUnknownSegmentOrNoFeedBrokerIsNotRecorded() {
 		assertThat(service.record(filled("ZERODHA", "XYZ:INFY", Product.CNC, OrderSide.BUY, 1, "10")).total()).isNull();
-		when(paper.feedCode()).thenReturn(null);
+		service = service(TestBrokers.registry(TestBrokers.paper(null)));
 		BrokerOrder o = filled("PAPER", "NSE:INFY", Product.MIS, OrderSide.BUY, 1, "10");
 		assertThat(service.record(o).total()).isNull();
 		assertThat(fillOf(o).getNote()).contains("no price feed broker");
@@ -312,11 +321,11 @@ class ChargesServiceTest {
 	@Test
 	void anUnrecordedEarlierFillGetsAnUnrecordedCorrection() {
 		BrokerOrder unpriced = filled("PAPER", "NSE:INFY", Product.CNC, OrderSide.BUY, 10, "1000");
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.EQ_DELIVERY), any())).thenReturn(List.of());
+		table.removeIf(r -> r.getSegment() == Segment.EQ_DELIVERY);
+		book.changed();
 		service.record(unpriced); // no delivery rates then: not recorded
-		when(rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(eq("ZERODHA"),
-				eq(Segment.EQ_DELIVERY), any())).thenReturn(Rates.delivery());
+		table.addAll(Rates.delivery());
+		book.changed();
 
 		Recorded s = sell(10, "1010");
 
@@ -326,5 +335,185 @@ class ChargesServiceTest {
 			assertThat(a.getTotal()).isNull();
 			assertThat(a.getQuantity()).isEqualTo(10);
 		});
+	}
+
+	// ---------------------------------------------------------------- settled at expiry
+
+	private final List<ExpirySettlement> settled = new ArrayList<>();
+
+	/** An open plan of 75 on {@code instrument}, filled at {@code entry}. */
+	private TradePlan openPlan(String instrument, com.algotrade.orderservice.discipline.Side side, String entry) {
+		when(settlementRepo.findByPlanId(anyLong())).thenAnswer(call -> settled.stream()
+				.filter(e -> e.getPlanId() == (long) call.getArgument(0)).findFirst());
+		when(settlementRepo.save(any(ExpirySettlement.class))).thenAnswer(call -> saved(settled, call.getArgument(0)));
+		TradePlan plan = TradePlan.decided(7, new PlanRequest("PAPER", instrument, side, EntryType.MARKET, null,
+				new BigDecimal("1"), new BigDecimal("1000000"), 75), new Decision(true, 75, new BigDecimal(entry),
+						BigDecimal.ONE, List.of()), clock.instant());
+		ReflectionTestUtils.setField(plan, "id", ids.incrementAndGet());
+		plan.entryFilled(new BigDecimal(entry), clock.instant());
+		return plan;
+	}
+
+	static final java.time.LocalDate EXPIRY = java.time.LocalDate.parse("2026-12-23");
+	static final java.time.Instant TAKEN = java.time.Instant.parse("2026-12-20T04:00:00Z");
+
+	/** A NIFTY option as the plan kept it: cash-settled on the index. */
+	private static InstrumentSnapshot option(String strike, String type) {
+		return new InstrumentSnapshot("ZERODHA", TAKEN, "NIFTY", type, EXPIRY, new BigDecimal(strike), 75, SettlementType.CASH,
+				"NSE:NIFTY 50");
+	}
+
+	private static InstrumentSnapshot future(String underlying, SettlementType type, String spot) {
+		return new InstrumentSnapshot("ZERODHA", TAKEN, underlying, "FUT", EXPIRY, null, 75, type, spot);
+	}
+
+	private static SettlementPrice close(String spot, String price) {
+		return new SettlementPrice(spot, new BigDecimal(price), true, "Kite day close of " + spot + " on 2026-12-23");
+	}
+
+	private static SettlementPrice typed(String price) {
+		return SettlementPrice.typed(new BigDecimal(price));
+	}
+
+	private void exerciseRates() {
+		table.add(Rates.rate(Segment.OPT_EXERCISE, "*", ChargeRate.Component.STT, ChargeRate.Side.BUY, "0.15", "0", null,
+				false, Rates.FROM));
+		book.changed();
+	}
+
+	@Test
+	void anIndexOptionBoughtAndExercisedPaysSttOnItsIntrinsicValue() {
+		exerciseRates();
+		TradePlan plan = openPlan("NFO:NIFTY26D2324100CE", com.algotrade.orderservice.discipline.Side.LONG, "100");
+
+		ChargesService.Settled s = service.settle(plan, option("24100", "CE"), close("NSE:NIFTY 50", "24187.35"),
+				SettlementType.CASH, new BigDecimal("87.35"), new BigDecimal("-948.75"), false);
+
+		assertThat(s.outcome()).isEqualTo(ExpirySettlement.Outcome.EXERCISED);
+		assertThat(s.total()).isEqualByComparingTo("9.83"); // 0.15% of 87.35 x 75 = 6,551.25
+		assertThat(settled).singleElement().satisfies(e -> {
+			assertThat(e.isRecorded()).isTrue();
+			assertThat(e.getTurnover()).isEqualByComparingTo("6551.25");
+			assertThat(e.getStt()).isEqualByComparingTo("9.83");
+			assertThat(e.getRatesBroker()).isEqualTo("ZERODHA"); // paper is charged as its feed would be
+			assertThat(e.getSpot()).isEqualTo("NSE:NIFTY 50");
+			assertThat(e.getSettlePrice()).isEqualByComparingTo("24187.35");
+		});
+	}
+
+	@Test
+	void theAuditKeepsTheSnapshotThePriceAndWhereItCameFrom() {
+		TradePlan plan = openPlan("NFO:NIFTY26D2324100CE", com.algotrade.orderservice.discipline.Side.LONG, "100");
+
+		service.settle(plan, option("24100", "CE"), close("NSE:NIFTY 50", "24187.35"), SettlementType.CASH,
+				new BigDecimal("87.35"), new BigDecimal("-948.75"), false);
+
+		assertThat(settled).singleElement().satisfies(e -> {
+			assertThat(e.getUnderlying()).isEqualTo("NIFTY");
+			assertThat(e.getInstrumentType()).isEqualTo("CE");
+			assertThat(e.getExpiry()).isEqualTo(EXPIRY);
+			assertThat(e.getStrike()).isEqualByComparingTo("24100");
+			assertThat(e.getSettlementType()).isEqualTo(SettlementType.CASH);
+			assertThat(e.getSnapshotBroker()).isEqualTo("ZERODHA");
+			assertThat(e.getSnapshotAt()).isEqualTo(TAKEN);
+			assertThat(e.isVerified()).isTrue();
+			assertThat(e.getPriceSource()).isEqualTo("Kite day close of NSE:NIFTY 50 on 2026-12-23");
+			assertThat(e.getEntryPrice()).isEqualByComparingTo("100");
+			assertThat(e.getValue()).isEqualByComparingTo("87.35");
+			assertThat(e.getRealizedPnl()).isEqualByComparingTo("-948.75");
+		});
+		assertThat(ExpirySettlementView.of(settled.get(0)).priceSource()).contains("Kite day close");
+	}
+
+	@Test
+	void aSettlementIsChargedOnce() {
+		exerciseRates();
+		TradePlan plan = openPlan("NFO:NIFTY26D2324100CE", com.algotrade.orderservice.discipline.Side.LONG, "100");
+		service.settle(plan, option("24100", "CE"), typed("24187.35"), SettlementType.CASH, new BigDecimal("87.35"),
+				new BigDecimal("-948.75"), true);
+
+		ChargesService.Settled again = service.settle(plan, option("24100", "CE"), typed("24187.35"), SettlementType.CASH,
+				new BigDecimal("87.35"), new BigDecimal("-948.75"), true);
+
+		assertThat(again.total()).isEqualByComparingTo("9.83");
+		assertThat(settled).hasSize(1);
+		assertThat(settled.get(0).isManual()).isTrue();
+		assertThat(settled.get(0).isVerified()).isFalse();
+		assertThat(settled.get(0).getSpot()).isNull();
+		assertThat(settled.get(0).getPriceSource()).isEqualTo("typed by the trader");
+	}
+
+	@Test
+	void worthlessAssignedAndCashSettledFuturesPayNothingMore() {
+		exerciseRates();
+		var worthless = service.settle(openPlan("NFO:NIFTY26D2324300CE", com.algotrade.orderservice.discipline.Side.LONG, "40"),
+				option("24300", "CE"), close("NSE:NIFTY 50", "24187.35"), SettlementType.CASH, BigDecimal.ZERO,
+				new BigDecimal("-3000"), false);
+		var assigned = service.settle(openPlan("NFO:NIFTY26D2324100CE", com.algotrade.orderservice.discipline.Side.SHORT, "100"),
+				option("24100", "CE"), close("NSE:NIFTY 50", "24187.35"), SettlementType.CASH, new BigDecimal("87.35"),
+				new BigDecimal("948.75"), false);
+		var future = service.settle(openPlan("NFO:NIFTY26DECFUT", com.algotrade.orderservice.discipline.Side.LONG, "24000"),
+				future("NIFTY", SettlementType.CASH, "NSE:NIFTY 50"), close("NSE:NIFTY 50", "24187.35"), SettlementType.CASH,
+				new BigDecimal("24187.35"), new BigDecimal("14051.25"), false);
+
+		assertThat(List.of(worthless.outcome(), assigned.outcome(), future.outcome())).containsExactly(
+				ExpirySettlement.Outcome.WORTHLESS, ExpirySettlement.Outcome.ASSIGNED, ExpirySettlement.Outcome.SETTLED);
+		assertThat(List.of(worthless.total(), assigned.total(), future.total()))
+				.allSatisfy(t -> assertThat(t).isEqualByComparingTo("0"));
+		assertThat(settled).allMatch(ExpirySettlement::isRecorded);
+	}
+
+	@Test
+	void sharesDeliveredAndCommoditySettlementsAreNotGuessed() {
+		var delivered = service.settle(openPlan("NFO:INFY26DEC1500CE", com.algotrade.orderservice.discipline.Side.LONG, "20"),
+				new InstrumentSnapshot("ZERODHA", TAKEN, "INFY", "CE", EXPIRY, new BigDecimal("1500"), 400,
+						SettlementType.PHYSICAL, "NSE:INFY"),
+				close("NSE:INFY", "1512.40"), SettlementType.PHYSICAL, new BigDecimal("12.40"), new BigDecimal("-570"), false);
+		var crude = service.settle(openPlan("MCX:CRUDEOIL26DECFUT", com.algotrade.orderservice.discipline.Side.LONG, "6000"),
+				future("CRUDEOIL", null, null), typed("6100"), null, new BigDecimal("6100"), new BigDecimal("7500"), true);
+
+		assertThat(delivered.outcome()).isEqualTo(ExpirySettlement.Outcome.DELIVERED);
+		assertThat(delivered.total()).isNull();
+		assertThat(delivered.note()).contains("delivery charges");
+		assertThat(crude.outcome()).isEqualTo(ExpirySettlement.Outcome.SETTLED);
+		assertThat(crude.total()).isNull();
+		assertThat(crude.note()).contains("MCX");
+		assertThat(settled.get(1).getSettlementType()).isNull();
+	}
+
+	@Test
+	void deliveriesSayWhichWayTheSharesWentAndAtWhatPrice() {
+		var long_ = com.algotrade.orderservice.discipline.Side.LONG;
+		var short_ = com.algotrade.orderservice.discipline.Side.SHORT;
+		when(settlementRepo.findByUserIdAndOutcomeOrderByIdDesc(7L, ExpirySettlement.Outcome.DELIVERED)).thenAnswer(call -> settled);
+		deliver("NFO:INFY26DEC1500CE", long_, "CE");
+		deliver("NFO:INFY26DEC1500CE", short_, "CE");
+		deliver("NFO:INFY26DEC1500PE", long_, "PE");
+		deliver("NFO:INFY26DEC1500PE", short_, "PE");
+		deliver("NFO:INFY26DECFUT", long_, "FUT");
+
+		assertThat(service.deliveries(7)).extracting(DeliveryView::received).containsExactly(true, false, false, true, true);
+		DeliveryView option = service.deliveries(7).getFirst();
+		assertThat(option.underlying()).isEqualTo("INFY");
+		assertThat(option.price()).isEqualByComparingTo("1500");
+		assertThat(option.value()).isEqualByComparingTo(option.shares().multiply(new BigDecimal("1500")));
+		assertThat(service.deliveries(7).getLast().price()).isEqualByComparingTo("1512.40");
+	}
+
+	private void deliver(String contract, com.algotrade.orderservice.discipline.Side side, String type) {
+		service.settle(openPlan(contract, side, "20"), new InstrumentSnapshot("ZERODHA", TAKEN, "INFY", type, EXPIRY,
+				new BigDecimal("1500"), 400, SettlementType.PHYSICAL, "NSE:INFY"), close("NSE:INFY", "1512.40"),
+				SettlementType.PHYSICAL, new BigDecimal("12.40"), BigDecimal.ZERO, false);
+	}
+
+	@Test
+	void anExerciseNoRateCoversIsNotRecorded() {
+		var s = service.settle(openPlan("NFO:NIFTY26D2324100CE", com.algotrade.orderservice.discipline.Side.LONG, "100"),
+				option("24100", "CE"), close("NSE:NIFTY 50", "24187.35"), SettlementType.CASH, new BigDecimal("87.35"),
+				new BigDecimal("-948.75"), false);
+
+		assertThat(s.outcome()).isEqualTo(ExpirySettlement.Outcome.EXERCISED);
+		assertThat(s.total()).isNull();
+		assertThat(s.note()).contains("OPT_EXERCISE");
 	}
 }

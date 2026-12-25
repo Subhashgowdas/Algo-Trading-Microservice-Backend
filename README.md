@@ -5,11 +5,13 @@ Spring Boot 4 / Java 25 microservices. This page takes a fresh checkout to a run
 | Module | What it is | Port |
 | --- | --- | --- |
 | `auth-service` | Users, login, registration, access and refresh tokens; publishes its token keys | 8081 |
-| `broker-service` | Broker accounts (Zerodha), encrypted broker credentials, orders and market data | 8082 |
-| `order-service` | Trading settings (the admin's rules per role and each trader's own rules), the discipline engine ("no plan, no order"), the order manager (broker-neutral order lifecycle, never-resend recovery, kill switches, a replayable journal) and the paper broker; live brokers come next | 8083 |
-| `market-data-service` | Zerodha (Kite Connect) market data: live quotes over Kite's ticker, streamed to the browser (SSE), candles (history kept in its own database, today built from ticks), the option chain with IV and Greeks | 8084 |
-| `algotrade-security-starter` | Shared library: token checks, ProblemDetail errors, request ids, CORS | – |
-| `algotrade-email-starter` | Shared library: email with provider failover (Gmail, Brevo, SES), templates, health (`algotrade.email.*`) | – |
+| `broker-service` | Broker accounts and logins (Zerodha): encrypted API keys, the daily login and its session, which the other services read over its internal API | 8082 |
+| `order-service` | Trading settings (the admin's rules per role and each trader's own rules), the discipline engine ("no plan, no order"), the order manager (broker-neutral order lifecycle, never-resend recovery, kill switches, a replayable journal), the paper broker and the Zerodha order adapter (off until live trading starts) | 8083 |
+| `market-data-service` | Zerodha (Kite Connect) market data: live quotes over Kite's ticker, streamed to the browser (SSE), candles (history kept in its own database, today built from ticks), the option chain with IV and Greeks, and the instrument list with its search (also served to order-service) | 8084 |
+| `execution-gateway` | Makes the calls to a broker's order API from the static IP whitelisted there, for order-service only: allowed calls only, paced, never repeated. No database, no state | 8085 |
+| `notification-service` | Emails about trading: each trader's daily and weekly audit and GTT alerts, stored before they are sent; templates admins edit | 8086 |
+| `algotrade-security-starter` | Shared library: token checks, ProblemDetail errors, request ids, CORS, and the service key on internal APIs (`X-Internal-Key`) | – |
+| `algotrade-email-starter` | Shared library: email with provider failover (Gmail, Brevo, SES), templates (on the class path or in the service's database, with an admin API), health (`algotrade.email.*`) | – |
 | `common-cache-infrastructure` | Shared library: Redis cache | – |
 | Frontend (`../Algo-Trading-Microservice-Frontend`, app `apps/web`) | Next.js app with a server-side BFF (pnpm workspace) | 3000 |
 
@@ -50,6 +52,7 @@ psql -h localhost -U postgres -d algotrade_auth_db -f "auth-service/scripts/SQL 
 psql -h localhost -U postgres -d algotrade_auth_db -f "auth-service/scripts/SQL scripts/03_seed_data.sql"
 # the same three for broker-service (algotrade_broker_db) and order-service (algotrade_order_db)
 # market-data-service has 01 and 02 only (algotrade_market_db): no seed data
+# notification-service: 01, 02 and 03 (algotrade_notification_db); execution-gateway has no database
 ```
 
 **A change to a table** (a new column, a new table, a fix) is a new file in the same folder, never an edit to an
@@ -82,6 +85,12 @@ Change files so far (run after 01-03):
 | `order-service/.../17_23-12-26_charges_periods_snapshots.sql` | charges: `public.charge_rates` (the admin's effective-dated rates per broker, segment, exchange, charge and side; seeded with Zerodha's as published on zerodha.com/charges on 23 Dec 2026: check them), `fill_charges` on each side (every fill's brokerage, taxes and fees, saved once), `trade_plans.charges`. Paper: `paper_accounts.slippage_percent`, `paper_orders.market_price`, `paper_periods` (each run of the account; period 1 is made for existing accounts). `daily_snapshots` on each side. Needs SQL 15 and 16 first; restart order-service after it |
 | `order-service/.../18_23-12-26_same_day_delivery_netting.sql` | shares bought and sold the same day (CNC, MTF) charged as intraday: `fill_charges.intraday_quantity` (how much of a fill met the day's opposite fills), `charge_adjustments` on each side (the correction of an earlier fill it met, and DP given back). Needs SQL 17 first; restart order-service after it |
 | `order-service/.../19_23-12-26_contract_specs_and_exercise.sql` | `contract_multipliers` (units per quantity of MCX, CDS and BCD contracts, kept by the admin) and `freeze_limits` (the most one order may hold, per exchange and underlying or `*`), both effective-dated; `trade_plans.multiplier` and `fill_charges.multiplier` on each side (1 for older rows); charge segment `OPT_EXERCISE` seeded with Zerodha's STT on exercised options (0.15% of the intrinsic value: check it on zerodha.com). Needs SQL 17 and 18 first; restart order-service after it |
+| `order-service/.../20_25-12-26_remove_cover_and_auction_orders.sql` | cover (CO) and auction orders are gone (a plan never used them): drops `broker_orders.auction_number`, and a variety is REGULAR, AMO or ICEBERG. Stops without changing anything if either schema still holds such an order |
+| `order-service/.../21_25-12-26_drop_instrument_list.sql` | drops `instruments` and `instrument_lists`: the instrument list moved to market-data-service, which keeps it in memory |
+| `order-service/.../22_25-12-26_expiry_settlement.sql` | futures and options settled at expiry: the instrument snapshot on `trade_plans` on each side (`snapshot_broker`, `snapshot_at`, `underlying`, `instrument_type`, `expiry`, `strike`, `lot_size`, `settlement_type`, `settlement_spot`, taken when the plan is made), exit reason `EXPIRED`, and `expiry_settlements` on each side (how each expired plan settled, for the audit: the snapshot, the price and its source, verified or typed, entry, P&L and charges; once). Needs SQL 21 first; restart order-service after it |
+| `order-service/.../23_25-12-26_append_only_journal.sql` | `order_events` on each side is append-only in the database itself: changing or deleting a line is refused, whoever is logged in. Needs SQL 15; no restart |
+| `auth-service/.../05_25-12-26_email_templates_admin.sql` | `email_templates` gets what admins edit (category, description, plain text, active, version, who changed it) and the permission `notifications:manage`, given to Administrator. Restart auth-service right after it: the old build does not start on the new columns, nor the new one on the old |
+| `broker-service/.../04_25-12-26_broker_metadata_login_only.sql` | `broker_metadata` keeps only what the login needs (base and login URLs, the credential fields): drops `endpoints`, `capabilities`, `dictionary`, `field_rules` and `rate_limits`, which nothing read |
 
 **The first admin.** Sign-up never offers Admin. Register normally, then give that account the role by hand:
 
@@ -116,6 +125,8 @@ cp auth-service/.env.example auth-service/.env
 cp broker-service/.env.example broker-service/.env
 cp order-service/.env.example order-service/.env
 cp market-data-service/.env.example market-data-service/.env
+cp execution-gateway/.env.example execution-gateway/.env
+cp notification-service/.env.example notification-service/.env
 openssl rand -base64 32        # paste into broker-service/.env as CREDENTIALS_ENCRYPTION_KEY
 ```
 
@@ -123,15 +134,20 @@ openssl rand -base64 32        # paste into broker-service/.env as CREDENTIALS_E
 | --- | --- | --- | --- |
 | `AUTH_DB_PASSWORD` | auth | yes | your PostgreSQL password |
 | `JWT_PRIVATE_KEY_PATH` | auth | yes | `file:../.secrets/jwt/private_pkcs8.pem` (from step 2.1) |
-| `EMAIL_PROVIDER` | auth | no (dev: `mock`, prod: `smtp`) | `mock`: codes are logged instead of emailed |
-| `MAIL_USERNAME`, `MAIL_PASSWORD` | auth | only when `EMAIL_PROVIDER=smtp` | Gmail address + Gmail app password |
+| `EMAIL_PROVIDER` | auth, notification | no (dev: `mock`, prod: `smtp`) | `mock`: codes are logged instead of emailed |
+| `MAIL_USERNAME`, `MAIL_PASSWORD` | auth, notification | only when `EMAIL_PROVIDER=smtp` | Gmail address + Gmail app password |
 | `AUTH_COOKIE_SECURE` | auth | no (default `true`) | leave unset; `Secure` cookies also work on `http://localhost` |
 | `BROKER_DB_PASSWORD` | broker | yes | your PostgreSQL password |
 | `ORDER_DB_PASSWORD` | order | yes | your PostgreSQL password |
-| `MARKET_DATA_URL` | order | no | `http://localhost:8084`: Zerodha prices from market-data-service's ticker (needs `INTERNAL_API_KEY`); empty: order-service asks Kite's quote API itself |
+| `MARKET_DATA_URL` | order | no (default `http://localhost:8084`) | where order-service reads Zerodha prices and instrument lists (needs `INTERNAL_API_KEY`); the only source: without it there are no live prices and no instrument search, never a guess |
 | `MARKET_DB_PASSWORD` | market-data | yes | your PostgreSQL password |
 | `ZERODHA_DATA_ENABLED` | market-data | no (default `false`) | `true` once the Kite Connect data subscription is active |
-| `INTERNAL_API_KEY` | broker, order, market-data | only with Zerodha on | the same value in all three (at least 32 characters) |
+| `INTERNAL_API_KEY` | all | with Zerodha on; execution-gateway and notification-service always | the same value in every service (at least 32 characters) |
+| `EXECUTION_GATEWAY_URLS` | order | no (empty: order-service calls the broker itself) | `http://localhost:8085`; two, comma-separated: the active gateway, then its standby |
+| `NOTIFICATION_DB_PASSWORD` | notification | yes | your PostgreSQL password |
+| `NOTIFICATION_PUBLIC_URL` | notification | no (empty: emails have no unsubscribe link) | where the internet reaches it, e.g. `https://api.example.com` |
+| `DAILY_REPORT_AT`, `WEEKLY_REPORT_DAY`, `WEEKLY_REPORT_AT` | notification | no | defaults `07:30`, `SATURDAY`, `08:00` (IST) |
+| `REPORT_SIDES`, `ALERT_SIDES` | notification | no (`LIVE,PAPER`) | `LIVE`: no emails about paper trading |
 | `CREDENTIALS_ENCRYPTION_KEY` | broker | yes | `openssl rand -base64 32`; never change it once credentials are saved |
 | `AUTH_DB_URL`, `BROKER_DB_URL`, `ORDER_DB_URL`, `*_DB_USERNAME` | all | no | defaults: `localhost:5432`, user `postgres` |
 | `REDIS_HOST`, `REDIS_PORT` | auth, broker | no | defaults: `localhost`, `6379` |
@@ -166,9 +182,8 @@ Builds the shared libraries first (installed into `~/.m2`), then the services, w
 scripts/build-all.sh                 # Git Bash;   add --skip-tests for a quick rebuild
 ```
 
-Result: `auth-service/target/auth-service-0.0.1-SNAPSHOT.jar`, `broker-service/target/broker-service-1.0.0-SNAPSHOT.jar`
-and `order-service/target/order-service-1.0.0-SNAPSHOT.jar`.
-After changing `common-cache-infrastructure` or `algotrade-security-starter`, rebuild them before the services.
+Result: `auth-service/target/auth-service-0.0.1-SNAPSHOT.jar` and `<service>/target/<service>-1.0.0-SNAPSHOT.jar` for the others.
+After changing a shared library (`common-cache-infrastructure`, the two starters), rebuild it before the services.
 
 ## 4. Run
 
@@ -179,11 +194,13 @@ cd auth-service   && java -jar target/auth-service-0.0.1-SNAPSHOT.jar     # 1st:
 cd broker-service && java -jar target/broker-service-1.0.0-SNAPSHOT.jar
 cd order-service  && java -jar target/order-service-1.0.0-SNAPSHOT.jar
 cd market-data-service && java -jar target/market-data-service-1.0.0-SNAPSHOT.jar
+cd execution-gateway && java -jar target/execution-gateway-1.0.0-SNAPSHOT.jar          # only for live orders (EXECUTION_GATEWAY_URLS)
+cd notification-service && java -jar target/notification-service-1.0.0-SNAPSHOT.jar    # emails; nothing waits for it
 cd ../Algo-Trading-Microservice-Frontend && pnpm dev                 # http://localhost:3000
 ```
 
 From an IDE, run `AuthServiceApplication` / `BrokerServiceApplication` / `OrderServiceApplication` with the working directory set to the service folder.
-Ready when each returns `{"status":"UP"}`: http://localhost:8081/actuator/health, :8082/actuator/health, :8083/actuator/health and :8084/actuator/health.
+Ready when each returns `{"status":"UP"}`: http://localhost:8081/actuator/health, :8082/actuator/health, :8083, :8084, :8085 and :8086 the same.
 For load balancers and containers: `/actuator/health/liveness` (the process is alive) and `/actuator/health/readiness`
 (also checks the database and Redis; DOWN means: send no traffic).
 
@@ -193,13 +210,15 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
 (`app.brokers.zerodha.enabled: false`); switched on, plans with `"brokerCode":"ZERODHA"` are placed at Zerodha.
 
 - **Instrument list:** the order ticket searches Zerodha's list of everything tradable (`GET /instruments`, about
-  100,000 stocks, futures and options). order-service downloads it with the searching trader's own Zerodha login, in
-  the background, the first time someone searches after 08:30 IST (`app.instruments.fresh-from`), and replaces
-  the whole list in one transaction (a few seconds); the old list answers meanwhile. "Load now" in the search box
-  (`POST /api/instruments/refresh`) loads it at once. A list that arrives broken or with fewer than 1,000 rows is
-  not saved. Without a Zerodha login today the search says so; with Zerodha off there is no list to load.
-  Each broker's list is its own, loaded and kept apart (a load of one never holds up another's): `?broker=ZERODHA`
-  on search, status and refresh; none named, the side your switch is on. Paper searches its price feed's list.
+  100,000 stocks, futures and options). market-data-service owns it: it downloads it with the searching trader's own
+  Zerodha login, in the background, the first time someone searches after 08:30 IST (`fresh-from`), and keeps
+  it in memory, indexed by name, token, underlying and expiry; the old list answers until the new one is in.
+  order-service's `/api/instruments` (search, status, refresh) asks market-data-service's internal API
+  (`/internal/v1/instruments`, with `X-Internal-Key`), so the screens did not change. "Load now" in the search box
+  (`POST /api/instruments/refresh`) loads it at once. A list that arrives broken is not kept. Without a Zerodha
+  login today the search says so; with Zerodha data off, or `MARKET_DATA_URL` or `INTERNAL_API_KEY` not set, there
+  is no list. Each broker's list is its own: `?broker=ZERODHA` on search, status and refresh; none named, the side
+  your switch is on. Paper searches its price feed's list.
   The ticket warns when a price is not on the instrument's tick (e.g. 0.05) or a quantity is not a whole number of
   lots, and does not send such a plan to Zerodha. The engine checks the same on the server for every Zerodha plan,
   against today's list: `LISTED` (on the list and not expired), `TICK_SIZE` (entry, stop and target on the tick) and
@@ -209,10 +228,10 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
   (`{"instrument":"NSE:INFY"}`), `DELETE /api/watchlists/{n}/items?instrument=...`, `PUT /api/watchlists/{n}/order`.
   Prices: `GET /api/market/quotes?i=NSE:INFY&i=NSE:NIFTY 50` (at most 60) and `GET /api/market/indices` (NIFTY 50,
   NIFTY BANK, SENSEX), for one account (`?broker=PAPER` or `ZERODHA`; none named, the side your switch is on):
-  last price and the day's change from Kite's `/quote/ohlc`, all in one request, kept 2 s per user and never asked
-  more than once a second; the page polls every 2 s. A live account shows its own broker's prices only: without a
-  login today, no price and `loginNeeded`, never a paper or another broker's price. When Kite does not answer, the
-  last prices serve for 30 s. What one user's login read is never shown to another user. Indices are named as Kite names them, spaces and all, and are never traded. These need only `broker:read`:
+  last price and the day's change, read from market-data-service in one request (its ticker, so the page's 2 s
+  polling never spends Kite's quote limit), kept 2 s per user; the page polls every 2 s. A live account shows its own broker's prices only: without a
+  login today, no price and `loginNeeded`, never a paper or another broker's price. When market-data-service does not
+  answer, the last prices serve for 30 s. What one user's login read is never shown to another user. Indices are named as Kite names them, spaces and all, and are never traded. These need only `broker:read`:
   they place nothing. Market data does not need the static IP; only placing orders does.
 - **Changing a plan** (`POST /api/trading/plans/{id}/change`, with `clientKey` and the prices that change): a waiting
   entry can change its limit, stop and target; an open position its stop and target. A change may only make the trade
@@ -229,9 +248,13 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
 - **Order updates:** one Kite WebSocket per user while they have an order live at Zerodha, reopened after a drop
   (5 s, doubling to 60 s). The order book is read after every reconnect and every 30 s, so a missed message is
   caught. Run a single order-service instance: Kite allows 3 sockets per API key.
-- **Discipline on live data:** a ZERODHA plan is judged on Kite's last traded price (`/quote/ltp`, kept 1 s:
-  Kite allows one quote request a second) and the funds free at Zerodha (`/user/margins`, the segment's `net`, kept 2 s),
-  never on the paper book or account. Capital, open positions and open risk count per broker; entries, losing streaks,
+- **Discipline on live data:** a ZERODHA plan is judged on its last traded price from market-data-service (kept 1 s;
+  no answer: the plan is not decided, 503, never a stale or made-up price) and the funds free at Zerodha (`/user/margins`, the segment's `net`, kept 2 s),
+  never on the paper book or account. The funds check compares those funds with Zerodha's margin for the entry
+  (`POST /margins/orders`, counting open positions and orders, kept 2 s), not its full value, and an engine-sized plan
+  is sized on it; the plan sets that margin aside. The largest-position rule stays on the full value. No margin
+  answer: a live plan is not decided (503); paper (priced with its feed broker's margin, your own login) counts the
+  full value and says so, except an option sold, whose funds check then fails. Capital, open positions and open risk count per broker; entries, losing streaks,
   cooldowns and re-entry waits count across brokers. `GET /api/trading/status?broker=ZERODHA` shows the limits on Zerodha's funds.
   `GET /api/trading/brokers` lists where plans can go on the side you are working on: `PAPER` on paper, each live
   broker switched on here in live; the trading screen offers exactly these.
@@ -247,8 +270,8 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
   `/api/trading/mode` work across both sides.
 - **Broker isolation:** a Zerodha account uses only Zerodha data, end to end: its prices, funds, positions,
   holdings, instrument list and margins come from Zerodha with your own login, and nothing else stands in. Paper code
-  and each broker's code reach each other only through the broker-neutral interfaces; `BrokerIsolationStructureTest`
-  fails the build if code crosses that line or wires a broker in by its code.
+  and each broker's code reach each other only through the broker-neutral interfaces; `BrokerIsolationTest`
+  (ArchUnit plus a source scan) fails the build if code crosses that line or wires a broker in by its code.
 - **Paper on live prices:** paper trades on the market's real prices, read from `app.paper.price-feed` (Zerodha)
   with each trader's own login; open paper orders are checked against them every 2 s (`app.paper.feed-every`) and
   fill on their own. Not logged in: the screen says so (`loginNeeded`), and a typed price
@@ -292,8 +315,9 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
   multiplier for a position than its plan was decided with.
 - **Charge rates:** brokers publish no rates API, so the admin keeps them (`/api/admin/charge-rates`, scope
   `settings:defaults`). A change is a new row from its start (now or later, never back-dated), so fills already
-  priced keep what they had; the list marks each row `inForce` or not. Not modelled: STT on exercised options, MTF
-  interest, agri commodity rates.
+  priced keep what they had; the list marks each row `inForce` or not. Rates, multipliers and freeze limits are held in memory and
+  read again at once after an admin change (a change made by hand in the database shows within 5 minutes). Not
+  modelled: MTF interest, agri commodity rates.
 - **Paper slippage:** off by default. `PUT /api/paper/slippage` (0 to 1%) makes paper MARKET and SL-M fills that much
   worse (a buy higher, a sell lower, to the paisa); LIMIT and SL fills stay at their price. Each paper order keeps
   the market price it filled on.
@@ -323,6 +347,11 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
     until the price reaches it, then a limit order at that price is placed for the day; a LIMIT entry, not MIS,
     validity DAY; the price band does not apply to it).
   - validity: DAY, IOC, or TTL (1 to 375 minutes).
+
+  **Order rate.** Orders go to a broker no faster than its limit for one login (Zerodha: 10 a second), counted per
+  user: a burst up to the limit goes at once, the next ones wait their turn, and one that would wait longer than
+  `app.trading.order-rate.max-wait` (5 s) is refused (`RATE_LIMITED`) without being sent, so the broker never
+  answers 429.
 
   **Stop and target.** A position held overnight (CNC, NRML, MTF) at Zerodha gets its stop and target as one
   two-leg GTT (OCO: when one fires, the other stops), so they last past the close, where day orders would be
@@ -357,16 +386,33 @@ against a simulated Kite and broker-service (`ZerodhaContractTest`, `ZerodhaOrde
   **Baskets.** `/api/trading/baskets` keeps your saved baskets: a name, a broker, and up to 20 plans in order (GET
   lists them, POST creates, PUT saves one whole, DELETE removes it; plans it placed stay). `POST .../{id}/check`
   places nothing: each item is decided alone, as the engine would now, and those it would take are priced together
-  (Zerodha: `POST /margins/basket`, counting open positions, so a hedge shows its benefit; paper: each entry's full
-  value) against your free funds. `POST .../{id}/place` with `{"clientKey":"..."}` places the items in order, each
+  (Zerodha: `POST /margins/basket`, counting open positions, so a hedge shows its benefit; paper: each entry's
+  own margin, its feed broker's or else its full value, with no hedge benefit) against your free funds. `POST .../{id}/place` with `{"clientKey":"..."}` places the items in order, each
   a plan of its own under every rule (Kite has no endpoint that places a basket), and stops at the first one
   refused or failed: the rest are not sent, so a hedge is never left half placed without you seeing it. An item
   whose plan from an earlier placing is still waiting or open is skipped; the same key again places nothing twice.
   The trading page shows them under Baskets, with the same ticket as a single plan to add items.
 
+  **Expiry.** A future or option plan saves an instrument snapshot when it is made, from its broker's list (paper:
+  its feed's): underlying, CE/PE/FUT, expiry, strike, lot size, and how it settles (CASH or PHYSICAL, and the NSE or
+  BSE instrument whose close it settles on). A contract not on the list here takes no plan (409
+  `INSTRUMENT_UNKNOWN`): it could not be settled. Settlement reads only the snapshot, never the list of the day,
+  which drops a contract once it has expired. Once the contract stops trading (`app.trading.expiry.close`: NFO and
+  BFO 15:30, CDS and BCD 12:30, MCX 23:30) nothing more is sent for it, an exit is refused (409
+  `CONTRACT_EXPIRED`), and an entry still waiting is cancelled. An open position with a settlement spot is settled
+  by AlgoTrade the day after expiry, on both sides, on the verified close of that spot on the expiry day (Kite's
+  day close, from market-data-service; never a live tick): an option at its intrinsic value (0 out of the money), a
+  future at the price; cash or delivery as the snapshot says. It closes with exit reason `EXPIRED`, no order; its
+  stop and target are cancelled. Charges: a bought index option in the money pays the exercise STT
+  (`OPT_EXERCISE`); worthless, assigned or cash-settled ones pay nothing more; a stock contract delivers shares (an
+  alert says so and `GET /api/trading/deliveries` lists them; its delivery charges are not modelled). MCX, CDS and BCD contracts, and any whose close cannot be
+  read or is not out by the second day, get an alert once a day: settle them with `POST
+  /api/trading/plans/{id}/settle` `{"price":6100.5}` (`delivered` only for a contract whose snapshot has no rule;
+  one that contradicts it is 400 `CONTRACT_INVALID`). `GET /plans/{id}/charges` shows the settlement and its audit.
+
   The exit is a market order in the plan's product. A plan that Zerodha would refuse (CNC on
-  NFO, NRML on NSE, TTL without minutes, ...) is refused before anything is decided. The adapter can also send SL
-  orders, cover orders and auction orders (all tested against the simulated Kite), but a plan's entry cannot be one.
+  NFO, NRML on NSE, TTL without minutes, ...) is refused before anything is decided. Cover and auction orders are not
+  offered.
   Paper simulates regular DAY orders only. MARKET and SL-M orders are sent with `market_protection`, which Kite
   requires for API orders.
 
@@ -403,8 +449,87 @@ auth-service's `app.jwt.audiences` (done in `application.yml`) so user tokens ar
 - **order-service's prices:** with `MARKET_DATA_URL` set, order-service reads Zerodha prices (the watchlist, the
   engine's last price, positions) from `GET /internal/v1/quotes?userId=&i=&mode=` here, with the service key
   (`X-Internal-Key`, the same `INTERNAL_API_KEY`; no key: the internal API answers 404). Asking keeps the instruments
-  on the ticker, so polling every 2 s reads the stream, not Kite's one-quote-a-second API. When this service cannot
-  answer, or has no price for an instrument, order-service asks Kite as before; no login is no login either way.
+  on the ticker, so polling every 2 s reads the stream, not Kite's one-quote-a-second API. This is order-service's
+  only price path: when this service cannot answer, order-service has no price (UNAVAILABLE) and decides nothing on
+  it; no login is no login.
+  Each instrument it lists carries its settlement rule (`settlement` CASH or PHYSICAL, `settlementSpot`): an NFO or
+  BFO index contract settles in cash on its `spots` entry, a stock contract by delivery on `NSE:` or `BSE:` and
+  its name; CDS and BCD in cash with no spot here; MCX none. Settlement prices come from
+  `GET /internal/v1/settlement-prices?userId=&instrument=&day=`: the NSE or BSE instrument's day close from Kite,
+  `known` and `verified` only once that day is over; anything else answers 400.
+- **order-service's instrument lists:** `GET /internal/v1/instruments/search`, `/find`, `/status` and
+  `POST /refresh`, with the same key.
+
+**Execution gateway (8085).** Zerodha takes orders only from the static IP registered with it. With `EXECUTION_GATEWAY_URLS`
+set, order-service sends every order, GTT, funds, positions and margins call to
+`/internal/v1/brokers/ZERODHA/...` there, and the gateway makes it from its own address with the user's session (which it
+reads from broker-service). It passes only the calls listed in its `application.yaml` (`allow`), at most 10 orders a
+second per login, and never repeats one. No answer from the broker
+is `UNKNOWN`: order-service looks the order up, never sends it again. Two instances on two whitelisted IPs: the second
+is asked only when no connection to the first could be made (so nothing was sent). The order stream (WebSocket) stays in
+order-service. The two talk plain HTTP with the service key: keep them on one host or a private network.
+
+**Emails about trading (notification-service, 8086).** It reads figures from order-service and addresses from auth-service
+(internal APIs) and keeps neither. Every email is a row of `email_messages` first, so none is lost or sent twice; a failed one
+is tried again after 1, 5 and 30 minutes, 2, 6 and 12 hours, then it is `FAILED` and an admin can resend it.
+
+- **Audits:** daily (07:30, about the day before) and weekly (Saturday 08:00, the seven days before), one email per side
+  (live, paper) with trades in it: trades closed, success rate, result before and after charges and taxes, what share of
+  the winnings went to losing trades, charges and taxes, the change against the earlier period, each instrument, each losing
+  trade, and every charge. Reports missed while a service was down are sent afterwards (the latest three). The same
+  figures as JSON, for the screens: `GET /api/trading/audit?from=&to=` in order-service (your side, at most 366 days).
+- **GTT alerts:** fired, refused, unfilled, ended or changed at the broker, within about 20 s. Which journal lines raise an
+  alert, and the template used, is configuration (`app.alerts.events`). Paper has no GTTs.
+- **Admin API** (scope `notifications:manage`): `/api/admin/email-templates` (list, read, create, `PUT` with the `version` it
+  was read at, delete, `/preview`, `/{code}/test`; the same API in auth-service for its sign-in emails, which stay there so
+  that signing in never depends on this service), `/api/admin/emails` (what was sent, waits or failed; `/{id}/resend`),
+  `/api/admin/email-suppressions` (addresses nothing is sent to), `/api/admin/reports/runs` and `/send` (an audit now).
+  A template is plain HTML with `{{value}}` and `{{#section}}...{{/section}}`; an edit that would break the real email is refused.
+- **Users** (scope `profile`): `GET /api/notifications/preferences`, `PUT /api/notifications/preferences/{code}`
+  `{"enabled":false}`, or the link in an email (with `NOTIFICATION_PUBLIC_URL` set).
+
+### When something is down
+
+| What | What happens |
+| --- | --- |
+| Kill switch | waiting entries are cancelled side by side, and a new plan is refused at once (409 `KILL_SWITCH`), stored nowhere |
+| Database | requests answer 503 `TEMPORARILY_UNAVAILABLE` within about 5 s, readiness is DOWN, the service recovers by itself. Send a plan again with the same `clientKey`: it is never placed twice |
+| Redis | trading goes on; signing in answers 503 |
+| Gateway or broker | an order not sent is refused; one with no answer is `UNKNOWN` and looked up |
+| notification-service, or mail | emails wait and are sent later |
+
+**Backups:** `scripts/db-backup.sh` (every database, to a folder and S3; run it nightly) and `scripts/db-restore-check.sh`
+(restores a backup into a database of its own, compares it with the live one, drops it).
+
+### Code structure
+
+The same shape in every service; the rules are checked by tests, so the build fails when one is broken.
+
+- **One owner per broker API area.** Each Kite endpoint is called from one service only: logins and sessions from
+  broker-service, market data and the instrument list from market-data-service, orders, GTTs, funds, positions and
+  margins from order-service. The others ask the owner over its internal API (`/internal/v1/...`, header
+  `X-Internal-Key`; the filter is in `algotrade-security-starter`, settings `app.internal.*`).
+- **Ports and adapters.** Shared code depends only on interfaces; each broker sits behind them in a package of its own
+  and never leaks its JSON, names or errors upward.
+  - order-service: `broker/port` (`BrokerOrders`, `BrokerPrices`, `BrokerAccount`, `BrokerRules`, `OrderUpdates`, and
+    the optional `GttOrders` and `PositionConversion`), tied together by a `Broker` record and found by code in
+    `BrokerRegistry`. A broker states its facts in its `BrokerProfile` (order types, products, varieties, validities,
+    changes per order, orders a second, freeze handling, square-off times). `zerodha/` and `paper/` are the adapters:
+    paper is a broker like any other (`simulated = true`).
+  - market-data-service: `port` (`TickStream`, `CandleHistory`, `InstrumentCatalog`, `QuoteSnapshot`), with Zerodha in
+    `kite/`.
+  - broker-service: `broker/BrokerLogin` (login URL, token exchange, logout, when the session ends), with Zerodha in
+    `zerodha/`; `BrokerLogins` finds one by code.
+- **Adding a broker:** a package with its profile and ports, one bean that builds its `Broker`, its settings under
+  `app.brokers.<code>.*`, and the broker contract tests (`BrokerContract`; paper and Zerodha pass it); then the same
+  in market-data-service (data ports) and broker-service (`BrokerLogin`). No shared class changes.
+- **Closed sets are enums** (error codes, check codes, exchanges, segments, order fields); plan and order states move
+  only along one transition table each (`PlanStatus`, `OrderStatus`).
+- **Hot paths.** What changes a few times a year (charge rates, contract multipliers, freeze limits, trading rules) is
+  held in memory and read again after a change, so a plan check makes no query for it; the rate or limit in force at a
+  time is one lookup (`EffectiveIndex`). Broker reads kept a few seconds go through one cache (`TtlCache`) that asks
+  the broker once however many callers miss together. The option chain finds the strike nearest the spot by binary
+  search.
 
 ## 5. Manual test
 
@@ -543,6 +668,9 @@ curl -s -b cookies.txt -X POST localhost:8081/api/auth/logout
 | TTL without minutes, minutes without TTL, iceberg without legs | 400, `"code":"INVALID_CHOICES"` |
 | Iceberg with fewer units than legs | 400, `"code":"ICEBERG_TOO_SMALL"` (a quantity sized by the engine: the `ICEBERG_LEGS` check fails) |
 | ZERODHA plan for a symbol not on today's list, or an expired contract | the `LISTED` check fails |
+| Plan, or exit, on a contract that has stopped trading at its expiry | 409, `"code":"CONTRACT_EXPIRED"`; the position is settled instead |
+| Future or option plan for a contract not on the broker's list here (no snapshot can be taken) | 409, `"code":"INSTRUMENT_UNKNOWN"`; nothing decided or placed |
+| Settle by hand a contract that still trades, a plan with no snapshot, or cash/delivery against the snapshot | 409 `"CONTRACT_NOT_EXPIRED"`, 400 `"CONTRACT_INVALID"` |
 | ZERODHA plan with a price off the tick, or a quantity that is not whole lots | the `TICK_SIZE` or `QUANTITY` check fails |
 | ZERODHA plan without today's Zerodha login | 409, `"code":"BROKER_LOGIN_REQUIRED"`; nothing decided or placed |
 | ZERODHA plan while Kite or broker-service does not answer | 503, `"code":"BROKER_DATA_UNAVAILABLE"`; nothing decided or placed |

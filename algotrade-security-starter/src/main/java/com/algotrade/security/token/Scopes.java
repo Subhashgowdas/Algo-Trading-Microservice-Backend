@@ -32,6 +32,9 @@ public final class Scopes {
 	/** Set one's own trading settings on top of the defaults (order-service /api/settings/me). */
 	public static final String SETTINGS_OWN = "settings:own";
 
+	/** Edit email templates, see and resend emails, run reports (auth-service and notification-service). Admins only. */
+	public static final String NOTIFICATIONS_MANAGE = "notifications:manage";
+
 	private Scopes() {}
 
 	public static String authority(String scope) {

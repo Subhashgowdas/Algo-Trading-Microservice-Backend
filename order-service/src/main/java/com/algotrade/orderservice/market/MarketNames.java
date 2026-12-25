@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Locale;
 
 import com.algotrade.orderservice.trading.Instruments;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
 
 /**
@@ -43,7 +44,7 @@ public final class MarketNames {
 			return name;
 		}
 		if (name.contains(" ")) {
-			throw TradingException.invalid("INVALID_INSTRUMENT", "Not an index this app knows: " + raw
+			throw new TradingException(TradingError.INVALID_INSTRUMENT, "Not an index this app knows: " + raw
 					+ ". Indices: " + String.join(", ", INDICES.stream().map(Index::instrument).toList()) + ".");
 		}
 		return Instruments.normalize(name);

@@ -36,6 +36,7 @@ import com.algotrade.marketdata.candles.Sessions;
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.instruments.Csv;
 import com.algotrade.marketdata.instruments.InstrumentIndex;
+import com.algotrade.marketdata.instruments.InstrumentList;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.options.OptionChainService;
 import com.algotrade.marketdata.security.MarketDataSecurityConfig;
@@ -95,7 +96,7 @@ class StreamTest {
 	@MockitoBean private OptionChainService chains;
 	@MockitoBean private KiteTicker ticker;
 
-	final InstrumentIndex.Snapshot snapshot = Csv.snapshot();
+	final InstrumentList snapshot = Csv.snapshot();
 
 	@BeforeEach
 	void setUp() {

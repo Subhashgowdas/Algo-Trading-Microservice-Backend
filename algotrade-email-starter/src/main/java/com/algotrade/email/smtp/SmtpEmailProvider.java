@@ -1,5 +1,6 @@
 package com.algotrade.email.smtp;
 
+import java.util.Map;
 import java.util.Properties;
 
 import org.springframework.mail.javamail.JavaMailSenderImpl;
@@ -69,6 +70,9 @@ public final class SmtpEmailProvider implements EmailProvider {
 		helper.setTo(message.to());
 		helper.setSubject(message.subject());
 		helper.setText(message.text() != null ? message.text() : PlainText.of(message.html()), message.html());
+		for (Map.Entry<String, String> header : message.headers().entrySet()) {
+			mime.setHeader(header.getKey(), header.getValue());
+		}
 		mail.send(mime);
 	}
 

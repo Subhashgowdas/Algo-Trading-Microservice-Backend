@@ -19,16 +19,16 @@ class ChangeReviewTest {
 	static final Quote AT_100 = new Quote("NSE:INFY", bd("100"), NOW.minusSeconds(1));
 	static final Listing TICK_05 = new Listing.Listed("Zerodha", bd("0.05"), 1, null);
 
-	/** Waiting: buy 10 at a 99 limit, stop 97, target 105; risk 20, ₹990 set aside. */
+	/** Waiting: buy 10 at a 99 limit, stop 97, target 105; risk 20, a ₹990 position. */
 	static PlanChange waiting(String entry, String stop, String target) {
 		return new PlanChange(Side.LONG, EntryType.LIMIT, false, bd("99"), null, bd("97"), bd("105"), 10, bd("20"),
-				bd("990"), bd(entry), bd(stop), bd(target));
+				bd(entry), bd(stop), bd(target));
 	}
 
 	/** Open: bought 10 at 100, stop 98, target 104; risk 20. */
 	static PlanChange open(String stop, String target) {
 		return new PlanChange(Side.LONG, EntryType.MARKET, true, null, bd("100"), bd("98"), bd("104"), 10, bd("20"),
-				bd("1000"), null, bd(stop), bd(target));
+				null, bd(stop), bd(target));
 	}
 
 	static List<String> failed(PlanChange change, Quote quote, Listing listing) {
@@ -63,7 +63,7 @@ class ChangeReviewTest {
 	@Test
 	void aWaitingGttEntryMayMoveFarFromThePrice() {
 		PlanChange gtt = new PlanChange(Side.LONG, EntryType.LIMIT, false, bd("99"), null, bd("97"), bd("105"), 10,
-				bd("20"), bd("990"), bd("90"), bd("88.5"), bd("96"), true);
+				bd("20"), bd("90"), bd("88.5"), bd("96"), true);
 
 		assertThat(failed(gtt, AT_100, TICK_05)).doesNotContain("PRICE_BAND").isEmpty();
 	}
@@ -90,9 +90,9 @@ class ChangeReviewTest {
 	@Test
 	void aShortIsTheMirror() {
 		PlanChange tighter = new PlanChange(Side.SHORT, EntryType.MARKET, true, null, bd("100"), bd("102"), bd("96"), 10,
-				bd("20"), bd("1000"), null, bd("101"), null);
+				bd("20"), null, bd("101"), null);
 		PlanChange wider = new PlanChange(Side.SHORT, EntryType.MARKET, true, null, bd("100"), bd("102"), bd("96"), 10,
-				bd("20"), bd("1000"), null, bd("103"), null);
+				bd("20"), null, bd("103"), null);
 		assertThat(failed(tighter, AT_100, null)).isEmpty();
 		assertThat(failed(wider, AT_100, null)).containsExactly("STOP_TIGHTER");
 	}

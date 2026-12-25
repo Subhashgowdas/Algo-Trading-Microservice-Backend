@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,24 +17,26 @@ import com.algotrade.marketdata.candles.LiveCandles;
 import com.algotrade.marketdata.candles.Sessions;
 import com.algotrade.marketdata.instruments.Instrument;
 import com.algotrade.marketdata.instruments.InstrumentIndex;
-import com.algotrade.marketdata.kite.BrokerServiceKiteSessions;
-import com.algotrade.marketdata.kite.BrokerServiceProperties;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.kite.KiteSessions;
 import com.algotrade.marketdata.kite.RateGate;
+import com.algotrade.marketdata.options.ExpirySettlements;
 import com.algotrade.marketdata.options.OptionChainService;
 import com.algotrade.marketdata.options.PreviousOi;
 import com.algotrade.marketdata.ticker.KiteTicker;
 import com.algotrade.marketdata.ticker.Quotes;
 import com.algotrade.marketdata.ticker.Subscriptions;
 import com.algotrade.marketdata.ticks.TickBook;
+import com.algotrade.security.brokersession.BrokerServiceProperties;
+import com.algotrade.security.brokersession.BrokerServiceSessions;
+import com.algotrade.security.brokersession.BrokerSessions;
 
 /**
  * The service's parts. With {@code app.kite.enabled=false} no session is ever read (every answer
  * says Zerodha data is off) and INTERNAL_API_KEY is not needed.
  */
 @Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(BrokerServiceProperties.class)
 public class MarketDataConfig {
 
 	/** A historical read waits at most this long for Kite's 3-a-second slot. */
@@ -42,12 +45,12 @@ public class MarketDataConfig {
 	static final Duration QUOTE_WAIT = Duration.ofSeconds(5);
 
 	@Bean
-	KiteSessions kiteSessions(MarketDataProperties properties, BrokerServiceProperties brokerService, Clock clock) {
-		return properties.kite().enabled() ? new BrokerServiceKiteSessions(brokerService, clock) : userId -> Optional.empty();
+	BrokerSessions kiteSessions(MarketDataProperties properties, BrokerServiceProperties brokerService, Clock clock) {
+		return properties.kite().enabled() ? new BrokerServiceSessions(KiteAccess.BROKER, brokerService, clock) : userId -> Optional.empty();
 	}
 
 	@Bean
-	KiteAccess kiteAccess(MarketDataProperties properties, KiteSessions sessions) {
+	KiteAccess kiteAccess(MarketDataProperties properties, BrokerSessions sessions) {
 		return new KiteAccess(properties.kite().enabled(), sessions);
 	}
 
@@ -115,6 +118,11 @@ public class MarketDataConfig {
 	OptionChainService optionChainService(InstrumentIndex index, Quotes quotes, MarketDataProperties properties,
 			Clock clock, PreviousOi previousOi) {
 		return new OptionChainService(index, quotes, properties.options(), clock, previousOi);
+	}
+
+	@Bean
+	ExpirySettlements expirySettlements(HistoricalService history, MarketDataProperties properties, Clock clock) {
+		return new ExpirySettlements(history, properties.options(), clock);
 	}
 
 	@Bean

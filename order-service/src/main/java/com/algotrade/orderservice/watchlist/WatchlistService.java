@@ -12,9 +12,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.algotrade.orderservice.market.MarketNames;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
-import com.algotrade.orderservice.watchlist.WatchlistDtos.WatchlistView;
 import com.algotrade.orderservice.watchlist.WatchlistDtos.Watchlists;
+import com.algotrade.orderservice.watchlist.WatchlistDtos.WatchlistView;
 
 /**
  * Each user's five watchlists. Adding what is already on the list changes nothing; a list holds
@@ -52,7 +53,7 @@ public class WatchlistService {
 		if (items.findByUserIdAndListNoAndInstrument(userId, n, instrument).isEmpty()) {
 			List<WatchlistItem> current = items.findByUserIdAndListNoOrderByPositionAsc(userId, n);
 			if (current.size() >= MAX_PER_LIST) {
-				throw TradingException.conflict("WATCHLIST_FULL",
+				throw new TradingException(TradingError.WATCHLIST_FULL,
 						"Watchlist " + list + " already has " + MAX_PER_LIST + " instruments: remove one first.");
 			}
 			int next = current.isEmpty() ? 0 : current.getLast().getPosition() + 1;
@@ -79,7 +80,7 @@ public class WatchlistService {
 				&& new HashSet<>(wanted).equals(current.stream().map(WatchlistItem::getInstrument)
 						.collect(Collectors.toSet()));
 		if (!same) {
-			throw TradingException.conflict("WATCHLIST_CHANGED",
+			throw new TradingException(TradingError.WATCHLIST_CHANGED,
 					"Watchlist " + list + " has changed since it was shown: load it again.");
 		}
 		Map<String, WatchlistItem> byName = current.stream()
@@ -92,7 +93,7 @@ public class WatchlistService {
 
 	private static short listNo(int list) {
 		if (list < 1 || list > LISTS) {
-			throw TradingException.notFound("WATCHLIST_NOT_FOUND", "Watchlists are numbered 1 to " + LISTS + ".");
+			throw new TradingException(TradingError.WATCHLIST_NOT_FOUND, "Watchlists are numbered 1 to " + LISTS + ".");
 		}
 		return (short) list;
 	}

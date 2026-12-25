@@ -20,6 +20,14 @@ spring:
     username: ${ORDER_DB_USERNAME:postgres}
     password: ${ORDER_DB_PASSWORD}               # required, no default
     driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: order-service
   jpa:
     hibernate:
       ddl-auto: validate                         # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
@@ -55,10 +63,28 @@ app:
     zone: Asia/Kolkata                           # days and weeks (loss limits, pre-commitment) start at midnight here
     mode:                                        # paper and live kept apart (SQL 15); each user's switch: /api/trading/mode
       header-required: false                     # true: a trading request without X-Trading-Mode is refused (once every client sends it)
+    expiry:                                      # futures and options the exchange settles at expiry (SQL 22)
+      check-every: 60000                         # ms: open contracts are checked for their expiry this often; settled on the verified close, the day after expiry
+      close:                                     # when contracts stop trading on their expiry day (IST); MCX, CDS and BCD ones are settled by hand
+        NFO: "15:30"
+        BFO: "15:30"
+        CDS: "12:30"
+        BCD: "12:30"
+        MCX: "23:30"
+    order-rate:
+      max-wait: 5s                               # an order waits up to this for its turn at the broker (its orders-a-second, per login); longer: refused, never sent
   paper:
     starting-capital: 1000000                    # a new paper account starts with ₹10,00,000
     price-feed: ZERODHA                          # paper trades on this broker's live prices, read with each trader's own login (empty: typed prices only)
     feed-every: 2000                             # ms: open paper orders are checked against live prices this often
+    square-off:                                  # paper's intraday square-off while its feed broker is off here (on: that broker's times)
+      NSE: "15:25"
+      BSE: "15:25"
+      NFO: "15:26"
+      BFO: "15:26"
+      CDS: "16:45"
+      BCD: "16:45"
+      MCX: "23:30"
   reports:
     snapshot-cron: "0 5 * * * *"                 # each finished day's results are written at :05 past every hour (catch-up over 7 days)
   brokers:
@@ -73,15 +99,19 @@ app:
         url: wss://ws.kite.trade
         check-every: 5000                        # ms: open or close sockets as orders go live or settle
         poll-every: 30s                          # read the order book anyway (and always right after a reconnect)
-  instruments:                                   # the broker's instrument list (Zerodha's, for searching stocks and contracts)
-    fresh-from: "08:30"                         # Zerodha's new list is out by then (IST); the first search after it loads it again
-    min-rows: 1000                               # a smaller list is taken as broken: the previous one is kept
-    retry-after: 5m                              # after a failed load, wait this long before a search tries again
+  execution-gateway:                             # the service on the whitelisted IP that talks to the broker
+    urls: ${EXECUTION_GATEWAY_URLS:}             # in order, comma-separated: the active gateway, then its standby; empty: straight to the broker from here
+    internal-api-key: ${INTERNAL_API_KEY:}      # same value as execution-gateway
+    connect-timeout: 1s                          # not connected: nothing was sent, the standby is asked
+    read-timeout: 12s                            # longer than the gateway may take (login, turn, broker); past it an order is UNKNOWN, never resent
+  internal:                                      # API for other AlgoTrade services (notification-service): off without a key
+    api-key: ${INTERNAL_API_KEY:}               # the same value in every service; at least 32 characters
   broker-service:                                # where Zerodha sessions come from (internal API)
     url: ${BROKER_SERVICE_URL:http://localhost:8082}
     internal-api-key: ${INTERNAL_API_KEY:}      # same value as broker-service; required once Zerodha is enabled
-  market-data:                                   # Zerodha prices from market-data-service's ticker (internal API, same key)
-    url: ${MARKET_DATA_URL:}                    # e.g. http://localhost:8084; empty: order-service asks Kite's quote API itself
+  market-data:                                   # live prices from market-data-service's ticker (internal API); the only source
+    url: ${MARKET_DATA_URL:http://localhost:8084}
+    internal-api-key: ${INTERNAL_API_KEY:}      # same value as market-data-service
 
 management:
   endpoint:

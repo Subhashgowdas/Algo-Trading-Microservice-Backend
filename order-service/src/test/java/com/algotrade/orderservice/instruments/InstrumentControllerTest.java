@@ -11,13 +11,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -34,18 +35,20 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
-import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
-import com.algotrade.orderservice.security.OrderSecurityConfig;
-import com.algotrade.orderservice.trading.TradingException;
-import com.algotrade.orderservice.trading.TradingExceptionHandler;
-import com.algotrade.orderservice.trading.TradingService;
-import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
-import com.algotrade.security.AlgoTradeSecurityProperties;
-import com.algotrade.security.token.AccessTokenDecoders;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+
+import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
+import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
+import com.algotrade.orderservice.security.OrderSecurityConfig;
+import com.algotrade.orderservice.trading.TradingError;
+import com.algotrade.orderservice.trading.TradingException;
+import com.algotrade.orderservice.trading.TradingExceptionHandler;
+import com.algotrade.orderservice.trading.BrokerSides;
+import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
+import com.algotrade.security.AlgoTradeSecurityProperties;
+import com.algotrade.security.token.AccessTokenDecoders;
 
 /** Who may search and load the instrument list, behind the real security chain with real signed tokens. */
 @WebMvcTest(controllers = InstrumentController.class, properties = {
@@ -60,7 +63,7 @@ class InstrumentControllerTest {
 
 	@Autowired private MockMvc mockMvc;
 	@MockitoBean private InstrumentService instruments;
-	@MockitoBean private TradingService trading;
+	@MockitoBean private BrokerSides trading;
 
 	@org.junit.jupiter.api.BeforeEach
 	void setUp() {
@@ -93,7 +96,7 @@ class InstrumentControllerTest {
 	@Test
 	void theAccountNamedPicksWhoseListIsSearched() throws Exception {
 		when(trading.listBroker("PAPER")).thenReturn("ZERODHA"); // paper searches its price feed's list
-		when(trading.listBroker("FYERS")).thenThrow(TradingException.conflict("MODE_MISMATCH", "Switch to live first."));
+		when(trading.listBroker("FYERS")).thenThrow(new TradingException(TradingError.MODE_MISMATCH, "Switch to live first."));
 		when(instruments.search(anyLong(), any(), anyString(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
 
 		mockMvc.perform(get("/api/instruments/search?q=infy&broker=PAPER").header("Authorization", token("broker:read")))
@@ -118,7 +121,7 @@ class InstrumentControllerTest {
 	@Test
 	void refusalsCarryTheirCode() throws Exception {
 		when(instruments.search(anyLong(), any(), anyString(), any(), any()))
-				.thenThrow(TradingException.invalid("INVALID_QUERY", "Type a symbol"));
+				.thenThrow(new TradingException(TradingError.INVALID_QUERY, "Type a symbol"));
 
 		mockMvc.perform(get("/api/instruments/search?q=%25").header("Authorization", token("broker:read")))
 				.andExpect(status().isBadRequest())

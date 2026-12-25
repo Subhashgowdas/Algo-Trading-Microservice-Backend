@@ -10,19 +10,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import com.algotrade.orderservice.broker.BrokerOrderReport;
-import com.algotrade.orderservice.broker.ErrorCategory;
-import com.algotrade.orderservice.broker.GttBroker;
-import com.algotrade.orderservice.broker.GttReport;
-import com.algotrade.orderservice.broker.GttRequest;
-import com.algotrade.orderservice.broker.SendResult;
+import com.algotrade.orderservice.broker.Broker;
+import com.algotrade.orderservice.broker.model.BrokerOrderReport;
+import com.algotrade.orderservice.broker.model.CancelRequest;
+import com.algotrade.orderservice.broker.model.ErrorCategory;
+import com.algotrade.orderservice.broker.model.GttReport;
+import com.algotrade.orderservice.broker.model.GttRequest;
+import com.algotrade.orderservice.broker.model.SendResult;
+import com.algotrade.orderservice.broker.port.GttOrders;
 
 /**
  * A {@link ScriptedBroker} that also keeps GTTs, as Zerodha does: the test scripts each GTT call
  * (accept, refuse, time out placed or lost, throw) and makes them fire or end. Orders a GTT places
  * carry no tag and are known by the broker's id.
  */
-public class ScriptedGttBroker extends ScriptedBroker implements GttBroker {
+public class ScriptedGttBroker extends ScriptedBroker implements GttOrders {
 
 	/** A GTT at the broker. */
 	public static final class Gtt {
@@ -50,6 +52,11 @@ public class ScriptedGttBroker extends ScriptedBroker implements GttBroker {
 	public boolean gttLookupsFail;
 	private int gttSequence;
 	private int orderSequence;
+
+	@Override
+	protected Broker.Builder builder() {
+		return super.builder().gtt(this);
+	}
 
 	public ScriptedGttBroker thenGtt(Next... next) {
 		gttScript.addAll(List.of(next));
@@ -174,7 +181,7 @@ public class ScriptedGttBroker extends ScriptedBroker implements GttBroker {
 	}
 
 	@Override
-	public SendResult cancel(com.algotrade.orderservice.broker.CancelRequest request) {
+	public SendResult cancel(com.algotrade.orderservice.broker.model.CancelRequest request) {
 		BrokerOrderReport gttOrder = gttOrders.get(request.brokerOrderId());
 		if (gttOrder == null) {
 			return super.cancel(request);

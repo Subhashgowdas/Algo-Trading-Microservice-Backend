@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
 import com.algotrade.security.AuthenticatedUser;
 
@@ -47,7 +48,7 @@ public class SnapshotController {
 		LocalDate end = to != null ? to : LocalDate.now(clock);
 		LocalDate start = from != null ? from : end.minusDays(29);
 		if (start.isAfter(end) || ChronoUnit.DAYS.between(start, end) >= MAX_DAYS) {
-			throw TradingException.invalid("INVALID_RANGE", "from is on or before to, at most " + MAX_DAYS + " days.");
+			throw new TradingException(TradingError.INVALID_RANGE, "from is on or before to, at most " + MAX_DAYS + " days.");
 		}
 		return snapshots.findByUserIdAndDayBetweenOrderByDayAscBrokerCodeAsc(user.userId(), start, end).stream()
 				.filter(s -> broker == null || broker.isBlank() || s.getBrokerCode().equalsIgnoreCase(broker.trim()))

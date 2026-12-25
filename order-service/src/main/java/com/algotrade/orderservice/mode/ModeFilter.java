@@ -3,10 +3,13 @@ package com.algotrade.orderservice.mode;
 import java.io.IOException;
 import java.util.Locale;
 
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 import com.algotrade.security.AuthenticatedUser;
 import com.algotrade.security.CurrentUser;
@@ -43,11 +46,15 @@ public class ModeFilter extends OncePerRequestFilter {
 	private final TraderModeService modes;
 	private final JsonMapper json;
 	private final boolean headerRequired;
+	private final HandlerExceptionResolver failures;
 
-	public ModeFilter(TraderModeService modes, JsonMapper json, boolean headerRequired) {
+	/** @param failures answers a failed read of the switch as a controller's failure is answered (503 in an outage) */
+	public ModeFilter(TraderModeService modes, JsonMapper json, boolean headerRequired,
+			HandlerExceptionResolver failures) {
 		this.modes = modes;
 		this.json = json;
 		this.headerRequired = headerRequired;
+		this.failures = failures;
 	}
 
 	@Override
@@ -77,7 +84,13 @@ public class ModeFilter extends OncePerRequestFilter {
 				chain.doFilter(request, response); // refused by security on its own
 				return;
 			}
-			TradingMode switched = modes.current(user.userId());
+			TradingMode switched;
+			try {
+				switched = modes.current(user.userId());
+			} catch (DataAccessException | TransactionException e) {
+				failures.resolveException(request, response, null, e);
+				return;
+			}
 			if (asked == null && headerRequired) {
 				refuse(request, response, HttpStatus.BAD_REQUEST, "MODE_REQUIRED",
 						"Say which side this screen is on: " + HEADER + ": PAPER or LIVE.");

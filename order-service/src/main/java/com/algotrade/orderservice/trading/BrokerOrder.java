@@ -2,13 +2,9 @@ package com.algotrade.orderservice.trading;
 
 import java.math.BigDecimal;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 
-
-import com.algotrade.orderservice.broker.OrderOptions;
-import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.Validity;
-import com.algotrade.orderservice.broker.Variety;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -18,9 +14,15 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+
+import com.algotrade.orderservice.broker.model.OrderOptions;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.Validity;
+import com.algotrade.orderservice.broker.model.Variety;
 
 /**
  * An order for a plan, from before it is sent to its final state. It is stored as PENDING_SEND
@@ -35,9 +37,6 @@ public class BrokerOrder {
 
 	/** Longer than any adapter's send timeout: a send still pending after this is not in flight. */
 	public static final java.time.Duration ABANDONED_AFTER = java.time.Duration.ofSeconds(30);
-
-	/** Kite: an order can be modified at most 25 times; after that it is cancelled and placed again. */
-	public static final int MAX_MODIFICATIONS = 25;
 
 	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final String TAG_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -105,9 +104,6 @@ public class BrokerOrder {
 	@Column(name = "iceberg_legs")
 	private Integer icebergLegs;
 
-	@Column(name = "auction_number", length = 10)
-	private String auctionNumber;
-
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, length = 15)
 	private OrderStatus status;
@@ -140,7 +136,7 @@ public class BrokerOrder {
 	@Column(name = "next_lookup_at")
 	private Instant nextLookupAt;
 
-	/** Changes sent to the broker (Kite allows {@link #MAX_MODIFICATIONS}). */
+	/** Changes sent to the broker (its profile caps them: {@code BrokerProfile#maxModifications}). */
 	@Column(name = "modify_count", nullable = false)
 	private int modifyCount;
 
@@ -185,7 +181,6 @@ public class BrokerOrder {
 		order.validityMinutes = options.validityMinutes();
 		order.disclosedQuantity = options.disclosedQuantity();
 		order.icebergLegs = options.icebergLegs();
-		order.auctionNumber = options.auctionNumber();
 		order.status = OrderStatus.PENDING_SEND;
 		order.nextLookupAt = now.plus(ABANDONED_AFTER);
 		order.createdAt = now;
@@ -212,8 +207,7 @@ public class BrokerOrder {
 
 	/** The order's variety, product, validity and extras, as the adapter needs them. */
 	public OrderOptions options() {
-		return new OrderOptions(variety, product, validity, validityMinutes, disclosedQuantity, icebergLegs,
-				auctionNumber);
+		return new OrderOptions(variety, product, validity, validityMinutes, disclosedQuantity, icebergLegs);
 	}
 
 	/** "AT" and 12 random letters or digits: unique without asking the database, and valid as a Kite tag. */

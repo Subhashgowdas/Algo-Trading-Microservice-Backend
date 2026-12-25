@@ -2,6 +2,7 @@ package com.algotrade.orderservice.charges;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.stream.Collectors;
 
 import org.hibernate.annotations.Immutable;
@@ -32,7 +33,7 @@ import lombok.NoArgsConstructor;
 @Table(name = "charge_adjustments")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-public class ChargeAdjustment {
+public class ChargeAdjustment implements Charged {
 
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -119,6 +120,12 @@ public class ChargeAdjustment {
 
 	@Column(name = "created_at", nullable = false)
 	private Instant createdAt;
+
+	@Override
+	public ChargesCalculator.Breakdown breakdown() {
+		return new ChargesCalculator.Breakdown(turnover, brokerage, stt, exchangeFee, sebiFee, stampDuty, ipft, dpCharge, gst,
+				total == null ? BigDecimal.ZERO : total, List.of());
+	}
 
 	static ChargeAdjustment recorded(FillCharge of, long causedBy, int quantity, ChargesCalculator.Breakdown change,
 			String note, Instant at, Instant now) {

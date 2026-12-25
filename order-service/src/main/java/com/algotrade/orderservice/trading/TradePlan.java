@@ -3,17 +3,10 @@ package com.algotrade.orderservice.trading;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-
-import com.algotrade.orderservice.broker.OrderOptions;
-import com.algotrade.orderservice.broker.Product;
-import com.algotrade.orderservice.broker.Validity;
-import com.algotrade.orderservice.broker.Variety;
-import com.algotrade.orderservice.discipline.Decision;
-import com.algotrade.orderservice.discipline.EntryType;
-import com.algotrade.orderservice.discipline.PlanRequest;
-import com.algotrade.orderservice.discipline.Side;
+import java.util.Optional;
 
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
@@ -28,9 +21,19 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+
+import com.algotrade.orderservice.broker.model.OrderOptions;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.Validity;
+import com.algotrade.orderservice.broker.model.Variety;
+import com.algotrade.orderservice.discipline.Decision;
+import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanRequest;
+import com.algotrade.orderservice.discipline.Side;
 
 /**
  * A trade plan and the position it becomes. Its state changes only through the methods below,
@@ -136,6 +139,42 @@ public class TradePlan {
 	@Column(nullable = false, precision = 14, scale = 4)
 	private BigDecimal multiplier = BigDecimal.ONE;
 
+	// A future's or option's snapshot from its broker's list, taken when the plan is made ({@link #snapshot()});
+	// all null for shares.
+
+	/** Whose list it was taken from (paper: its price feed's). */
+	@Column(name = "snapshot_broker", length = 20)
+	private String snapshotBroker;
+
+	@Column(name = "snapshot_at")
+	private Instant snapshotAt;
+
+	@Column(length = 40)
+	private String underlying;
+
+	/** CE, PE or FUT. */
+	@Column(name = "instrument_type", length = 3)
+	private String instrumentType;
+
+	@Column(name = "expiry")
+	private LocalDate expiry;
+
+	/** Null for a future. */
+	@Column(precision = 14, scale = 4)
+	private BigDecimal strike;
+
+	@Column(name = "lot_size")
+	private Integer lotSize;
+
+	/** Null when the list gave no rule (settled by hand). */
+	@Enumerated(EnumType.STRING)
+	@Column(name = "settlement_type", length = 8)
+	private SettlementType settlementType;
+
+	/** The NSE or BSE instrument whose close it settles on; null: settled by hand. */
+	@Column(name = "settlement_spot", length = 60)
+	private String settlementSpot;
+
 	/** The client's idempotency key: the same key never makes a second plan. */
 	@Column(name = "client_key", length = 64)
 	private String clientKey;
@@ -209,7 +248,7 @@ public class TradePlan {
 		plan.entryPrice = request.entryType() == EntryType.LIMIT ? request.entryPrice() : null;
 		plan.stopPrice = request.stopPrice();
 		plan.targetPrice = request.targetPrice();
-		// TradingService resolves the choices first; a request without them is a regular CNC DAY entry.
+		// PlanService resolves the choices first; a request without them is a regular CNC DAY entry.
 		OrderOptions entry = request.choices().entryOptions(Product.CNC);
 		plan.product = entry.product();
 		plan.entryVariety = entry.variety();
@@ -220,10 +259,7 @@ public class TradePlan {
 		plan.multiplier = decision.multiplier();
 		plan.riskAmount = decision.riskAmount();
 		plan.status = decision.approved() ? PlanStatus.PENDING_ENTRY : PlanStatus.REJECTED;
-		plan.blockedAmount = decision.approved()
-				? decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())).multiply(decision.multiplier())
-						.setScale(2, RoundingMode.HALF_UP)
-				: BigDecimal.ZERO;
+		plan.blockedAmount = decision.approved() ? decision.blockedAmount() : BigDecimal.ZERO;
 		decision.checks().forEach(c -> plan.checks.add(PlanCheck.of(c)));
 		plan.createdAt = now;
 		plan.charges = BigDecimal.ZERO;
@@ -237,20 +273,64 @@ public class TradePlan {
 		this.tickSize = tickSize;
 	}
 
+	/**
+	 * Keeps a future's or option's snapshot (null: shares) as the plan is made, so it is settled at expiry
+	 * from what the list said then. Taken once: a plan's snapshot never changes.
+	 */
+	void snapshot(InstrumentSnapshot snapshot) {
+		if (snapshot == null) {
+			return;
+		}
+		if (snapshotAt != null) {
+			throw new IllegalStateException("Plan " + id + " already has its instrument snapshot");
+		}
+		this.snapshotBroker = snapshot.broker();
+		this.snapshotAt = snapshot.takenAt();
+		this.underlying = snapshot.underlying();
+		this.instrumentType = snapshot.instrumentType();
+		this.expiry = snapshot.expiry();
+		this.strike = snapshot.strike();
+		this.lotSize = snapshot.lotSize();
+		this.settlementType = snapshot.settlement();
+		this.settlementSpot = snapshot.settlementSpot();
+	}
+
+	/** Its contract as the broker's list gave it when the plan was made; empty for shares. */
+	public Optional<InstrumentSnapshot> snapshot() {
+		return snapshotAt == null ? Optional.empty()
+				: Optional.of(new InstrumentSnapshot(snapshotBroker, snapshotAt, underlying, instrumentType, expiry, strike,
+						lotSize == null ? 1 : lotSize, settlementType, settlementSpot));
+	}
+
+	/**
+	 * The exchange settled the open position at its expiry: closed at {@code value} a unit (an option's
+	 * intrinsic value, a future's settlement price), with no order. A pending exit or conversion ends.
+	 *
+	 * @return the realized profit
+	 */
+	public BigDecimal settle(BigDecimal value, Instant now) {
+		if (status != PlanStatus.OPEN) {
+			throw new TradingException(TradingError.NOT_OPEN, "Only an open position settles at expiry; plan " + id + " is "
+					+ status + ".");
+		}
+		convertEnded(now);
+		return close(value, ExitReason.EXPIRED, now);
+	}
+
 	/** Starts converting the open position to {@code to}: its stop and target come off first. */
 	public void requestConvert(Product to, Instant now) {
 		if (status != PlanStatus.OPEN) {
-			throw TradingException.conflict("NOT_OPEN", "Only an open position can be converted; plan " + id + " is "
+			throw new TradingException(TradingError.NOT_OPEN, "Only an open position can be converted; plan " + id + " is "
 					+ status + ".");
 		}
 		if (exitRequestedAt != null) {
-			throw TradingException.conflict("EXIT_IN_PROGRESS", "Plan " + id + " is being closed.");
+			throw new TradingException(TradingError.EXIT_IN_PROGRESS, "Plan " + id + " is being closed.");
 		}
 		if (convertRequestedAt != null) {
-			throw TradingException.conflict("CONVERT_IN_PROGRESS", "Plan " + id + " is already being converted.");
+			throw new TradingException(TradingError.CONVERT_IN_PROGRESS, "Plan " + id + " is already being converted.");
 		}
 		if (to == product) {
-			throw TradingException.invalid("SAME_PRODUCT", "The position is " + product + " already.");
+			throw new TradingException(TradingError.SAME_PRODUCT, "The position is " + product + " already.");
 		}
 		convertTo = to;
 		convertRequestedAt = now;
@@ -361,11 +441,11 @@ public class TradePlan {
 	/** Starts closing an open position; the exit order follows once its stop and target are gone. */
 	public void requestExit(ExitReason why, Instant now) {
 		if (status != PlanStatus.OPEN) {
-			throw TradingException.conflict("NOT_OPEN", "Only an open position can be exited; plan " + id + " is "
+			throw new TradingException(TradingError.NOT_OPEN, "Only an open position can be exited; plan " + id + " is "
 					+ status + ".");
 		}
 		if (exitRequestedAt != null) {
-			throw TradingException.conflict("EXIT_IN_PROGRESS", "Plan " + id + " is already being closed.");
+			throw new TradingException(TradingError.EXIT_IN_PROGRESS, "Plan " + id + " is already being closed.");
 		}
 		exitRequestedAt = now;
 		exitRequestedWhy = why;
@@ -386,11 +466,12 @@ public class TradePlan {
 	/**
 	 * New prices (null: unchanged). The risk follows the stop: from the fill once open, from the limit
 	 * while waiting (a market entry keeps the risk it was approved with); a waiting limit entry sets
-	 * aside its new value.
+	 * aside what it set aside before, in proportion to its new price (a margin follows the price).
 	 *
 	 * @return the money set aside that is no longer needed (paper gives it back), never negative
 	 */
 	public BigDecimal changePrices(BigDecimal entry, BigDecimal stop, BigDecimal target, Instant now) {
+		BigDecimal entryBefore = entryPrice;
 		if (entry != null && entryType == EntryType.LIMIT && status == PlanStatus.PENDING_ENTRY) {
 			entryPrice = entry;
 		}
@@ -408,10 +489,10 @@ public class TradePlan {
 					.setScale(2, RoundingMode.HALF_UP);
 		}
 		BigDecimal freed = BigDecimal.ZERO;
-		if (status == PlanStatus.PENDING_ENTRY && entryType == EntryType.LIMIT) {
-			BigDecimal value = entryPrice.multiply(BigDecimal.valueOf(quantity)).multiply(units())
-					.setScale(2, RoundingMode.HALF_UP);
-			freed = blockedAmount.subtract(value).max(BigDecimal.ZERO);
+		if (status == PlanStatus.PENDING_ENTRY && entryType == EntryType.LIMIT && entryBefore != null
+				&& entryBefore.signum() > 0 && entryPrice.compareTo(entryBefore) < 0) {
+			BigDecimal kept = blockedAmount.multiply(entryPrice).divide(entryBefore, 2, RoundingMode.HALF_UP);
+			freed = blockedAmount.subtract(kept).max(BigDecimal.ZERO);
 			blockedAmount = blockedAmount.subtract(freed);
 		}
 		updatedAt = now;
@@ -420,7 +501,7 @@ public class TradePlan {
 
 	/** How the entry order is placed. */
 	public OrderOptions entryOptions() {
-		return new OrderOptions(entryVariety, product, entryValidity, entryValidityMinutes, null, icebergLegs, null);
+		return new OrderOptions(entryVariety, product, entryValidity, entryValidityMinutes, null, icebergLegs);
 	}
 
 	/** Stop, target and exit: regular orders, valid for the day, in the plan's product. */
@@ -435,7 +516,7 @@ public class TradePlan {
 
 	private void move(PlanStatus next) {
 		if (!status.canMoveTo(next)) {
-			throw TradingException.conflict("PLAN_STATE", "Plan " + id + " is " + status + "; it cannot become "
+			throw new TradingException(TradingError.PLAN_STATE, "Plan " + id + " is " + status + "; it cannot become "
 					+ next + ".");
 		}
 		status = next;

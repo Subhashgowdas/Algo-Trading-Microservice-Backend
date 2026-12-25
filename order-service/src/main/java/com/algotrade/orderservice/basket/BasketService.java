@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -22,9 +23,9 @@ import com.algotrade.orderservice.basket.BasketDtos.ItemResult;
 import com.algotrade.orderservice.basket.BasketDtos.ItemView;
 import com.algotrade.orderservice.basket.BasketDtos.Outcome;
 import com.algotrade.orderservice.basket.BasketDtos.PlaceView;
-import com.algotrade.orderservice.broker.BasketMargin;
-import com.algotrade.orderservice.broker.Brokers;
-import com.algotrade.orderservice.broker.MarginOrder;
+import com.algotrade.orderservice.broker.BrokerProfile;
+import com.algotrade.orderservice.broker.model.BasketMargin;
+import com.algotrade.orderservice.broker.model.MarginOrder;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
@@ -38,8 +39,11 @@ import com.algotrade.orderservice.trading.TradePlan;
 import com.algotrade.orderservice.trading.TradePlanRepository;
 import com.algotrade.orderservice.trading.TradingDtos.OrderView;
 import com.algotrade.orderservice.trading.TradingDtos.PlanView;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
-import com.algotrade.orderservice.trading.TradingService;
+import com.algotrade.orderservice.trading.BrokerSides;
+import com.algotrade.orderservice.trading.PlanService;
+import com.algotrade.orderservice.trading.PortfolioService;
 
 /**
  * Baskets: saved sets of plans for one broker. Checking one decides each item alone, as the engine
@@ -54,17 +58,19 @@ public class BasketService {
 
 	private final BasketRepository baskets;
 	private final TradePlanRepository plans;
-	private final TradingService trading;
-	private final Brokers brokers;
+	private final PlanService planning;
+	private final PortfolioService portfolio;
+	private final BrokerSides sides;
 	private final Clock clock;
 	private final TransactionTemplate tx;
 
-	public BasketService(BasketRepository baskets, TradePlanRepository plans, TradingService trading, Brokers brokers,
-			Clock clock, PlatformTransactionManager transactions) {
+	public BasketService(BasketRepository baskets, TradePlanRepository plans, PlanService planning,
+			PortfolioService portfolio, BrokerSides sides, Clock clock, PlatformTransactionManager transactions) {
 		this.baskets = baskets;
 		this.plans = plans;
-		this.trading = trading;
-		this.brokers = brokers;
+		this.planning = planning;
+		this.portfolio = portfolio;
+		this.sides = sides;
 		this.clock = clock;
 		this.tx = new TransactionTemplate(transactions);
 	}
@@ -91,7 +97,7 @@ public class BasketService {
 		String name = body.name().trim();
 		return tx.execute(status -> {
 			if (baskets.countByUserId(userId) >= BasketDtos.MAX_BASKETS) {
-				throw TradingException.conflict("BASKET_LIMIT", "You can keep up to " + BasketDtos.MAX_BASKETS
+				throw new TradingException(TradingError.BASKET_LIMIT, "You can keep up to " + BasketDtos.MAX_BASKETS
 						+ " baskets; delete one first.");
 			}
 			requireFreeName(userId, name, null);
@@ -112,14 +118,14 @@ public class BasketService {
 			Set<Long> known = basket.getItems().stream().map(BasketItem::getId).collect(Collectors.toSet());
 			for (ItemEntry entry : body.items()) {
 				if (entry.id() != null && !known.contains(entry.id())) {
-					throw TradingException.invalid("ITEM_NOT_FOUND", "Basket " + basketId + " has no item " + entry.id()
+					throw new TradingException(TradingError.ITEM_NOT_FOUND, "Basket " + basketId + " has no item " + entry.id()
 							+ ".");
 				}
 			}
 			Set<Long> seen = new HashSet<>();
 			for (ItemEntry entry : body.items()) {
 				if (entry.id() != null && !seen.add(entry.id())) {
-					throw TradingException.invalid("ITEM_TWICE", "Item " + entry.id() + " is in the basket twice.");
+					throw new TradingException(TradingError.ITEM_TWICE, "Item " + entry.id() + " is in the basket twice.");
 				}
 			}
 			basket.rename(name, broker, clock.instant());
@@ -150,14 +156,14 @@ public class BasketService {
 		List<ItemCheck> checks = new ArrayList<>();
 		List<MarginOrder> orders = new ArrayList<>();
 		List<Integer> priced = new ArrayList<>();
-		List<BigDecimal> paperValue = new ArrayList<>();
+		List<BigDecimal> paperBlocked = new ArrayList<>();
 		for (BasketItem item : basket.getItems()) {
 			PlanRequest asked = item.getRequest().toPlan(broker, null).toRequest();
 			Decision decision;
 			PlanRequest resolved;
 			try {
-				resolved = trading.resolved(asked);
-				decision = trading.check(userId, roles, asked);
+				resolved = planning.resolve(asked);
+				decision = planning.check(userId, roles, asked);
 			} catch (TradingException e) {
 				checks.add(new ItemCheck(item.getId(), null, null, e.getCode(), e.getMessage()));
 				continue;
@@ -169,20 +175,21 @@ public class BasketService {
 						: OrderSide.SELL, market ? OrderType.MARKET : OrderType.LIMIT, resolved.choices().product(),
 						decision.quantity(), market ? null : decision.entryPrice(), null));
 				priced.add(checks.size() - 1);
-				paperValue.add(decision.entryPrice().multiply(BigDecimal.valueOf(decision.quantity())).multiply(decision.multiplier()));
+				paperBlocked.add(decision.blockedAmount());
 			}
 		}
 		BasketMargin margin = null;
 		String note;
-		if (TradingService.PAPER.equals(broker)) {
-			BigDecimal total = paperValue.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
-			margin = new BasketMargin(total, total, paperValue);
-			note = "Paper sets aside each entry's full value; there is no margin or hedge benefit.";
+		if (BrokerSides.PAPER.equals(broker)) {
+			BigDecimal total = paperBlocked.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+			margin = new BasketMargin(total, total, paperBlocked);
+			note = "Paper sets aside what each entry needs alone (its feed broker's margin, or its full value when that"
+					+ " cannot be read); there is no hedge benefit.";
 		} else if (orders.isEmpty()) {
 			note = "No item would be taken now, so there is no margin to price.";
 		} else {
 			try {
-				margin = trading.basketMargin(userId, broker, orders);
+				margin = planning.basketMargin(userId, broker, orders);
 				note = margin == null ? brokerName(broker) + " cannot price a basket together."
 						: "Priced together by " + brokerName(broker) + ", counting your open positions.";
 			} catch (TradingException e) {
@@ -197,7 +204,7 @@ public class BasketService {
 		}
 		BigDecimal available;
 		try {
-			available = trading.freeFunds(userId, broker);
+			available = planning.freeFunds(userId, broker);
 		} catch (TradingException e) {
 			available = null;
 		}
@@ -233,13 +240,13 @@ public class BasketService {
 			TradePlan earlier = tx.execute(status -> plans.findByUserIdAndClientKey(userId, key).orElse(null));
 			PlanStatus last = item.getPlanId() == null ? null : before.get(item.getPlanId());
 			if (earlier == null && last != null && last.isActive()) {
-				results.add(new ItemResult(item.getId(), Outcome.ALREADY_PLACED, trading.plan(userId, item.getPlanId()),
+				results.add(new ItemResult(item.getId(), Outcome.ALREADY_PLACED, portfolio.plan(userId, item.getPlanId()),
 						null, "Its plan from an earlier placing is still " + label(last) + "."));
 				continue;
 			}
 			PlanView plan;
 			try {
-				plan = trading.submit(userId, roles, item.getRequest().toPlan(basket.getBrokerCode(), key).toRequest(),
+				plan = planning.submit(userId, roles, item.getRequest().toPlan(basket.getBrokerCode(), key).toRequest(),
 						key);
 			} catch (TradingException e) {
 				results.add(new ItemResult(item.getId(), Outcome.FAILED, null, e.getCode(), e.getMessage()));
@@ -272,23 +279,19 @@ public class BasketService {
 
 	private Basket owned(long userId, long basketId) {
 		return baskets.findByIdAndUserId(basketId, userId)
-				.orElseThrow(() -> TradingException.notFound("BASKET_NOT_FOUND", "No basket " + basketId));
+				.orElseThrow(() -> new TradingException(TradingError.BASKET_NOT_FOUND, "No basket " + basketId));
 	}
 
 	/** The basket's broker on the side you are working on (none named: the side's own; the other side: 409). */
 	private String broker(String brokerCode) {
-		String code = trading.brokerFor(brokerCode);
-		if (brokers.find(code).isEmpty()) {
-			throw TradingException.invalid("BROKER_NOT_AVAILABLE", code + " is not switched on here.");
-		}
-		return code;
+		return sides.broker(sides.brokerFor(brokerCode)).code();
 	}
 
 	private void requireFreeName(long userId, String name, Long except) {
 		boolean taken = baskets.findByUserIdOrderByName(userId).stream()
 				.anyMatch(b -> b.getName().equalsIgnoreCase(name) && !b.getId().equals(except));
 		if (taken) {
-			throw TradingException.conflict("NAME_TAKEN", "You already have a basket called \"" + name + "\".");
+			throw new TradingException(TradingError.NAME_TAKEN, "You already have a basket called \"" + name + "\".");
 		}
 	}
 
@@ -319,6 +322,6 @@ public class BasketService {
 	}
 
 	private static String brokerName(String code) {
-		return Brokers.name(code);
+		return BrokerProfile.name(code);
 	}
 }

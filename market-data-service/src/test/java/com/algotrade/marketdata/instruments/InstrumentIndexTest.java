@@ -25,8 +25,8 @@ import org.junit.jupiter.api.Test;
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.kite.KiteSession;
 import com.algotrade.marketdata.kite.MarketDataException;
+import com.algotrade.security.brokersession.BrokerSession;
 
 /** Kite's instrument list: parsed, indexed for the option chain, and loaded once a day. */
 class InstrumentIndexTest {
@@ -37,7 +37,7 @@ class InstrumentIndexTest {
 	void theListKeepsIndicesStocksFuturesAndOptionsAndSkipsWhatItCannotRead() throws Exception {
 		InstrumentCsv.Parsed parsed = InstrumentCsv.parse(new StringReader(Csv.TEXT));
 		assertThat(parsed.skipped()).isEqualTo(1);
-		InstrumentIndex.Snapshot s = Csv.snapshot();
+		InstrumentList s = Csv.snapshot();
 		Instrument nifty = s.byName().get("NSE:NIFTY 50");
 		assertThat(nifty.isIndex()).isTrue();
 		assertThat(nifty.token()).isEqualTo(256265);
@@ -113,7 +113,7 @@ class InstrumentIndexTest {
 	}
 
 	static KiteAccess access() {
-		return new KiteAccess(true, userId -> Optional.of(new KiteSession("key", "token")));
+		return new KiteAccess(true, userId -> Optional.of(new BrokerSession("key", "token")));
 	}
 
 	static KiteHttp loader(String csv) {

@@ -13,23 +13,26 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.orderservice.broker.BrokerData;
-import com.algotrade.orderservice.broker.BrokerDataException;
-import com.algotrade.orderservice.broker.BrokerDataException.Reason;
-import com.algotrade.orderservice.broker.DayQuote;
+import com.algotrade.orderservice.broker.port.BrokerPrices;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
+import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.DayQuote;
 import com.algotrade.orderservice.market.MarketDtos.MarketQuote;
 import com.algotrade.orderservice.market.MarketDtos.MarketQuotes;
 import com.algotrade.orderservice.paper.PaperPriceBook;
 import com.algotrade.orderservice.paper.PaperPrices;
 import com.algotrade.orderservice.paper.PaperProperties;
 import com.algotrade.orderservice.support.MutableClock;
+import com.algotrade.orderservice.support.TestBrokers;
 import com.algotrade.orderservice.trading.TradingException;
 
 /**
@@ -41,18 +44,23 @@ class MarketServiceTest {
 	static final Instant NOW = Instant.parse("2026-12-21T04:00:00Z");
 	static final MutableClock CLOCK = new MutableClock(NOW, ZoneId.of("Asia/Kolkata"));
 
-	BrokerData zerodha = mock(BrokerData.class);
+	static final PaperProperties PAPER = new PaperProperties(new BigDecimal("1000000"), "ZERODHA", null);
+
+	BrokerPrices zerodha = mock(BrokerPrices.class);
 	PaperPriceBook book = new PaperPriceBook(CLOCK);
 	MarketService market;
 
 	@BeforeEach
 	void setUp() {
-		when(zerodha.code()).thenReturn("ZERODHA");
-		market = new MarketService(List.of(zerodha), paperPrices(List.of(zerodha)));
+		when(zerodha.read(anyLong(), any())).thenCallRealMethod(); // the port's own read over these day quotes
+		market = new MarketService(TestBrokers.registry(TestBrokers.live("ZERODHA", zerodha),
+				TestBrokers.paper(PAPER, paperPrices(zerodha))));
 	}
 
-	PaperPrices paperPrices(List<BrokerData> data) {
-		return new PaperPrices(data, book, new PaperProperties(new BigDecimal("1000000"), "ZERODHA"), CLOCK);
+	/** Paper priced by this feed for Zerodha; null: Zerodha is switched off here. */
+	PaperPrices paperPrices(BrokerPrices feed) {
+		return new PaperPrices(code -> "ZERODHA".equals(code) ? Optional.ofNullable(feed) : Optional.empty(), book, PAPER,
+				CLOCK);
 	}
 
 	@Test
@@ -141,7 +149,7 @@ class MarketServiceTest {
 
 	@Test
 	void withTheFeedOffPaperHasTypedPricesOnly() {
-		MarketService paperOnly = new MarketService(List.of(), paperPrices(List.of()));
+		MarketService paperOnly = new MarketService(TestBrokers.registry(TestBrokers.paper(PAPER, paperPrices(null))));
 		book.typed(7, "NSE:INFY", new BigDecimal("1500"));
 
 		MarketQuotes quotes = paperOnly.quotes(7, "PAPER", List.of("NSE:INFY"));

@@ -8,13 +8,12 @@ import java.math.BigDecimal;
  *
  * @param open         the entry has filled (then {@code fillPrice} is set)
  * @param entryPrice   the limit of a waiting LIMIT entry; null for MARKET
- * @param approvedRisk the risk the plan holds now: a change may not raise it
- * @param blocked      the money set aside for a waiting entry: a change may not raise it
+ * @param approvedRisk the risk the plan holds now: a change may not raise it (nor a waiting entry's value)
  * @param gttEntry     the entry waits at the broker as a GTT (its price may be far from the market)
  * @param multiplier   exchange units per quantity, as the plan was decided (see {@link Contract})
  */
 public record PlanChange(Side side, EntryType entryType, boolean open, BigDecimal entryPrice, BigDecimal fillPrice,
-		BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk, BigDecimal blocked,
+		BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk,
 		BigDecimal newEntry, BigDecimal newStop, BigDecimal newTarget, boolean gttEntry, BigDecimal multiplier) {
 
 	public PlanChange {
@@ -22,16 +21,16 @@ public record PlanChange(Side side, EntryType entryType, boolean open, BigDecima
 	}
 
 	public PlanChange(Side side, EntryType entryType, boolean open, BigDecimal entryPrice, BigDecimal fillPrice,
-			BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk, BigDecimal blocked,
+			BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk,
 			BigDecimal newEntry, BigDecimal newStop, BigDecimal newTarget, boolean gttEntry) {
-		this(side, entryType, open, entryPrice, fillPrice, stopPrice, targetPrice, quantity, approvedRisk, blocked,
+		this(side, entryType, open, entryPrice, fillPrice, stopPrice, targetPrice, quantity, approvedRisk,
 				newEntry, newStop, newTarget, gttEntry, BigDecimal.ONE);
 	}
 
 	public PlanChange(Side side, EntryType entryType, boolean open, BigDecimal entryPrice, BigDecimal fillPrice,
-			BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk, BigDecimal blocked,
+			BigDecimal stopPrice, BigDecimal targetPrice, int quantity, BigDecimal approvedRisk,
 			BigDecimal newEntry, BigDecimal newStop, BigDecimal newTarget) {
-		this(side, entryType, open, entryPrice, fillPrice, stopPrice, targetPrice, quantity, approvedRisk, blocked,
+		this(side, entryType, open, entryPrice, fillPrice, stopPrice, targetPrice, quantity, approvedRisk,
 				newEntry, newStop, newTarget, false);
 	}
 

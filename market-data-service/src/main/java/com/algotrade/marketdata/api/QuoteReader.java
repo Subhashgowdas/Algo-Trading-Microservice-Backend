@@ -7,9 +7,9 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.instruments.InstrumentIndex;
 import com.algotrade.marketdata.kite.KiteAccess;
-import com.algotrade.marketdata.ticker.Quotes;
+import com.algotrade.marketdata.port.InstrumentCatalog;
+import com.algotrade.marketdata.port.QuoteSnapshot;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Tick;
 
@@ -19,10 +19,10 @@ public class QuoteReader {
 
 	public record QuoteList(String broker, List<QuoteView> quotes, List<String> missing) {}
 
-	private final InstrumentIndex index;
-	private final Quotes quotes;
+	private final InstrumentCatalog index;
+	private final QuoteSnapshot quotes;
 
-	public QuoteReader(InstrumentIndex index, Quotes quotes) {
+	public QuoteReader(InstrumentCatalog index, QuoteSnapshot quotes) {
 		this.index = index;
 		this.quotes = quotes;
 	}

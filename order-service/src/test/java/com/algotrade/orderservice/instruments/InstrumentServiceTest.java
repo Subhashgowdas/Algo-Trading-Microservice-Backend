@@ -1,16 +1,13 @@
 package com.algotrade.orderservice.instruments;
 
-import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
-
-import com.algotrade.orderservice.discipline.Listing;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -21,297 +18,152 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.ZoneId;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
-import java.util.concurrent.Executor;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 
-import com.algotrade.orderservice.broker.BrokerDataException;
-import com.algotrade.orderservice.broker.BrokerDataException.Reason;
-import com.algotrade.orderservice.broker.InstrumentSource;
-import com.algotrade.orderservice.broker.ListedInstrument;
-import com.algotrade.orderservice.instruments.InstrumentStore.Loaded;
-import com.algotrade.orderservice.instruments.InstrumentStore.Query;
+import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
+import com.algotrade.orderservice.discipline.Listing;
+import com.algotrade.orderservice.instruments.InstrumentCatalog.Found;
+import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
+import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
+import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
 import com.algotrade.orderservice.support.MutableClock;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
 
+/** A broker's list as market-data-service keeps it: the query checked here, today's list for a plan. */
 class InstrumentServiceTest {
 
 	static final ZoneId IST = ZoneId.of("Asia/Kolkata");
 	/** 19 Dec 2026, 10:00 IST. */
 	static final Instant NOW = Instant.parse("2026-12-19T04:30:00Z");
-	/** 19 Dec 2026, 08:30 IST: today's list is out. */
-	static final Instant LIST_OUT = Instant.parse("2026-12-19T03:00:00Z");
+	static final ListStatus TODAYS = new ListStatus("ZERODHA", Instant.parse("2026-12-19T03:05:00Z"), 98_000, true,
+			false, null);
+	static final InstrumentView INFY = new InstrumentView("NSE:INFY", "NSE", "INFY", "INFOSYS", "EQ", "NSE", null, null,
+			new BigDecimal("0.05"), 1);
 
 	MutableClock clock = new MutableClock(NOW, IST);
-	InstrumentStore store = mock(InstrumentStore.class);
-	InstrumentSource source = mock(InstrumentSource.class);
-	List<Runnable> queued = new ArrayList<>();
-	Executor executor = queued::add;
-	InstrumentProperties properties = new InstrumentProperties(LocalTime.of(8, 30), 3, Duration.ofMinutes(5));
+	InstrumentCatalog catalog = mock(InstrumentCatalog.class);
 	InstrumentService service;
 
 	@BeforeEach
 	void setUp() {
-		when(source.code()).thenReturn("ZERODHA");
-		service = new InstrumentService(store, List.of(source), clock, properties, executor);
-		when(store.loaded("ZERODHA")).thenReturn(Optional.empty());
-		when(store.search(any())).thenReturn(List.of());
-	}
-
-	void loadedAt(Instant at) {
-		when(store.loaded("ZERODHA")).thenReturn(Optional.of(new Loaded(at, 98_000)));
-	}
-
-	void runQueued() {
-		List<Runnable> now = List.copyOf(queued);
-		queued.clear();
-		now.forEach(Runnable::run);
-	}
-
-	static List<ListedInstrument> rows(int n) {
-		return Collections.nCopies(n, new ListedInstrument("NSE", "INFY", "INFOSYS", "EQ", "NSE", null, null,
-				new BigDecimal("0.05"), 1, 408065));
+		service = new InstrumentService(catalog, clock);
+		when(catalog.search(anyLong(), anyString(), any(), any(), anyInt())).thenReturn(new SearchResult(List.of(), TODAYS));
+		when(catalog.find(any(), anyString(), anyString())).thenReturn(new Found(null, TODAYS));
 	}
 
 	// ---------------------------------------------------------------- searching
 
 	@Test
-	void everyWordMustMatchAndTheExchangeCanBeTyped() {
-		loadedAt(LIST_OUT);
-
-		service.search(7, "ZERODHA", "  nse:infy ", null, null);
+	void everyWordGoesToTheListAndTheExchangeCanBeTyped() {
+		service.search(7, "zerodha", "nse:infy", null, null);
+		verify(catalog).search(7, "ZERODHA", List.of("INFY"), "NSE", 20);
 		service.search(7, "ZERODHA", "nifty 24000 ce", "nfo", 5);
-
-		ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
-		verify(store, times(2)).search(query.capture());
-		assertThat(query.getAllValues().get(0)).isEqualTo(
-				new Query("ZERODHA", "NSE", List.of("INFY"), LocalDate.of(2026, 12, 19), 20));
-		assertThat(query.getAllValues().get(1)).isEqualTo(
-				new Query("ZERODHA", "NFO", List.of("NIFTY", "24000", "CE"), LocalDate.of(2026, 12, 19), 5));
+		verify(catalog).search(7, "ZERODHA", List.of("NIFTY", "24000", "CE"), "NFO", 5);
 	}
 
 	@Test
 	void oddCharactersAreDroppedAndTheLimitIsCapped() {
-		loadedAt(LIST_OUT);
-
-		service.search(7, "ZERODHA", "m&m' %_ a b c d e", null, 500);
-
-		ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
-		verify(store).search(query.capture());
-		assertThat(query.getValue().words()).containsExactly("M&M", "_", "A", "B");
-		assertThat(query.getValue().limit()).isEqualTo(50);
+		service.search(7, "ZERODHA", "in%fy 'x' a b c d", null, 500);
+		verify(catalog).search(7, "ZERODHA", List.of("INFY", "X", "A", "B"), null, 50);
 	}
 
 	@Test
-	void nothingToSearchForIs400() {
-		assertThatThrownBy(() -> service.search(7, "ZERODHA", " %% ", null, null)).isInstanceOfSatisfying(TradingException.class,
-				e -> assertThat(e.getCode()).isEqualTo("INVALID_QUERY"));
-		assertThatThrownBy(() -> service.search(7, "ZERODHA", "infy", "N1", null)).isInstanceOfSatisfying(TradingException.class,
-				e -> assertThat(e.getCode()).isEqualTo("INVALID_EXCHANGE"));
-	}
-
-	// ---------------------------------------------------------------- keeping it current
-
-	@Test
-	void aSearchBeforeTodaysListIsLoadedStartsTheLoadInTheBackground() {
-		loadedAt(LIST_OUT.minus(Duration.ofHours(1))); // yesterday's list, loaded at 07:30 today
-		when(source.download(7)).thenReturn(rows(5));
-
-		var result = service.search(7, "ZERODHA", "infy", null, null);
-
-		assertThat(result.list().fresh()).isFalse();
-		assertThat(result.list().loading()).isTrue(); // the old list answers meanwhile
-		runQueued();
-		verify(store).replace(eq("ZERODHA"), anyList(), eq(7L), eq(NOW));
-	}
-
-	@Test
-	void aListLoadedSinceTheNewOneCameOutIsNotLoadedAgain() {
-		loadedAt(LIST_OUT.plusSeconds(60));
-
-		assertThat(service.status(7, "ZERODHA").fresh()).isTrue();
-		assertThat(queued).isEmpty();
-	}
-
-	@Test
-	void beforeTheNewListIsOutYesterdaysCountsAsCurrent() {
-		clock.advance(Duration.ofMinutes(-150)); // 07:30 IST
-		loadedAt(Instant.parse("2026-12-18T03:30:00Z")); // 09:00 IST yesterday
-
-		assertThat(service.status(7, "ZERODHA").fresh()).isTrue();
-		assertThat(queued).isEmpty();
-	}
-
-	@Test
-	void onlyOneLoadRunsAtATime() {
-		service.status(7, "ZERODHA");
-		service.status(8, "ZERODHA");
-		service.refresh(9, "ZERODHA");
-
-		assertThat(queued).hasSize(1);
-	}
-
-	@Test
-	void notLoggedInIsShownAndNotRetriedAtOnce() {
-		when(source.download(7)).thenThrow(new BrokerDataException(Reason.NOT_LOGGED_IN,
-				"Log in to Zerodha today to load the instrument list."));
-
-		service.status(7, "ZERODHA");
-		runQueued();
-
-		var status = service.status(7, "ZERODHA");
-		assertThat(status.problem()).contains("Log in to Zerodha");
-		assertThat(status.loading()).isFalse();
-		assertThat(queued).isEmpty(); // waits retry-after
-
-		clock.advance(Duration.ofMinutes(6));
-		service.status(7, "ZERODHA");
-		assertThat(queued).hasSize(1);
-	}
-
-	@Test
-	void aListFarTooShortIsNotSaved() {
-		when(source.download(7)).thenReturn(rows(2));
-
-		service.status(7, "ZERODHA");
-		runQueued();
-
-		verify(store, never()).replace(anyString(), anyList(), anyLong(), any());
-		assertThat(service.status(7, "ZERODHA").problem()).contains("only 2 instruments");
-	}
-
-	@Test
-	void aFailedSaveKeepsThePreviousList() {
-		when(source.download(7)).thenReturn(rows(5));
-		org.mockito.Mockito.doThrow(new IllegalStateException("disk full")).when(store)
-				.replace(anyString(), anyList(), anyLong(), any());
-
-		service.status(7, "ZERODHA");
-		runQueued();
-
-		assertThat(service.status(7, "ZERODHA").problem()).contains("previous list is kept");
-	}
-
-	@Test
-	void loadNowRunsEvenAfterAFailureButNotRightAfterALoad() {
-		when(source.download(7)).thenThrow(new BrokerDataException(Reason.UNAVAILABLE, "no answer"));
-		service.status(7, "ZERODHA");
-		runQueued();
-
-		service.refresh(7, "ZERODHA"); // the trader asks: try again now
-		assertThat(queued).hasSize(1);
-		queued.clear();
-
-		loadedAt(NOW.minus(Duration.ofMinutes(3)));
-		service.refresh(7, "ZERODHA");
-		assertThat(queued).isEmpty();
-	}
-
-	@Test
-	void withZerodhaOffThereIsNothingToLoad() {
-		InstrumentService off = new InstrumentService(store, List.of(), clock, properties, executor);
-
-		assertThat(off.status(7, "ZERODHA").problem()).contains("switched off");
-		assertThat(queued).isEmpty();
-		assertThatThrownBy(() -> off.refresh(7, "ZERODHA")).isInstanceOfSatisfying(TradingException.class,
-				e -> assertThat(e.getCode()).isEqualTo("NO_INSTRUMENT_SOURCE"));
-	}
-
-	// ---------------------------------------------------------------- what the engine is told
-
-	static InstrumentView future(java.time.LocalDate expiry) {
-		return new InstrumentView("NFO:NIFTY26DECFUT", "NFO", "NIFTY26DECFUT", "NIFTY", "FUT", "NFO-FUT", expiry, null,
-				new BigDecimal("0.05"), 75);
-	}
-
-	@Test
-	void aListedInstrumentGivesItsTickAndLot() {
-		loadedAt(LIST_OUT);
-		when(store.find("ZERODHA", "NFO", "NIFTY26DECFUT")).thenReturn(Optional.of(future(java.time.LocalDate.parse("2026-12-29"))));
-
-		assertThat(service.listing(7, "ZERODHA", "NFO:NIFTY26DECFUT")).isEqualTo(
-				new Listing.Listed("Zerodha", new BigDecimal("0.05"), 75, java.time.LocalDate.parse("2026-12-29")));
-		assertThat(queued).isEmpty();
-	}
-
-	@Test
-	void aSymbolNotOnTheListOrExpiredIsNotListed() {
-		loadedAt(LIST_OUT);
-		when(store.find(any(), any(), any())).thenReturn(Optional.empty());
-		when(store.find("ZERODHA", "NFO", "NIFTY26DECFUT")).thenReturn(Optional.of(future(java.time.LocalDate.parse("2026-12-18"))));
-
-		assertThat(service.listing(7, "ZERODHA", "NSE:INFYY")).isInstanceOfSatisfying(Listing.NotListed.class,
-				n -> assertThat(n.reason()).contains("NSE:INFYY", "Zerodha"));
-		assertThat(service.listing(7, "ZERODHA", "NFO:NIFTY26DECFUT")).isInstanceOfSatisfying(Listing.NotListed.class,
-				n -> assertThat(n.reason()).contains("expired on 2026-12-18"));
-		assertThat(service.listing(7, "ZERODHA", "NOCOLON")).isInstanceOf(Listing.NotListed.class);
-	}
-
-	@Test
-	void withoutTodaysListTheLoadStartsAndThePlanWaits() throws Exception {
-		loadedAt(LIST_OUT.minus(Duration.ofDays(1))); // yesterday's list
-
-		assertThat(service.listing(7, "ZERODHA", "NSE:INFY")).isInstanceOfSatisfying(Listing.Unavailable.class,
-				u -> assertThat(u.reason()).contains("loading"));
-		assertThat(queued).hasSize(1);
-		verify(store, never()).find(any(), any(), any());
-
-		when(source.download(7)).thenThrow(new com.algotrade.orderservice.broker.BrokerDataException(
-				com.algotrade.orderservice.broker.BrokerDataException.Reason.NOT_LOGGED_IN, "Not logged in to Zerodha today."));
-		runQueued();
-		assertThat(service.listing(7, "ZERODHA", "NSE:INFY")).isInstanceOfSatisfying(Listing.Unavailable.class,
-				u -> assertThat(u.reason()).contains("could not be loaded").contains("Not logged in"));
-	}
-
-	@Test
-	void eachBrokersListIsItsOwnAndLoadsOnItsOwn() {
-		InstrumentSource fyers = mock(InstrumentSource.class);
-		when(fyers.code()).thenReturn("FYERS");
-		when(store.loaded("FYERS")).thenReturn(Optional.empty());
-		InstrumentService two = new InstrumentService(store, List.of(source, fyers), clock, properties, executor);
-
-		two.status(7, "ZERODHA");
-		two.status(7, "fyers"); // a load of one broker does not hold up the other's
-		assertThat(queued).hasSize(2);
-		when(source.download(7)).thenReturn(rows(5));
-		when(fyers.download(7)).thenThrow(new BrokerDataException(Reason.NOT_LOGGED_IN, "Log in to Fyers."));
-		runQueued();
-
-		verify(store).replace(eq("ZERODHA"), anyList(), eq(7L), eq(NOW));
-		verify(store, never()).replace(eq("FYERS"), anyList(), anyLong(), any());
-		assertThat(two.status(7, "FYERS").problem()).contains("Log in to Fyers");
-		assertThat(two.status(7, "ZERODHA").problem()).isNull();
-
-		loadedAt(LIST_OUT);
-		two.search(7, "ZERODHA", "infy", null, null);
-		ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
-		verify(store).search(query.capture());
-		assertThat(query.getValue().brokerCode()).isEqualTo("ZERODHA");
-		assertThat(two.search(7, "FYERS", "infy", null, null).list().brokerCode()).isEqualTo("FYERS");
+	void nothingToSearchForOrABadExchangeIs400() {
+		assertThatThrownBy(() -> service.search(7, "ZERODHA", " %% ", null, null)).isInstanceOfSatisfying(
+				TradingException.class, e -> assertThat(e.getError()).isEqualTo(TradingError.INVALID_QUERY));
+		assertThatThrownBy(() -> service.search(7, "ZERODHA", "infy", "N1", null)).isInstanceOfSatisfying(
+				TradingException.class, e -> assertThat(e.getError()).isEqualTo(TradingError.INVALID_EXCHANGE));
+		verify(catalog, never()).search(anyLong(), anyString(), any(), any(), anyInt());
 	}
 
 	@Test
 	void anAccountWithNoListSearchesNothing() {
-		var result = service.search(7, null, "infy", null, null);
-
+		SearchResult result = service.search(7, null, "infy", null, null);
 		assertThat(result.items()).isEmpty();
-		assertThat(result.list().problem()).contains("No broker");
-		verify(store, never()).search(any());
+		assertThat(result.list().problem()).contains("No broker gives an instrument list");
+		assertThatThrownBy(() -> service.refresh(7, null)).isInstanceOfSatisfying(TradingException.class,
+				e -> assertThat(e.getError()).isEqualTo(TradingError.NO_INSTRUMENT_SOURCE));
+		verify(catalog, never()).search(anyLong(), anyString(), any(), any(), anyInt());
 	}
 
 	@Test
-	void aBrokerWithoutAListCannotBeChecked() {
-		InstrumentService off = new InstrumentService(store, List.of(), clock, properties, executor);
+	void whenMarketDataServiceCannotAnswerTheStatusSaysWhy() {
+		BrokerDataException down = new BrokerDataException(Reason.UNAVAILABLE, "market-data-service did not answer.");
+		when(catalog.search(anyLong(), anyString(), any(), any(), anyInt())).thenThrow(down);
+		when(catalog.status(anyLong(), anyString())).thenThrow(down);
+		when(catalog.refresh(anyLong(), anyString())).thenThrow(down);
+		assertThat(service.search(7, "ZERODHA", "infy", null, null).list().problem()).contains("did not answer");
+		assertThat(service.status(7, "ZERODHA").problem()).contains("did not answer");
+		assertThatThrownBy(() -> service.refresh(7, "ZERODHA")).isInstanceOfSatisfying(TradingException.class,
+				e -> assertThat(e.getError()).isEqualTo(TradingError.NO_INSTRUMENT_SOURCE));
+	}
 
-		assertThat(off.listing(7, "ZERODHA", "NSE:INFY")).isInstanceOf(Listing.Unavailable.class);
-		assertThat(service.listing(7, "FYERS", "NSE:INFY")).isInstanceOf(Listing.Unavailable.class);
+	// ---------------------------------------------------------------- a plan's instrument
+
+	@Test
+	void aListedInstrumentGivesItsTickAndLot() {
+		when(catalog.find(7L, "ZERODHA", "NSE:INFY")).thenReturn(new Found(INFY, TODAYS));
+		assertThat(service.listing(7, "ZERODHA", "NSE:INFY"))
+				.isEqualTo(new Listing.Listed("Zerodha", new BigDecimal("0.05"), 1, null));
+	}
+
+	@Test
+	void aSymbolNotOnTheListOrExpiredIsNotListed() {
+		assertThat(service.listing(7, "ZERODHA", "NSE:NOPE")).isInstanceOfSatisfying(Listing.NotListed.class,
+				n -> assertThat(n.reason()).contains("not on Zerodha's list"));
+		InstrumentView expired = new InstrumentView("NFO:NIFTY26D1624000CE", "NFO", "NIFTY26D1624000CE", "NIFTY", "CE",
+				"NFO-OPT", LocalDate.of(2026, 12, 16), new BigDecimal("24000"), new BigDecimal("0.05"), 75);
+		when(catalog.find(7L, "ZERODHA", "NFO:NIFTY26D1624000CE")).thenReturn(new Found(expired, TODAYS));
+		assertThat(service.listing(7, "ZERODHA", "NFO:NIFTY26D1624000CE")).isInstanceOfSatisfying(Listing.NotListed.class,
+				n -> assertThat(n.reason()).contains("expired on 2026-12-16"));
+	}
+
+	@Test
+	void withoutTodaysListThePlanWaitsAndIsToldWhy() {
+		ListStatus loading = new ListStatus("ZERODHA", null, 0, false, true, null);
+		when(catalog.find(7L, "ZERODHA", "NSE:INFY")).thenReturn(new Found(null, loading));
+		assertThat(service.listing(7, "ZERODHA", "NSE:INFY")).isInstanceOfSatisfying(Listing.Unavailable.class,
+				u -> assertThat(u.reason()).contains("is loading; try again"));
+		ListStatus failed = new ListStatus("ZERODHA", null, 0, false, false, "Log in to Zerodha today.");
+		when(catalog.find(7L, "ZERODHA", "NSE:INFY")).thenReturn(new Found(null, failed));
+		assertThat(service.listing(7, "ZERODHA", "NSE:INFY")).isInstanceOfSatisfying(Listing.Unavailable.class,
+				u -> assertThat(u.reason()).contains("could not be loaded: Log in to Zerodha today."));
+		when(catalog.find(7L, "ZERODHA", "NSE:INFY")).thenThrow(new BrokerDataException(Reason.UNAVAILABLE, "down"));
+		assertThat(service.listing(7, "ZERODHA", "NSE:INFY")).isInstanceOf(Listing.Unavailable.class);
+		assertThat(service.listing(7, null, "NSE:INFY")).isInstanceOf(Listing.Unavailable.class);
+	}
+
+	@Test
+	void lookupsFromTodaysListAreKeptAFewMinutesOthersAreNot() {
+		when(catalog.find(7L, "ZERODHA", "NSE:INFY")).thenReturn(new Found(INFY, TODAYS));
+		service.listing(7, "ZERODHA", "NSE:INFY");
+		service.listing(7, "ZERODHA", "nse:infy");
+		assertThat(service.find("ZERODHA", "NSE", "INFY")).contains(INFY);
+		verify(catalog, times(1)).find(any(), anyString(), anyString());
+		clock.advance(InstrumentService.KEPT.plus(Duration.ofSeconds(1)));
+		service.listing(7, "ZERODHA", "NSE:INFY");
+		verify(catalog, times(2)).find(any(), anyString(), anyString());
+
+		ListStatus loading = new ListStatus("ZERODHA", null, 0, false, true, null);
+		when(catalog.find(7L, "ZERODHA", "NSE:TCS")).thenReturn(new Found(null, loading));
+		service.listing(7, "ZERODHA", "NSE:TCS");
+		service.listing(7, "ZERODHA", "NSE:TCS");
+		verify(catalog, times(2)).find(7L, "ZERODHA", "NSE:TCS");
+	}
+
+	@Test
+	void findWithoutAUserReadsTheListAsItIs() {
+		assertThat(service.find("ZERODHA", "NFO", "NIFTY26DECFUT")).isEmpty();
+		verify(catalog).find(isNull(), eq("ZERODHA"), eq("NFO:NIFTY26DECFUT"));
+		when(catalog.find(isNull(), eq("ZERODHA"), eq("NSE:TCS"))).thenThrow(new BrokerDataException(Reason.UNAVAILABLE,
+				"down"));
+		assertThat(service.find("ZERODHA", "NSE", "TCS")).isEmpty();
+		assertThat(service.find(null, "NSE", "TCS")).isEmpty();
 	}
 }

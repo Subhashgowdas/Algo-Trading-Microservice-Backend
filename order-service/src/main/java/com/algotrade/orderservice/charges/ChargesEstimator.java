@@ -11,16 +11,18 @@ import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
-import com.algotrade.orderservice.broker.Product;
+import com.algotrade.orderservice.broker.BrokerProfile;
+import com.algotrade.orderservice.broker.BrokerRegistry;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.charges.ChargeRate.Component;
 import com.algotrade.orderservice.charges.ChargesCalculator.Breakdown;
 import com.algotrade.orderservice.contracts.ContractSpecs;
 import com.algotrade.orderservice.discipline.Contract;
+import com.algotrade.orderservice.instruments.Exchange;
 import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
-import com.algotrade.orderservice.instruments.InstrumentStore;
-import com.algotrade.orderservice.paper.PaperExchange;
-import com.algotrade.orderservice.paper.PaperPrices;
+import com.algotrade.orderservice.instruments.InstrumentService;
 import com.algotrade.orderservice.trading.OrderSide;
+import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
 
 /**
@@ -70,16 +72,16 @@ public class ChargesEstimator {
 
 	private static final int SOLVE_STEPS = 8;
 
-	private final ChargeRateRepository rates;
-	private final PaperPrices paper;
+	private final ChargeRateBook rates;
+	private final BrokerRegistry brokers;
 	private final ContractSpecs contracts;
-	private final InstrumentStore instruments;
+	private final InstrumentService instruments;
 	private final Clock clock;
 
-	public ChargesEstimator(ChargeRateRepository rates, PaperPrices paper, ContractSpecs contracts,
-			InstrumentStore instruments, Clock clock) {
+	public ChargesEstimator(ChargeRateBook rates, BrokerRegistry brokers, ContractSpecs contracts,
+			InstrumentService instruments, Clock clock) {
 		this.rates = rates;
-		this.paper = paper;
+		this.brokers = brokers;
 		this.contracts = contracts;
 		this.instruments = instruments;
 		this.clock = clock;
@@ -87,47 +89,47 @@ public class ChargesEstimator {
 
 	public Estimate estimate(Request q) {
 		if (q.broker() == null || q.broker().isBlank()) {
-			throw TradingException.invalid("INVALID_REQUEST", "Name the broker: PAPER or a live broker such as ZERODHA.");
+			throw new TradingException(TradingError.INVALID_REQUEST, "Name the broker: PAPER or a live broker such as ZERODHA.");
 		}
 		if (q.side() == null) {
-			throw TradingException.invalid("INVALID_REQUEST", "Name the entry side: BUY or SELL.");
+			throw new TradingException(TradingError.INVALID_REQUEST, "Name the entry side: BUY or SELL.");
 		}
 		if (q.quantity() < 1) {
-			throw TradingException.invalid("INVALID_REQUEST", "The quantity must be at least 1.");
+			throw new TradingException(TradingError.INVALID_REQUEST, "The quantity must be at least 1.");
 		}
 		if (q.entryPrice() == null || q.entryPrice().signum() <= 0 || q.exitPrice() != null && q.exitPrice().signum() <= 0
 				|| q.settlePrice() != null && q.settlePrice().signum() <= 0) {
-			throw TradingException.invalid("INVALID_REQUEST", "Prices must be above zero.");
+			throw new TradingException(TradingError.INVALID_REQUEST, "Prices must be above zero.");
 		}
 		String broker = q.broker().trim().toUpperCase(Locale.ROOT);
 		String instrument = q.instrument() == null ? "" : q.instrument().trim().toUpperCase(Locale.ROOT);
 		String exchange = Segment.exchangeOf(instrument);
-		boolean equity = exchange.equals("NSE") || exchange.equals("BSE");
+		boolean equity = Exchange.find(exchange).map(Exchange::isEquity).orElse(false);
 		Product product = q.product() != null ? q.product() : equity ? Product.CNC : Product.NRML;
 		if (!equity && (product == Product.CNC || product == Product.MTF)) {
-			throw TradingException.invalid("INVALID_REQUEST", product + " is for shares on NSE or BSE.");
+			throw new TradingException(TradingError.INVALID_REQUEST, product + " is for shares on NSE or BSE.");
 		}
 		Segment segment = Segment.of(instrument, product);
 		if (segment == null) {
-			throw TradingException.invalid("INVALID_REQUEST",
+			throw new TradingException(TradingError.INVALID_REQUEST,
 					"No charge segment for " + instrument + ": give EXCHANGE:SYMBOL, a share, a future or an option.");
 		}
 		boolean atExpiry = q.settlePrice() != null;
 		if (atExpiry && segment != Segment.OPT) {
-			throw TradingException.invalid("INVALID_REQUEST", "settle is for an NFO or BFO option held to expiry.");
+			throw new TradingException(TradingError.INVALID_REQUEST, "settle is for an NFO or BFO option held to expiry.");
 		}
 		if (atExpiry && q.exitPrice() != null) {
-			throw TradingException.invalid("INVALID_REQUEST", "Give exit (closed before expiry) or settle (held to"
+			throw new TradingException(TradingError.INVALID_REQUEST, "Give exit (closed before expiry) or settle (held to"
 					+ " expiry), not both.");
 		}
-		String ratesBroker = PaperExchange.CODE.equals(broker) ? paper.feedCode() : broker;
+		String ratesBroker = brokers.marketCode(broker);
 		if (ratesBroker == null) {
-			throw TradingException.conflict("NO_CHARGE_RATES",
+			throw new TradingException(TradingError.NO_CHARGE_RATES,
 					"Paper has no price feed broker (app.paper.price-feed), so no rates price its trades.");
 		}
 		Contract contract = contracts.contract(broker, instrument);
 		if (contract.problem() != null) {
-			throw TradingException.conflict("NO_MULTIPLIER", contract.problem());
+			throw new TradingException(TradingError.NO_MULTIPLIER, contract.problem());
 		}
 		BigDecimal units = contract.units();
 
@@ -212,8 +214,8 @@ public class ChargesEstimator {
 		if (product == Product.MTF) {
 			notes.add("MTF interest is not included.");
 		}
-		if (PaperExchange.CODE.equals(broker)) {
-			notes.add("Paper is charged with " + ratesBroker + " rates, as the same trade would be live.");
+		if (brokers.simulated(broker)) {
+			notes.add(BrokerProfile.name(broker) + " is charged with " + ratesBroker + " rates, as the same trade would be live.");
 		}
 		return new Estimate(broker, ratesBroker, instrument, segment, product, q.side(), quantity, units,
 				q.entryPrice(), q.exitPrice(), sameDay, atExpiry, q.settlePrice(), intrinsic, entry, exit, total, breakeven,
@@ -261,17 +263,17 @@ public class ChargesEstimator {
 	private Option option(String ratesBroker, String instrument) {
 		int colon = instrument.indexOf(':');
 		InstrumentView view = instruments.find(ratesBroker, instrument.substring(0, colon), instrument.substring(colon + 1))
-				.orElseThrow(() -> TradingException.conflict("INSTRUMENT_UNKNOWN", instrument + " is not on " + ratesBroker
+				.orElseThrow(() -> new TradingException(TradingError.INSTRUMENT_UNKNOWN, instrument + " is not on " + ratesBroker
 						+ "'s instrument list here, so its strike is unknown. Load the list and try again."));
 		String type = view.instrumentType() == null ? "" : view.instrumentType().toUpperCase(Locale.ROOT);
 		if (view.strike() == null || !(type.equals("CE") || type.equals("PE"))) {
-			throw TradingException.invalid("INVALID_REQUEST", instrument + " is not an option on the list.");
+			throw new TradingException(TradingError.INVALID_REQUEST, instrument + " is not an option on the list.");
 		}
 		return new Option(view.strike(), type.equals("CE"));
 	}
 
 	private static TradingException noRates(String broker, Segment segment) {
-		return TradingException.conflict("NO_CHARGE_RATES",
+		return new TradingException(TradingError.NO_CHARGE_RATES,
 				"No " + broker + " rates for " + segment + ": an admin adds them in charge rates.");
 	}
 
@@ -281,9 +283,6 @@ public class ChargesEstimator {
 
 	private Map<Component, ChargeRate> rates(String broker, Segment segment, Instant at, OrderSide side,
 			String exchange) {
-		return ChargesCalculator.pick(
-				rates.findByBrokerCodeAndSegmentAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(broker,
-						segment, at),
-				side, exchange);
+		return rates.inForce(broker, segment, at, side, exchange);
 	}
 }

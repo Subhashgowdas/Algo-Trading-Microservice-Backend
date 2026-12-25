@@ -22,25 +22,25 @@ import jakarta.validation.Valid;
 @RequestMapping("/api/admin/trading/kill-switch")
 public class AdminTradingController {
 
-	private final TradingService trading;
+	private final StatusService status;
 
-	public AdminTradingController(TradingService trading) {
-		this.trading = trading;
+	public AdminTradingController(StatusService status) {
+		this.status = status;
 	}
 
 	@GetMapping
 	public KillSwitchView platform() {
-		return trading.platformView();
+		return status.platformView();
 	}
 
 	@PostMapping
 	public KillSwitchView engage(@AuthenticationPrincipal AuthenticatedUser admin,
 			@Valid @RequestBody(required = false) KillSwitchBody body) {
-		return trading.engagePlatformKillSwitch(admin.userId(), body == null ? null : body.reason());
+		return status.engagePlatformKillSwitch(admin.userId(), body == null ? null : body.reason());
 	}
 
 	@DeleteMapping
 	public KillSwitchView release(@AuthenticationPrincipal AuthenticatedUser admin) {
-		return trading.releasePlatformKillSwitch(admin.userId());
+		return status.releasePlatformKillSwitch(admin.userId());
 	}
 }

@@ -1,9 +1,9 @@
 package com.algotrade.marketdata.api;
 
+import java.time.format.DateTimeParseException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,15 +18,15 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import com.algotrade.marketdata.candles.HistoricalService;
+import com.algotrade.marketdata.candles.Candles;
 import com.algotrade.marketdata.candles.Interval;
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.instruments.InstrumentIndex;
 import com.algotrade.marketdata.kite.KiteAccess;
 import com.algotrade.marketdata.kite.MarketDataException;
 import com.algotrade.marketdata.options.OptionChainService;
-import com.algotrade.marketdata.ticker.KiteTicker;
-import com.algotrade.marketdata.ticker.Quotes;
+import com.algotrade.marketdata.port.CandleHistory;
+import com.algotrade.marketdata.port.InstrumentCatalog;
+import com.algotrade.marketdata.port.TickStream;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.security.AuthenticatedUser;
 
@@ -43,27 +43,25 @@ import com.algotrade.security.AuthenticatedUser;
 public class MarketDataController {
 
 	/** Accounts this service may answer: Zerodha's, and paper (which trades on Zerodha's prices). */
-	static final Set<String> BROKERS = Set.of(KiteAccess.BROKER, "PAPER");
+	static final String PAPER = "PAPER";
+	static final Set<String> BROKERS = Set.of(KiteAccess.BROKER, PAPER);
 
 	public record StatusView(String broker, boolean enabled, Boolean loggedIn, boolean streaming, int subscribed,
 			long openStreams, Instant instrumentsLoadedAt, Integer instrumentCount, String note) {}
 
-
 	private final KiteAccess kite;
-	private final InstrumentIndex index;
-	private final Quotes quotes;
-	private final HistoricalService history;
+	private final InstrumentCatalog index;
+	private final CandleHistory history;
 	private final OptionChainService chains;
 	private final StreamHub hub;
-	private final KiteTicker ticker;
+	private final TickStream ticker;
 	private final QuoteReader reader;
 
-	public MarketDataController(KiteAccess kite, InstrumentIndex index, Quotes quotes,
-			HistoricalService history, OptionChainService chains, StreamHub hub, KiteTicker ticker, QuoteReader reader) {
+	public MarketDataController(KiteAccess kite, InstrumentCatalog index, CandleHistory history,
+			OptionChainService chains, StreamHub hub, TickStream ticker, QuoteReader reader) {
 		this.reader = reader;
 		this.kite = kite;
 		this.index = index;
-		this.quotes = quotes;
 		this.history = history;
 		this.chains = chains;
 		this.hub = hub;
@@ -106,12 +104,12 @@ public class MarketDataController {
 	 * ({@code 2026-12-01T09:15}); {@code to} left out: up to now. A date as {@code to} includes that day.
 	 */
 	@GetMapping("/candles")
-	public HistoricalService.Candles candles(@AuthenticationPrincipal AuthenticatedUser user,
+	public Candles candles(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(name = "i") String instrument, @RequestParam String interval, @RequestParam String from,
 			@RequestParam(required = false) String to, @RequestParam(defaultValue = "false") boolean continuous,
 			@RequestParam(required = false) String broker) {
 		broker(broker);
-		return history.candles(user.userId(), InstrumentIndex.normalize(instrument), interval(interval),
+		return history.candles(user.userId(), Instrument.normalize(instrument), interval(interval),
 				time(from, "from", false), to == null || to.isBlank() ? null : time(to, "to", true), continuous);
 	}
 
@@ -182,7 +180,7 @@ public class MarketDataController {
 		for (String r : raw == null ? List.<String>of() : raw) {
 			for (String part : r.split(",")) {
 				if (!part.isBlank()) {
-					names.add(InstrumentIndex.normalize(part));
+					names.add(Instrument.normalize(part));
 				}
 			}
 		}

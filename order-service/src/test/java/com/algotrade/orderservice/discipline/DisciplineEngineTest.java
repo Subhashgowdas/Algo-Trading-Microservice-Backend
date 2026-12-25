@@ -4,9 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.algotrade.orderservice.broker.model.EntryChoices;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.Variety;
 import com.algotrade.orderservice.support.DefaultRules;
 
 /**
@@ -215,8 +220,8 @@ class DisciplineEngineTest {
 
 	@Test
 	void anIcebergNeedsAtLeastOneUnitPerLeg() {
-		var iceberg = new com.algotrade.orderservice.broker.EntryChoices(null,
-				com.algotrade.orderservice.broker.Variety.ICEBERG, null, null, 4);
+		var iceberg = new com.algotrade.orderservice.broker.model.EntryChoices(null,
+				com.algotrade.orderservice.broker.model.Variety.ICEBERG, null, null, 4);
 		PlanRequest three = longPlan(3).with(iceberg);
 		PlanRequest twoLots = longPlan(150).with(iceberg);
 
@@ -304,8 +309,8 @@ class DisciplineEngineTest {
 
 	@Test
 	void anIntradayEntryOnlyWhileThereIsTimeBeforeOurExit() {
-		PlanRequest mis = longPlan(null).with(new com.algotrade.orderservice.broker.EntryChoices(
-				com.algotrade.orderservice.broker.Product.MIS, null, null, null, null));
+		PlanRequest mis = longPlan(null).with(new com.algotrade.orderservice.broker.model.EntryChoices(
+				com.algotrade.orderservice.broker.model.Product.MIS, null, null, null, null));
 		// NOW is 10:30 IST.
 		Intraday today = new Intraday(Instant.parse("2026-12-17T09:30:00Z"), Instant.parse("2026-12-17T09:45:00Z"),
 				Instant.parse("2026-12-17T09:55:00Z"));
@@ -325,6 +330,70 @@ class DisciplineEngineTest {
 		assertThat(check(DisciplineEngine.decide(mis, DEFAULTS, FRESH, PRICE_100, null, null, NOW), "MIS_CUTOFF")
 				.passed()).isFalse();
 		assertThat(decide(longPlan(null), FRESH, PRICE_100).checks()).noneMatch(c -> c.code().equals("MIS_CUTOFF"));
+	}
+
+	// ---------------------------------------------------------------- the broker's margin
+
+	/** ₹50,000 free on a ₹10,00,000 account: the free funds bind before the largest position does. */
+	private static final AccountState LOW_CASH = new AccountState(bd("1000000"), bd("50000"), 0, BigDecimal.ZERO, 0,
+			BigDecimal.ZERO, BigDecimal.ZERO, 0, null, null);
+
+	private static Decision withMargin(PlanRequest plan, AccountState state, Margin margin) {
+		return DisciplineEngine.decide(plan, DEFAULTS, state, PRICE_100, null, null, Contract.PLAIN, margin, NOW);
+	}
+
+	@Test
+	void theFundsCheckComparesTheBrokersMarginWithTheFreeFunds() {
+		// 1,000 at ₹100 is ₹1,00,000, twice the free funds; Zerodha blocks ₹20 a share for it.
+		assertThat(failed(withMargin(longPlan(1000), LOW_CASH, Margin.FULL_VALUE))).contains("FUNDS");
+
+		Decision decision = withMargin(longPlan(1000), LOW_CASH, Margin.of(bd("20"), "Zerodha's margin"));
+
+		assertThat(failed(decision)).doesNotContain("FUNDS");
+		assertThat(check(decision, "FUNDS").message()).isEqualTo(
+				"Free funds ₹50000.00 cover the margin of ₹20000.00 (Zerodha's margin).");
+		assertThat(decision.blockedAmount()).isEqualByComparingTo("20000");
+
+		Decision tooBig = withMargin(longPlan(1000), LOW_CASH, Margin.of(bd("60"), "Zerodha's margin"));
+		assertThat(check(tooBig, "FUNDS").message()).isEqualTo(
+				"Needs a margin of ₹60000.00 (Zerodha's margin); free funds are ₹50000.00.");
+	}
+
+	@Test
+	void sizingByFreeFundsUsesTheMargin() {
+		// The full value: ₹50,000 buys 500 at ₹100. A ₹20 margin a share lets the largest position (1,600) bind.
+		assertThat(withMargin(longPlan(null), LOW_CASH, Margin.FULL_VALUE).quantity()).isEqualTo(500);
+
+		Decision decision = withMargin(longPlan(null), LOW_CASH, Margin.of(bd("20"), "Zerodha's margin"));
+
+		assertThat(decision.quantity()).isEqualTo(1600);
+		assertThat(decision.blockedAmount()).isEqualByComparingTo("32000");
+	}
+
+	@Test
+	void theLargestPositionStaysOnTheFullValue() {
+		// 2,000 at ₹100 is ₹2,00,000, above the ₹1,60,000 limit, however small its margin.
+		Decision decision = withMargin(longPlan(2000), FRESH, Margin.of(bd("1"), "Zerodha's margin"));
+
+		assertThat(failed(decision)).contains("POSITION_SIZE").doesNotContain("FUNDS");
+	}
+
+	@Test
+	void withoutTheBrokersMarginTheFullValueIsCountedAndSaidSo() {
+		Decision decision = withMargin(longPlan(100), FRESH, Margin.fullValue("Zerodha gives no margin for an order."));
+
+		assertThat(check(decision, "FUNDS").message())
+				.endsWith("Counted at the full value: Zerodha gives no margin for an order.");
+		assertThat(decision.blockedAmount()).isEqualByComparingTo("10000");
+	}
+
+	@Test
+	void anUnknownMarginFailsTheFundsCheck() {
+		Decision decision = withMargin(plan(Side.SHORT, EntryType.MARKET, null, "102", "96", 10), FRESH,
+				Margin.unknown("Selling an option needs the broker's margin for it."));
+
+		assertThat(failed(decision)).contains("FUNDS");
+		assertThat(check(decision, "FUNDS").message()).isEqualTo("Selling an option needs the broker's margin for it.");
 	}
 
 	static BigDecimal bd(String value) {

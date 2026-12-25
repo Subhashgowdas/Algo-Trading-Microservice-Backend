@@ -235,7 +235,7 @@ class OrderChangeTest {
 	@Test
 	void anOrderChangedTwentyFiveTimesIsNotChangedAgain() {
 		long id = openLong();
-		ReflectionTestUtils.setField(h.order(id, OrderRole.STOP), "modifyCount", BrokerOrder.MAX_MODIFICATIONS);
+		ReflectionTestUtils.setField(h.order(id, OrderRole.STOP), "modifyCount", broker.profile().maxModifications());
 
 		assertThat(code(() -> h.change(id, null, "99", null, "change-0001"))).isEqualTo("MODIFY_LIMIT");
 		assertThat(broker.modifies).isEmpty();

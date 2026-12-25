@@ -1,8 +1,9 @@
 package com.algotrade.orderservice.discipline;
 
 import java.math.BigDecimal;
-import java.util.List;
+import java.util.Arrays;
 import java.util.function.Function;
+import java.util.List;
 
 /**
  * The settings that bind one trader at one broker, resolved (trader, then platform, then default)
@@ -25,43 +26,39 @@ public record TradingRules(
 		BigDecimal priceBandPercent) {
 
 	/** Every setting the engine needs: none may be empty (an admin sets them for each role). */
-	public static final List<String> KEYS = List.of("risk.perTrade.percent", "risk.dailyLoss.scope",
-			"risk.dailyLoss.percent", "risk.weeklyLoss.percent", "capital.deployable.percent",
-			"exposure.maxPosition.percent", "exposure.maxOpenPositions", "behaviour.maxEntriesPerDay",
-			"behaviour.cooldownAfterLoss.minutes", "behaviour.consecutiveLosses.stop", "behaviour.reentry.minutes",
-			"plan.minRewardToRisk", "execution.stalePrice.seconds", "execution.priceBand.percent");
+	public static final List<String> KEYS = Arrays.stream(RuleKey.values()).map(RuleKey::key).toList();
 
 	/** @param valueOf a setting's resolved value by key; every one of {@link #KEYS} must be set */
 	public static TradingRules from(Function<String, String> valueOf) {
 		return new TradingRules(
-				decimal(valueOf, "risk.perTrade.percent"),
-				"PER_BROKER".equals(valueOf.apply("risk.dailyLoss.scope")),
-				decimal(valueOf, "risk.dailyLoss.percent"),
-				decimal(valueOf, "risk.weeklyLoss.percent"),
-				decimal(valueOf, "capital.deployable.percent"),
-				decimal(valueOf, "exposure.maxPosition.percent"),
-				integer(valueOf, "exposure.maxOpenPositions"),
-				integer(valueOf, "behaviour.maxEntriesPerDay"),
-				integer(valueOf, "behaviour.cooldownAfterLoss.minutes"),
-				integer(valueOf, "behaviour.consecutiveLosses.stop"),
-				integer(valueOf, "behaviour.reentry.minutes"),
-				decimal(valueOf, "plan.minRewardToRisk"),
-				integer(valueOf, "execution.stalePrice.seconds"),
-				decimal(valueOf, "execution.priceBand.percent"));
+				decimal(valueOf, RuleKey.RISK_PER_TRADE_PERCENT),
+				DailyLossScope.PER_BROKER.name().equals(valueOf.apply(RuleKey.DAILY_LOSS_SCOPE.key())),
+				decimal(valueOf, RuleKey.DAILY_LOSS_PERCENT),
+				decimal(valueOf, RuleKey.WEEKLY_LOSS_PERCENT),
+				decimal(valueOf, RuleKey.DEPLOYABLE_PERCENT),
+				decimal(valueOf, RuleKey.MAX_POSITION_PERCENT),
+				integer(valueOf, RuleKey.MAX_OPEN_POSITIONS),
+				integer(valueOf, RuleKey.MAX_ENTRIES_PER_DAY),
+				integer(valueOf, RuleKey.COOLDOWN_AFTER_LOSS_MINUTES),
+				integer(valueOf, RuleKey.CONSECUTIVE_LOSSES_STOP),
+				integer(valueOf, RuleKey.REENTRY_MINUTES),
+				decimal(valueOf, RuleKey.MIN_REWARD_TO_RISK),
+				integer(valueOf, RuleKey.STALE_PRICE_SECONDS),
+				decimal(valueOf, RuleKey.PRICE_BAND_PERCENT));
 	}
 
-	private static BigDecimal decimal(Function<String, String> valueOf, String key) {
+	private static BigDecimal decimal(Function<String, String> valueOf, RuleKey key) {
 		return new BigDecimal(required(valueOf, key));
 	}
 
-	private static int integer(Function<String, String> valueOf, String key) {
+	private static int integer(Function<String, String> valueOf, RuleKey key) {
 		return Integer.parseInt(required(valueOf, key));
 	}
 
-	private static String required(Function<String, String> valueOf, String key) {
-		String value = valueOf.apply(key);
+	private static String required(Function<String, String> valueOf, RuleKey key) {
+		String value = valueOf.apply(key.key());
 		if (value == null) {
-			throw new IllegalStateException("Setting " + key + " has no value");
+			throw new IllegalStateException("Setting " + key.key() + " has no value");
 		}
 		return value;
 	}

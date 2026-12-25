@@ -24,10 +24,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
 import com.algotrade.marketdata.kite.KiteAccess;
-import com.algotrade.marketdata.kite.KiteSession;
+import com.algotrade.marketdata.port.TickStream;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Tick;
 import com.algotrade.marketdata.ticks.TickBook;
+import com.algotrade.security.brokersession.BrokerSession;
 
 import jakarta.annotation.PreDestroy;
 
@@ -40,7 +41,7 @@ import jakarta.annotation.PreDestroy;
  * to 60 s) and everything is subscribed again. Ticks go into the {@link TickBook} and to the
  * listeners (live candles).
  */
-public class KiteTicker {
+public class KiteTicker implements TickStream {
 
 	/** Opens a socket; the JDK's in production, a fake in tests. */
 	public interface Connector {
@@ -148,11 +149,13 @@ public class KiteTicker {
 		return false;
 	}
 
+	@Override
 	public boolean isConnected(long userId) {
 		Link link = links.get(userId);
 		return link != null && link.socket != null && !link.socket.isInputClosed();
 	}
 
+	@Override
 	public int subscribed(long userId) {
 		Link link = links.get(userId);
 		return link == null ? 0 : link.sent.size();
@@ -191,7 +194,7 @@ public class KiteTicker {
 		if (link.connecting || now.isBefore(link.nextAttempt)) {
 			return;
 		}
-		Optional<KiteSession> session;
+		Optional<BrokerSession> session;
 		try {
 			session = kite.find(userId);
 		} catch (RuntimeException e) {
@@ -342,7 +345,7 @@ public class KiteTicker {
 	}
 
 	/** wss://ws.kite.trade?api_key=…&amp;access_token=… (never logged: it carries the token). */
-	private URI uri(KiteSession session) {
+	private URI uri(BrokerSession session) {
 		String query = "api_key=" + URLEncoder.encode(session.apiKey(), StandardCharsets.UTF_8) + "&access_token="
 				+ URLEncoder.encode(session.accessToken(), StandardCharsets.UTF_8);
 		String base = wsUrl.toString();

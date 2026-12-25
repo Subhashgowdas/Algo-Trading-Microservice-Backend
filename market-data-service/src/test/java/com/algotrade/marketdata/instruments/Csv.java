@@ -49,7 +49,7 @@ public final class Csv {
 	}
 
 	/** An index snapshot of these rows. */
-	public static InstrumentIndex.Snapshot snapshot() {
+	public static InstrumentList snapshot() {
 		return InstrumentIndex.index(rows(), java.time.Instant.parse("2026-12-23T03:30:00Z"));
 	}
 }

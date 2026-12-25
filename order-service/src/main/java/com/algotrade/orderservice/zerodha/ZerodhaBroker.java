@@ -1,0 +1,49 @@
+package com.algotrade.orderservice.zerodha;
+
+import java.time.Clock;
+
+import com.algotrade.orderservice.broker.Broker;
+import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.port.BrokerPrices;
+import com.algotrade.security.brokersession.BrokerSessions;
+
+/**
+ * Zerodha through Kite Connect v3, put together: {@link ZerodhaOrders}, {@link ZerodhaRules},
+ * {@link ZerodhaAccount}, {@link ZerodhaGtt} and {@link ZerodhaConversion} over one {@link KiteRoute},
+ * with prices from market-data-service. Nothing outside this package sees Kite.
+ */
+public final class ZerodhaBroker {
+
+	public static final String CODE = "ZERODHA";
+
+	private final ZerodhaOrders orders;
+	private final Broker broker;
+
+	/** Straight to Kite with the user's session. */
+	public ZerodhaBroker(ZerodhaProperties properties, BrokerSessions sessions, BrokerPrices prices, Clock clock) {
+		this(properties, new DirectKite(properties, sessions), prices, clock);
+	}
+
+	ZerodhaBroker(ZerodhaProperties properties, KiteRoute route, BrokerPrices prices, Clock clock) {
+		KiteCalls calls = new KiteCalls(route);
+		this.orders = new ZerodhaOrders(calls, properties.marketProtection());
+		this.broker = Broker.builder(ZerodhaProfile.PROFILE)
+				.orders(orders)
+				.rules(new ZerodhaRules(Product.valueOf(properties.product())))
+				.account(new ZerodhaAccount(calls, clock))
+				.prices(prices)
+				.gtt(new ZerodhaGtt(calls))
+				.conversion(new ZerodhaConversion(calls))
+				.build();
+	}
+
+	/** Zerodha as the rest of the service sees it. */
+	public Broker broker() {
+		return broker;
+	}
+
+	/** For the order stream: today's order book. */
+	ZerodhaOrders orders() {
+		return orders;
+	}
+}

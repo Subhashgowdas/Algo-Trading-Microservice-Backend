@@ -29,8 +29,8 @@ import com.algotrade.marketdata.kite.MarketDataException.Reason;
 import com.algotrade.marketdata.options.OptionChainService;
 import com.algotrade.marketdata.options.OptionChainService.Chain;
 import com.algotrade.marketdata.options.OptionChainService.Window;
-import com.algotrade.marketdata.ticker.KiteTicker;
-import com.algotrade.marketdata.ticker.Quotes;
+import com.algotrade.marketdata.port.QuoteSnapshot;
+import com.algotrade.marketdata.port.TickStream;
 import com.algotrade.marketdata.ticker.Subscriptions;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Tick;
@@ -76,12 +76,12 @@ public class StreamHub {
 		}
 	}
 
-	private static final class TickStream extends Stream {
+	private static final class TicksStream extends Stream {
 		final Map<Long, Instrument> instruments;
 		final Map<Long, Long> sentSeq = new HashMap<>();
 		final Interval candles;
 
-		TickStream(String id, long userId, SseEmitter emitter, Instant now, Map<Long, Instrument> instruments,
+		TicksStream(String id, long userId, SseEmitter emitter, Instant now, Map<Long, Instrument> instruments,
 				Interval candles) {
 			super(id, userId, emitter, now);
 			this.instruments = instruments;
@@ -100,9 +100,9 @@ public class StreamHub {
 		}
 	}
 
-	private final Quotes quotes;
+	private final QuoteSnapshot quotes;
 	private final TickBook book;
-	private final KiteTicker ticker;
+	private final TickStream ticker;
 	private final Subscriptions subscriptions;
 	private final OptionChainService chains;
 	private final LiveCandles live;
@@ -111,7 +111,7 @@ public class StreamHub {
 	private final Map<String, Stream> streams = new ConcurrentHashMap<>();
 	private final ExecutorService senders = Executors.newVirtualThreadPerTaskExecutor();
 
-	public StreamHub(Quotes quotes, TickBook book, KiteTicker ticker, Subscriptions subscriptions,
+	public StreamHub(QuoteSnapshot quotes, TickBook book, TickStream ticker, Subscriptions subscriptions,
 			OptionChainService chains, LiveCandles live, MarketDataProperties.Stream settings, Clock clock) {
 		this.quotes = quotes;
 		this.book = book;
@@ -144,7 +144,7 @@ public class StreamHub {
 		});
 		String id = subscriptions.open(userId, tokens);
 		SseEmitter emitter = emitter(id);
-		TickStream stream = new TickStream(id, userId, emitter, clock.instant(), Map.copyOf(byToken), candles);
+		TicksStream stream = new TicksStream(id, userId, emitter, clock.instant(), Map.copyOf(byToken), candles);
 		List<QuoteView> snapshot = new ArrayList<>();
 		for (Instrument i : instruments) {
 			book.get(i.token()).ifPresent(e -> stream.sentSeq.put(i.token(), e.seq()));
@@ -184,7 +184,7 @@ public class StreamHub {
 				continue; // still sending the last update: this one folds into the next
 			}
 			try {
-				if (s instanceof TickStream t) {
+				if (s instanceof TicksStream t) {
 					pushTicks(t);
 				} else if (s instanceof ChainStream c) {
 					pushChain(c, now);
@@ -206,7 +206,7 @@ public class StreamHub {
 
 	// ---------------------------------------------------------------- pushing
 
-	private void pushTicks(TickStream s) {
+	private void pushTicks(TicksStream s) {
 		List<QuoteView> changed = new ArrayList<>();
 		List<CandleView> candles = new ArrayList<>();
 		s.instruments.forEach((token, instrument) -> {

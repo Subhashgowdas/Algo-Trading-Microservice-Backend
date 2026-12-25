@@ -17,6 +17,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.CannotCreateTransactionException;
 
 import com.algotrade.security.AuthenticatedUser;
 
@@ -28,6 +29,7 @@ class ModeFilterTest {
 	final TraderModeService modes = mock(TraderModeService.class);
 	final List<Optional<TradingMode>> seen = new ArrayList<>();
 	final FilterChain chain = (request, response) -> seen.add(ModeContext.current());
+	final List<Exception> failures = new ArrayList<>();
 	MockHttpServletResponse response;
 
 	@BeforeEach
@@ -131,12 +133,26 @@ class ModeFilterTest {
 		assertThat(response.getContentAsString()).contains("MODE_REQUIRED");
 	}
 
+	@Test
+	void withTheDatabaseAwayNothingRunsAndTheSharedHandlerAnswers() throws Exception {
+		CannotCreateTransactionException away = new CannotCreateTransactionException("no connection");
+		when(modes.current(anyLong())).thenThrow(away);
+
+		send(false, "POST", "/api/trading/plans", "PAPER");
+
+		assertThat(seen).isEmpty();
+		assertThat(failures).containsExactly(away);
+	}
+
 	private void send(boolean headerRequired, String method, String path, String header) throws Exception {
 		MockHttpServletRequest request = new MockHttpServletRequest(method, path);
 		if (header != null) {
 			request.addHeader(ModeFilter.HEADER, header);
 		}
 		response = new MockHttpServletResponse();
-		new ModeFilter(modes, JsonMapper.builder().build(), headerRequired).doFilter(request, response, chain);
+		new ModeFilter(modes, JsonMapper.builder().build(), headerRequired, (req, res, handler, failure) -> {
+			failures.add(failure);
+			return null;
+		}).doFilter(request, response, chain);
 	}
 }
