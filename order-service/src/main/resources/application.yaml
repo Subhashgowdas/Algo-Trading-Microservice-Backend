@@ -1,0 +1,123 @@
+# ============================
+# Order Service Configuration
+# ============================
+# Today: trading settings (platform defaults set by admins, each trader's own values on top).
+# Next: the discipline engine, order lifecycle and journal (see the order system design doc).
+server:
+  port: 8083
+
+spring:
+  application:
+    name: order-service
+  profiles:
+    # dev (application-dev.yaml) when SPRING_PROFILES_ACTIVE is not set: local defaults.
+    default: dev
+  config:
+    # Local development: secrets live in order-service/.env (git-ignored, see .env.example).
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
+  datasource:
+    url: ${ORDER_DB_URL:jdbc:postgresql://localhost:5432/algotrade_order_db}
+    username: ${ORDER_DB_USERNAME:postgres}
+    password: ${ORDER_DB_PASSWORD}               # required, no default
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: order-service
+  jpa:
+    hibernate:
+      ddl-auto: validate                         # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
+    open-in-view: false
+    properties:
+      hibernate:
+        default_batch_fetch_size: 50             # lazy collections load 50 owners at a time, not one by one
+  threads:
+    virtual:
+      enabled: true
+
+algotrade:
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service             # must match auth-service app.jwt.issuer
+      audience: order-service                    # must be in auth-service app.jwt.audiences
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
+    public-paths:
+      - /v3/api-docs/**                          # OpenAPI spec; served only when springdoc.api-docs.enabled
+
+springdoc:
+  api-docs:
+    enabled: false                               # dev profile: true
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
+app:
+  trading:
+    zone: Asia/Kolkata                           # days and weeks (loss limits, pre-commitment) start at midnight here
+    mode:                                        # paper and live kept apart (SQL 15); each user's switch: /api/trading/mode
+      header-required: false                     # true: a trading request without X-Trading-Mode is refused (once every client sends it)
+    expiry:                                      # futures and options the exchange settles at expiry (SQL 22)
+      check-every: 60000                         # ms: open contracts are checked for their expiry this often; settled on the verified close, the day after expiry
+      close:                                     # when contracts stop trading on their expiry day (IST); MCX, CDS and BCD ones are settled by hand
+        NFO: "15:30"
+        BFO: "15:30"
+        CDS: "12:30"
+        BCD: "12:30"
+        MCX: "23:30"
+    order-rate:
+      max-wait: 5s                               # an order waits up to this for its turn at the broker (its orders-a-second, per login); longer: refused, never sent
+  paper:
+    starting-capital: 1000000                    # a new paper account starts with ₹10,00,000
+    price-feed: ZERODHA                          # paper trades on this broker's live prices, read with each trader's own login (empty: typed prices only)
+    feed-every: 2000                             # ms: open paper orders are checked against live prices this often
+    square-off:                                  # paper's intraday square-off while its feed broker is off here (on: that broker's times)
+      NSE: "15:25"
+      BSE: "15:25"
+      NFO: "15:26"
+      BFO: "15:26"
+      CDS: "16:45"
+      BCD: "16:45"
+      MCX: "23:30"
+  reports:
+    snapshot-cron: "0 5 * * * *"                 # each finished day's results are written at :05 past every hour (catch-up over 7 days)
+  brokers:
+    zerodha:
+      enabled: false                             # true needs INTERNAL_API_KEY (sessions come from broker-service); while off, ZERODHA plans are refused
+      base-url: https://api.kite.trade
+      product: CNC                               # equity plans that name no product (CNC or MTF); derivatives: NRML
+      market-protection: "-1"                    # Kite refuses API MARKET and SL-M orders without it; -1 = Zerodha picks the band
+      connect-timeout: 3s
+      read-timeout: 7s                           # an unanswered send is UNKNOWN and looked up by tag, never resent
+      stream:                                    # Kite's WebSocket order updates, plus the order book as a fallback
+        url: wss://ws.kite.trade
+        check-every: 5000                        # ms: open or close sockets as orders go live or settle
+        poll-every: 30s                          # read the order book anyway (and always right after a reconnect)
+  execution-gateway:                             # the service on the whitelisted IP that talks to the broker
+    urls: ${EXECUTION_GATEWAY_URLS:}             # in order, comma-separated: the active gateway, then its standby; empty: straight to the broker from here
+    internal-api-key: ${INTERNAL_API_KEY:}      # same value as execution-gateway
+    connect-timeout: 1s                          # not connected: nothing was sent, the standby is asked
+    read-timeout: 12s                            # longer than the gateway may take (login, turn, broker); past it an order is UNKNOWN, never resent
+  internal:                                      # API for other AlgoTrade services (notification-service): off without a key
+    api-key: ${INTERNAL_API_KEY:}               # the same value in every service; at least 32 characters
+  broker-service:                                # where Zerodha sessions come from (internal API)
+    url: ${BROKER_SERVICE_URL:http://localhost:8082}
+    internal-api-key: ${INTERNAL_API_KEY:}      # same value as broker-service; required once Zerodha is enabled
+  market-data:                                   # live prices from market-data-service's ticker (internal API); the only source
+    url: ${MARKET_DATA_URL:http://localhost:8084}
+    internal-api-key: ${INTERNAL_API_KEY:}      # same value as market-data-service
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db

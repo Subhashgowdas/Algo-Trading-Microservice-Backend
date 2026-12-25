@@ -22,14 +22,6 @@ public record AuthenticatedUser(long userId, String email, Set<String> roles, Se
 		scopes = Set.copyOf(scopes);
 	}
 
-	public boolean hasScope(String scope) {
-		return scopes.contains(scope);
-	}
-
-	public boolean hasRole(String role) {
-		return roles.contains(role);
-	}
-
 	/** The user id: what Spring Security, logs and auditing see as the name. */
 	@Override
 	public String getName() {

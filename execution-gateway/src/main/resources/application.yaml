@@ -1,0 +1,70 @@
+# ================================
+# Execution Gateway Configuration
+# ================================
+# Makes the broker calls order-service asks for (internal API only), from the static IP whitelisted at
+# the broker. No database, no state: a second instance on a second whitelisted IP is the standby, and
+# order-service lists both in order (app.execution-gateway.urls).
+server:
+  port: 8085
+
+spring:
+  application:
+    name: execution-gateway
+  config:
+    # Local development: secrets live in execution-gateway/.env (git-ignored).
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    formcontent:
+      filter:
+        enabled: false                           # a PUT form goes on to the broker as it came
+
+algotrade:
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service
+      audience: execution-gateway                # no user token opens anything here: only /internal, with the service key
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}  # required by the starter; no browser calls this service
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
+app:
+  gateway:
+    brokers:                                     # another broker is another entry, not code
+      ZERODHA:
+        base-url: https://api.kite.trade
+        authorization: "token {apiKey}:{accessToken}"
+        headers:
+          X-Kite-Version: "3"
+        connect-timeout: 2s                      # past it nothing was sent
+        read-timeout: 7s                         # past it the outcome is unknown; never repeated
+        orders-per-second: 10                    # Kite's limit, per login; order-service paces them already
+        max-wait: 1s                             # an order waits this long for its turn, then it is refused
+        allow:                                   # the only calls that pass; path is a regular expression
+          - { methods: [POST], path: "/orders/(regular|amo|iceberg)", order: true }
+          - { methods: [PUT, DELETE], path: "/orders/(regular|amo|iceberg)/[0-9]{1,30}", order: true }
+          - { methods: [GET], path: "/orders" }
+          - { methods: [GET, POST], path: "/gtt/triggers" }
+          - { methods: [GET, PUT, DELETE], path: "/gtt/triggers/[0-9]{1,30}" }
+          - { methods: [GET, PUT], path: "/portfolio/positions" }
+          - { methods: [GET], path: "/portfolio/holdings" }
+          - { methods: [GET], path: "/user/margins/(equity|commodity)" }
+          - { methods: [POST], path: "/margins/(orders|basket)" }
+  broker-service:                                # where the day's broker sessions come from (internal API)
+    url: ${BROKER_SERVICE_URL:http://localhost:8082}
+    internal-api-key: ${INTERNAL_API_KEY:}       # required, at least 32 characters, the same in every service
+    timeout: 2s
+  internal:                                      # this service's only API
+    api-key: ${INTERNAL_API_KEY:}
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true

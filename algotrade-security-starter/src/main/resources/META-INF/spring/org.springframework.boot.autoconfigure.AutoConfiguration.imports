@@ -1,1 +1,2 @@
 com.algotrade.security.AlgoTradeSecurityAutoConfiguration
+com.algotrade.security.internal.InternalApiAutoConfiguration

@@ -1,0 +1,119 @@
+# ==================================
+# Notification Service Configuration
+# ==================================
+# Emails about trading: the daily and weekly audit of each trader, and alerts on GTTs. Every email is
+# stored first and sent from there, so none is lost or sent twice. Figures come from order-service and
+# addresses from auth-service; nothing of either is kept here.
+server:
+  port: 8086
+
+spring:
+  application:
+    name: notification-service
+  profiles:
+    default: dev                                 # application-dev.yaml when SPRING_PROFILES_ACTIVE is not set
+  config:
+    # Local development: secrets live in notification-service/.env (git-ignored, see .env.example).
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
+  datasource:
+    url: ${NOTIFICATION_DB_URL:jdbc:postgresql://localhost:5432/algotrade_notification_db}
+    username: ${NOTIFICATION_DB_USERNAME:postgres}
+    password: ${NOTIFICATION_DB_PASSWORD}        # required, no default
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 5
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: notification-service
+  threads:
+    virtual:
+      enabled: true
+
+algotrade:
+  email:                                         # algotrade-email-starter; the same variables as auth-service
+    mode: ${EMAIL_PROVIDER:smtp}                 # smtp | mock (mock writes emails to the log; dev profile default)
+    from: ${MAIL_FROM:${MAIL_USERNAME:}}         # the sender; Gmail sends only as the signed-in account
+    from-name: AlgoTrade
+    template-store: database                     # the email_templates table, edited at /api/admin/email-templates
+    providers:                                   # tried in this order; one with an empty host is skipped
+      - name: ${EMAIL_PRIMARY_NAME:gmail}
+        host: ${EMAIL_PRIMARY_HOST:smtp.gmail.com}
+        port: ${EMAIL_PRIMARY_PORT:587}
+        username: ${EMAIL_PRIMARY_USERNAME:${MAIL_USERNAME:}}
+        password: ${EMAIL_PRIMARY_PASSWORD:${MAIL_PASSWORD:}}   # Gmail: an app password
+        start-tls: ${EMAIL_PRIMARY_START_TLS:true}              # false only for a local test server (Mailpit)
+      - name: ${EMAIL_BACKUP_NAME:brevo}
+        host: ${EMAIL_BACKUP_HOST:}              # smtp-relay.brevo.com to turn the backup on
+        port: ${EMAIL_BACKUP_PORT:587}
+        username: ${EMAIL_BACKUP_USERNAME:}      # Brevo: the SMTP login (not the sender address)
+        password: ${EMAIL_BACKUP_PASSWORD:}      # Brevo: an SMTP key
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service             # must match auth-service app.jwt.issuer
+      audience: notification-service             # must be in auth-service app.jwt.audiences
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
+    public-paths:
+      - /api/notifications/unsubscribe           # opened from an email; the signed link is the proof
+      - /v3/api-docs/**                          # OpenAPI spec; served only when springdoc.api-docs.enabled
+
+springdoc:
+  api-docs:
+    enabled: false                               # dev profile: true
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
+app:
+  zone: Asia/Kolkata                             # report times and the dates in emails
+  outbox:
+    check-every: 5s                              # emails that are due are sent this often
+    batch: 20
+    retry-after: 1m, 5m, 30m, 2h, 6h, 12h        # waits between tries; after the last one an email is FAILED (an admin can resend it)
+    stuck-after: 10m                             # an email whose sending never finished (a crash) is sent again after this
+    keep-for: 90d                                # older emails are deleted, every night
+  reports:
+    check-every: 5m
+    sides: ${REPORT_SIDES:LIVE,PAPER}            # one email for each, never mixed; no email for a period without trades
+    catch-up: 3                                  # after a downtime, at most this many missed reports of a kind are still sent
+    daily:                                       # about the day before (MCX closes at 23:30, so not the same evening)
+      enabled: ${DAILY_REPORT_ENABLED:true}
+      at: ${DAILY_REPORT_AT:07:30}
+    weekly:                                      # about the seven days that ended the day before
+      enabled: ${WEEKLY_REPORT_ENABLED:true}
+      day: ${WEEKLY_REPORT_DAY:SATURDAY}
+      at: ${WEEKLY_REPORT_AT:08:00}
+  alerts:
+    check-every: 10s                             # order-service's journal is read this often
+    sides: ${ALERT_SIDES:LIVE,PAPER}
+    events:                                      # template: the journal lines (order-service JournalEvent) it is sent for
+      GTT_ALERT: >-
+        GTT_TRIGGERED, GTT_STOP_UNFILLED, GTT_ORDER_REFUSED, GTT_REFUSED, GTT_NOT_PLACED, GTT_NOT_FOUND,
+        GTT_ENDED, GTT_PRICES_DIFFER
+  unsubscribe:                                   # links in emails that turn one kind of email off
+    public-url: ${NOTIFICATION_PUBLIC_URL:}      # where the internet reaches this service, e.g. https://api.example.com; empty: no links
+    secret: ${UNSUBSCRIBE_SECRET:${INTERNAL_API_KEY:}}  # signs the links; changing it breaks the links in emails already sent
+  services:                                      # the other services' internal APIs
+    order-service-url: ${ORDER_SERVICE_URL:http://localhost:8083}
+    auth-service-url: ${AUTH_SERVICE_URL:http://localhost:8081}
+    internal-api-key: ${INTERNAL_API_KEY:}       # required, at least 32 characters, the same in every service
+    connect-timeout: 3s
+    read-timeout: 20s                            # a week's audit of everyone
+
+management:
+  health:
+    mail:
+      enabled: false                             # an email outage must not take the service out: emails wait and are retried
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db

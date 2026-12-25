@@ -21,9 +21,17 @@ spring:
     username: ${AUTH_DB_USERNAME:postgres}
     password: ${AUTH_DB_PASSWORD}                # required, no default
     driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: auth-service
   jpa:
     hibernate:
-      ddl-auto: validate
+      ddl-auto: validate                       # tables come from scripts/SQL scripts (run by hand); a mismatch stops the start
     open-in-view: false                        # no lazy loading after the transaction; services load what they need
     properties:
       hibernate:
@@ -32,23 +40,12 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
-  mail:
-    host: smtp.gmail.com
-    port: 587
-    username: ${MAIL_USERNAME:}                  # required when app.email.provider=smtp
-    password: ${MAIL_PASSWORD:}                  # Gmail app password; checked at startup by SmtpEmailService
-    properties:
-      mail:
-        smtp:
-          auth: true
-          starttls:
-            enable: true
-            required: true                     # never send the login unencrypted
-          connectiontimeout: 5000              # ms; Jakarta Mail waits forever by default
-          timeout: 5000                        # ms, per server reply
-          writetimeout: 5000                   # ms
+      timeout: 2s                                # with Redis away a call gives up after this, not after 60 s
+      connect-timeout: 2s
 
 app:
+  internal:                                    # API for other AlgoTrade services (notification-service): off without a key
+    api-key: ${INTERNAL_API_KEY:}              # the same value in every service; at least 32 characters
   jwt:                                         # see JwtProperties
     # Never stored in the repository: generate with scripts/generate-jwt-keys.sh, e.g.
     # JWT_PRIVATE_KEY_PATH=file:../.secrets/jwt/private_pkcs8.pem
@@ -56,13 +53,23 @@ app:
     # During a key rotation: the old public key(s), comma-separated, until their tokens expire
     previous-public-key-paths: ${JWT_PREVIOUS_PUBLIC_KEY_PATHS:}
     issuer: algotrade-auth-service
-    audiences: auth-service,broker-service     # services a user token is valid for
+    audiences: auth-service,broker-service,order-service,market-data-service,notification-service  # services a user token is valid for
     access-token-ttl: 15m
     refresh-token-ttl: 7d
   auth:
     refresh-cookie:
       secure: ${AUTH_COOKIE_SECURE:true}       # keep true everywhere; browsers accept Secure on http://localhost
     refresh-grace: 10s                         # a rotated refresh token still works this long (parallel tabs)
+    # Every session ends at this time each day (broker and exchange API sessions do too); empty: off
+    daily-cutoff: ${AUTH_SESSION_DAILY_CUTOFF:06:00}
+    zone: Asia/Kolkata
+  two-factor:                                  # see TwoFactorProperties
+    required: ${AUTH_2FA_REQUIRED:true}         # every account uses an authenticator app; false: optional
+    # REQUIRED: 32 random bytes, base64 (openssl rand -base64 32). Encrypts authenticator secrets;
+    # changing it disables every authenticator (users set two-factor up again at their next sign-in).
+    encryption-key: ${TWO_FACTOR_ENCRYPTION_KEY:}
+    challenge-ttl: 10m                         # time allowed between password and code
+    trusted-device-ttl: 30d                    # "Trust this browser"
   security:
     abuse:                                     # defaults shown; see AbuseProtectionProperties
       login-per-ip: 20
@@ -71,34 +78,52 @@ app:
       login-failures-per-email: 20             # wrong passwords per account from all IPs
       login-failure-window: 15m
       code-verify-attempts: 5
-      code-verify-window: 30m
+      code-verify-window: 15m                  # 5 wrong codes cancel the code for 15 minutes
       code-endpoint-per-ip: 30
       code-endpoint-per-ip-window: 15m
-  email:
-    provider: ${EMAIL_PROVIDER:smtp}           # smtp | mock (mock logs emails; dev profile default)
-    delivery:                                  # the request waits for the send; defaults shown, see EmailDeliveryProperties
-      sender-threads: 4
-      queue-capacity: 20                       # full queue -> 503 EMAIL_UNAVAILABLE
-      max-attempts: 2                          # a rejected login is never retried
-      retry-delay: 1s                          # doubles per retry
-      send-timeout: 10s                        # whole send; keep below the web app's UPSTREAM_TIMEOUT_MS (15s)
   otp:                                         # see OtpProperties
     length: 6
-    ttl-seconds: 300                           # registration code valid for 5 minutes
-    reset-token-ttl-seconds: 900               # password-reset code valid for 15 minutes
+    ttl-seconds: 600                           # registration code valid for 10 minutes
+    reset-token-ttl-seconds: 600               # password-reset code valid for 10 minutes
+    resend-delay-seconds: 60                   # the screen offers "Resend code" after this
 
 algotrade:
+  # algotrade-email-starter (see EmailProperties). Every value comes from the environment, so moving
+  # to Amazon SES once there is a domain is a change of EMAIL_PRIMARY_* values, not of code:
+  #   EMAIL_PRIMARY_NAME=ses  EMAIL_PRIMARY_HOST=email-smtp.ap-south-1.amazonaws.com
+  #   EMAIL_PRIMARY_USERNAME / EMAIL_PRIMARY_PASSWORD = SES SMTP credentials, MAIL_FROM=no-reply@<domain>
+  email:
+    mode: ${EMAIL_PROVIDER:smtp}               # smtp | mock (mock writes emails to the log; dev profile default)
+    from: ${MAIL_FROM:${MAIL_USERNAME:}}       # the sender; Gmail sends only as the signed-in account
+    template-store: database                   # the email_templates table, edited at /api/admin/email-templates
+    from-name: AlgoTrade                       # shown as "AlgoTrade <address>"
+    providers:                                 # tried in this order; one with an empty host is skipped
+      - name: ${EMAIL_PRIMARY_NAME:gmail}
+        host: ${EMAIL_PRIMARY_HOST:smtp.gmail.com}
+        port: ${EMAIL_PRIMARY_PORT:587}
+        username: ${EMAIL_PRIMARY_USERNAME:${MAIL_USERNAME:}}
+        password: ${EMAIL_PRIMARY_PASSWORD:${MAIL_PASSWORD:}}   # Gmail: an app password
+        start-tls: ${EMAIL_PRIMARY_START_TLS:true}              # false only for a local test server (Mailpit)
+      - name: ${EMAIL_BACKUP_NAME:brevo}
+        host: ${EMAIL_BACKUP_HOST:}            # smtp-relay.brevo.com to turn the backup on
+        port: ${EMAIL_BACKUP_PORT:587}
+        username: ${EMAIL_BACKUP_USERNAME:}    # Brevo: the SMTP login (not the sender address)
+        password: ${EMAIL_BACKUP_PASSWORD:}    # Brevo: an SMTP key
+    delivery:                                  # defaults shown
+      send-timeout: 10s                        # whole send with failover; below the web app's UPSTREAM_TIMEOUT_MS (15s)
   security:                                    # algotrade-security-starter
     jwt:
       issuer: ${app.jwt.issuer}
       audience: auth-service                   # auth-service checks its own tokens in memory, no jwk-set-uri
     public-paths:                              # everything else needs an access token
       - /api/auth/login
+      - /api/auth/login/**                     # two-factor steps of a sign-in (the challenge token is the proof)
       - /api/auth/register/**
       - /api/auth/refresh
       - /api/auth/logout                       # must work after the access token has expired
       - /api/auth/forgot-password
       - /api/auth/reset-password
+      - /api/auth/reset-password/**
       - /.well-known/jwks.json                 # public keys for other services
       - /v3/api-docs/**                        # OpenAPI spec; served only when springdoc.api-docs.enabled
     cors:

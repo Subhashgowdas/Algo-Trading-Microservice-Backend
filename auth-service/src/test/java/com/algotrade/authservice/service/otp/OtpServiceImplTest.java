@@ -2,6 +2,7 @@ package com.algotrade.authservice.service.otp;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -21,13 +22,14 @@ import org.junit.jupiter.api.Test;
 import com.algotrade.authservice.auth.config.AbuseProtectionProperties;
 import com.algotrade.authservice.auth.config.OtpProperties;
 import com.algotrade.authservice.exception.TooManyRequestsException;
-import com.algotrade.authservice.service.email.EmailDispatcher;
-import com.algotrade.authservice.service.email.EmailTemplateService;
 import com.algotrade.authservice.service.ratelimit.InMemoryRateLimiter;
 import com.algotrade.authservice.util.EmailAddresses;
 import com.algotrade.common.cache.CacheKeyPrefix;
 import com.algotrade.common.cache.CacheService;
-import com.algotrade.common.exception.EmailSendException;
+import com.algotrade.email.EmailSendException;
+import com.algotrade.email.EmailSender;
+import com.algotrade.email.RenderedEmail;
+import com.algotrade.email.template.EmailTemplates;
 
 /** Auth review C4 (code brute force), M5 (send limit) and L2 (hashed, constant-time codes). */
 class OtpServiceImplTest {
@@ -39,18 +41,18 @@ class OtpServiceImplTest {
 	private final MapCache cache = new MapCache();
 	private final InMemoryRateLimiter rateLimiter = new InMemoryRateLimiter();
 	private final OtpGenerator generator = mock(OtpGenerator.class);
-	private final EmailDispatcher emailDispatcher = mock(EmailDispatcher.class);
+	private final EmailSender emailSender = mock(EmailSender.class);
 	private OtpServiceImpl service;
 
 	@BeforeEach
 	void setUp() {
 		when(generator.generate(anyInt())).thenReturn(CODE);
-		EmailTemplateService templates = mock(EmailTemplateService.class);
-		when(templates.render(anyString(), anyMap())).thenReturn(new EmailTemplateService.RenderedEmail("s", "b"));
+		EmailTemplates templates = mock(EmailTemplates.class);
+		when(templates.render(anyString(), anyMap())).thenReturn(new RenderedEmail("s", "b", null));
 
 		AbuseProtectionProperties limits = new AbuseProtectionProperties(20, Duration.ofMinutes(5), 5, 20,
 				Duration.ofMinutes(15), 5, Duration.ofMinutes(30), 30, Duration.ofMinutes(15));
-		service = new OtpServiceImpl(cache, generator, emailDispatcher, rateLimiter,
+		service = new OtpServiceImpl(cache, generator, emailSender, rateLimiter,
 				new OtpProperties(), limits, templates);
 	}
 
@@ -66,7 +68,7 @@ class OtpServiceImplTest {
 	@Test
 	void undeliveredCodeIsDeletedAndTheRequestFails() {
 		doThrow(new EmailSendException("SMTP send failed"))
-				.when(emailDispatcher).send(anyString(), anyString(), anyString());
+				.when(emailSender).send(any());
 
 		assertThatThrownBy(() -> service.sendOtp(EMAIL)).isInstanceOf(EmailSendException.class);
 
@@ -124,11 +126,30 @@ class OtpServiceImplTest {
 
 	@Test
 	void sendingIsLimitedPerEmail() {
-		service.sendOtp(EMAIL);
-		service.sendOtp(EMAIL);
-		service.sendOtp("owner@EXAMPLE.com");
+		for (int i = 0; i < 4; i++) {
+			service.sendOtp(EMAIL);
+		}
+		service.sendOtp("owner@EXAMPLE.com"); // the fifth: same email in another case
 
 		assertThatThrownBy(() -> service.sendOtp(EMAIL)).isInstanceOf(TooManyRequestsException.class);
+	}
+
+	@Test
+	void anAccountExistsNoticeCountsLikeACodeAndCarriesNone() {
+		for (int i = 0; i < 5; i++) {
+			service.sendAccountExistsNotice(EMAIL);
+		}
+
+		assertThat(cache.get(CacheKeyPrefix.AUTH_OTP + OWNER_KEY)).as("no code to guess").isEmpty();
+		assertThatThrownBy(() -> service.sendOtp(EMAIL)).isInstanceOf(TooManyRequestsException.class);
+	}
+
+	@Test
+	void throttlingAResetForAnUnknownEmailSendsNothing() {
+		service.throttleResetSend(EMAIL);
+
+		org.mockito.Mockito.verifyNoInteractions(emailSender);
+		assertThat(rateLimiter.count("code-send:reset:" + OWNER_KEY)).isEqualTo(1);
 	}
 
 	/** CacheService backed by a map; TTLs are ignored. */

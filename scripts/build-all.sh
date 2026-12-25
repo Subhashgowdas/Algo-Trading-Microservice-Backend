@@ -1,34 +1,26 @@
 #!/usr/bin/env bash
-# Builds every backend module in dependency order (Git Bash / Linux / macOS):
-#   1. common-cache-infrastructure  -> installed to ~/.m2
-#   2. algotrade-security-starter   -> installed to ~/.m2
-#   3. auth-service, broker-service -> runnable jars in <service>/target/
+# Builds every backend module (Git Bash / Linux / macOS): first the shared libraries, installed to ~/.m2 in
+# this order, then the services, each to a runnable jar in <service>/target/.
 #
 # Usage: scripts/build-all.sh [--skip-tests]
 set -euo pipefail
 
+LIBRARIES=(common-cache-infrastructure algotrade-security-starter algotrade-email-starter)
+SERVICES=(auth-service broker-service order-service market-data-service execution-gateway notification-service)
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MVNW="$ROOT/auth-service/mvnw"   # common-cache has no wrapper of its own; reuse this one
-
 ARGS=(-q)
-if [[ "${1:-}" == "--skip-tests" ]]; then
-  ARGS+=(-DskipTests)
-fi
+[[ "${1:-}" == "--skip-tests" ]] && ARGS+=(-DskipTests)
 
-step() { echo; echo "==> $1"; }
+build() { # <module> <goal>
+  echo; echo "==> $1 ($2)"
+  local wrapper="$ROOT/$1/mvnw"
+  [[ -f "$wrapper" ]] || wrapper="$ROOT/auth-service/mvnw"   # common-cache has no wrapper of its own
+  "$wrapper" "${ARGS[@]}" -f "$ROOT/$1/pom.xml" "$2"
+}
 
-step "common-cache-infrastructure (install)"
-"$MVNW" "${ARGS[@]}" -f "$ROOT/common-cache-infrastructure/pom.xml" install
+for module in "${LIBRARIES[@]}"; do build "$module" install; done
+for module in "${SERVICES[@]}"; do build "$module" package; done
 
-step "algotrade-security-starter (install)"
-"$ROOT/algotrade-security-starter/mvnw" "${ARGS[@]}" -f "$ROOT/algotrade-security-starter/pom.xml" install
-
-step "auth-service (package)"
-"$ROOT/auth-service/mvnw" "${ARGS[@]}" -f "$ROOT/auth-service/pom.xml" package
-
-step "broker-service (package)"
-"$ROOT/broker-service/mvnw" "${ARGS[@]}" -f "$ROOT/broker-service/pom.xml" package
-
-echo
-echo "Done. Jars:"
-ls -1 "$ROOT"/auth-service/target/*.jar "$ROOT"/broker-service/target/*.jar | grep -v '\.original$'
+echo; echo "Done. Jars:"
+for module in "${SERVICES[@]}"; do ls -1 "$ROOT/$module"/target/*.jar; done
