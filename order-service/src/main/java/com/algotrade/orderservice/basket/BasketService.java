@@ -28,12 +28,9 @@ import com.algotrade.orderservice.broker.model.BasketMargin;
 import com.algotrade.orderservice.broker.model.MarginOrder;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
-import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.PlanRequest;
-import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.trading.MarginOrders;
 import com.algotrade.orderservice.trading.OrderRole;
-import com.algotrade.orderservice.trading.OrderSide;
-import com.algotrade.orderservice.trading.OrderType;
 import com.algotrade.orderservice.trading.PlanStatus;
 import com.algotrade.orderservice.trading.TradePlan;
 import com.algotrade.orderservice.trading.TradePlanRepository;
@@ -144,7 +141,7 @@ public class BasketService {
 
 	/**
 	 * Each item decided alone, as the engine would now (no order is placed), then the margin of
-	 * those it would take, priced together, against the money free at the broker.
+	 * those it would take, priced together, against the margin available at the broker.
 	 */
 	public CheckView check(long userId, Set<String> roles, long basketId) {
 		Basket basket = tx.execute(status -> {
@@ -170,10 +167,7 @@ public class BasketService {
 			}
 			checks.add(new ItemCheck(item.getId(), decision, null, null, null));
 			if (decision.approved() && decision.quantity() > 0 && decision.entryPrice() != null) {
-				boolean market = resolved.entryType() == EntryType.MARKET;
-				orders.add(new MarginOrder(resolved.instrument(), resolved.side() == Side.LONG ? OrderSide.BUY
-						: OrderSide.SELL, market ? OrderType.MARKET : OrderType.LIMIT, resolved.choices().product(),
-						decision.quantity(), market ? null : decision.entryPrice(), null));
+				orders.add(MarginOrders.entry(resolved, decision.quantity()));
 				priced.add(checks.size() - 1);
 				paperBlocked.add(decision.blockedAmount());
 			}
@@ -204,7 +198,7 @@ public class BasketService {
 		}
 		BigDecimal available;
 		try {
-			available = planning.freeFunds(userId, broker);
+			available = planning.availableMargin(userId, roles, broker);
 		} catch (TradingException e) {
 			available = null;
 		}

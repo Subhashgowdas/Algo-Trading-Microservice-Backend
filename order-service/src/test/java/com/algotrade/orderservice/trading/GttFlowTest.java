@@ -139,6 +139,44 @@ class GttFlowTest {
 		assertThat(h.order(id, OrderRole.ENTRY).getStatus()).isEqualTo(OrderStatus.FILLED);
 	}
 
+	/** Fyers does not name the order a GTT placed: a position must not be protected twice, so nothing is guessed. */
+	@Test
+	void protectionWhoseEndTheBrokerCannotSayIsToldOnceAndNeverPlacedAgain() {
+		long id = gttLong();
+		GttTrigger protect = openThroughGtt(id, "100");
+		int placed = broker.gttPlaced.size();
+
+		broker.fireUnnamed(protect.getBrokerGttId());
+		check(protect);
+		assertThat(h.eventTypes(id)).as("once may be the broker being slow").doesNotContain(JournalEvent.GTT_NOT_FOUND.name());
+		check(protect);
+		check(protect);
+
+		assertThat(h.eventTypes(id)).filteredOn(JournalEvent.GTT_NOT_FOUND.name()::equals).hasSize(1);
+		assertThat(protect.getState()).isEqualTo(GttTrigger.State.ACTIVE);
+		assertThat(h.plan(id).getStatus()).isEqualTo(PlanStatus.OPEN);
+		assertThat(broker.gttPlaced).hasSize(placed);
+
+		// The order shows after all: the position closes on it.
+		String order = broker.fire(protect.getBrokerGttId(), 0);
+		check(protect);
+		broker.fillById(order, "97.90");
+		assertThat(h.plan(id).getStatus()).isEqualTo(PlanStatus.CLOSED);
+	}
+
+	@Test
+	void aGttWeDeletedThatIsNoLongerListedIsDeleted() {
+		long id = gttLong();
+		GttTrigger entry = h.gtt(id, GttTrigger.Role.ENTRY);
+		broker.unlist(entry.getBrokerGttId());
+
+		h.manager.cancel(TradingHarness.USER, id);
+		check(entry);
+
+		assertThat(entry.getState()).isEqualTo(GttTrigger.State.DELETED);
+		assertThat(h.plan(id).getStatus()).isEqualTo(PlanStatus.CANCELLED);
+	}
+
 	@Test
 	void cancellingAWaitingGttEntryDeletesItAtTheBroker() {
 		long id = gttLong();
@@ -325,7 +363,7 @@ class GttFlowTest {
 		assertThat(stop.getStatus()).isEqualTo(OrderStatus.OPEN);
 
 		h.clock.advance(Duration.ofSeconds(31));
-		h.manager.gttStopOverdue(stop.getId());
+		h.manager.overdue(stop.getId());
 
 		assertThat(stop.getStatus()).isEqualTo(OrderStatus.CANCELLED);
 		BrokerOrder exit = h.order(id, OrderRole.EXIT);
@@ -333,7 +371,7 @@ class GttFlowTest {
 		TradePlan plan = h.plan(id);
 		assertThat(plan.getStatus()).isEqualTo(PlanStatus.CLOSED);
 		assertThat(plan.getExitReason()).isEqualTo(ExitReason.STOP);
-		assertThat(h.eventTypes(id)).contains("GTT_STOP_UNFILLED");
+		assertThat(h.eventTypes(id)).contains("STOP_UNFILLED");
 	}
 
 	// ---------------------------------------------------------------- exits and changes
@@ -436,13 +474,13 @@ class GttFlowTest {
 
 	@Test
 	void theStopLimitIsRoundedAwayFromTheMarket() {
-		assertThat(GttTrigger.stopLimit(new BigDecimal("98"), OrderSide.SELL, BigDecimal.ONE, new BigDecimal("0.05")))
+		assertThat(ProtectedPrice.beyond(new BigDecimal("98"), OrderSide.SELL, BigDecimal.ONE, new BigDecimal("0.05")))
 				.isEqualByComparingTo("97");
-		assertThat(GttTrigger.stopLimit(new BigDecimal("102"), OrderSide.BUY, BigDecimal.ONE, new BigDecimal("0.05")))
+		assertThat(ProtectedPrice.beyond(new BigDecimal("102"), OrderSide.BUY, BigDecimal.ONE, new BigDecimal("0.05")))
 				.isEqualByComparingTo("103.05");
-		assertThat(GttTrigger.stopLimit(new BigDecimal("1234.5"), OrderSide.SELL, new BigDecimal("0.5"),
+		assertThat(ProtectedPrice.beyond(new BigDecimal("1234.5"), OrderSide.SELL, new BigDecimal("0.5"),
 				new BigDecimal("0.10"))).isEqualByComparingTo("1228.3"); // 1228.3275 down to 0.10
-		assertThat(GttTrigger.stopLimit(new BigDecimal("50"), OrderSide.SELL, BigDecimal.ONE, null))
+		assertThat(ProtectedPrice.beyond(new BigDecimal("50"), OrderSide.SELL, BigDecimal.ONE, null))
 				.isEqualByComparingTo("49.5"); // no tick known: 0.05
 	}
 }

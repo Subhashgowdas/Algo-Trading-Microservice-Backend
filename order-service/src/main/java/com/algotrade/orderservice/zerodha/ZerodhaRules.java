@@ -1,13 +1,12 @@
 package com.algotrade.orderservice.zerodha;
 
 import java.math.BigDecimal;
-import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
+import com.algotrade.orderservice.broker.ExchangeRules;
+import com.algotrade.orderservice.broker.InstrumentName;
 import com.algotrade.orderservice.broker.model.OrderOptions;
 import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.broker.model.Validity;
@@ -18,19 +17,15 @@ import com.algotrade.orderservice.trading.OrderType;
 
 /**
  * Zerodha's rules for an order, checked before anything is sent (kite.trade/docs/connect/v3/orders):
+ * the exchanges' own ({@link ExchangeRules}), and
  * <ul>
- *   <li>CNC and MTF are equity products (NSE, BSE); NRML is for F&amp;O, currency and commodity</li>
  *   <li>LIMIT and SL carry a price; SL and SL-M a trigger price</li>
  *   <li>TTL carries its minutes (at most a trading day); an after-market order is DAY or IOC</li>
  *   <li>iceberg: 2-50 legs, LIMIT or SL, not on MCX or BCD; an equity one worth at least Rs 1,00,000</li>
- *   <li>disclosed quantity: equity only, and at most the quantity</li>
  * </ul>
  */
 final class ZerodhaRules implements BrokerRules {
 
-	/** Every exchange AlgoTrade knows; Zerodha trades on all of them. */
-	private static final Set<String> EXCHANGES = Arrays.stream(Exchange.values()).map(Exchange::name)
-			.collect(Collectors.toUnmodifiableSet());
 	/** Zerodha takes iceberg orders everywhere but MCX and BCD. */
 	private static final Set<Exchange> ICEBERG_EXCHANGES = EnumSet.of(Exchange.NSE, Exchange.BSE, Exchange.NFO,
 			Exchange.BFO, Exchange.CDS);
@@ -40,7 +35,6 @@ final class ZerodhaRules implements BrokerRules {
 	static final int MAX_LEGS = 50;
 	/** The longest TTL we send: a trading day is 375 minutes. */
 	static final int MAX_TTL_MINUTES = 375;
-	private static final Pattern SYMBOL = Pattern.compile("[A-Z0-9&_.\\-]{1,40}");
 
 	private final Product equityProduct;
 
@@ -49,77 +43,38 @@ final class ZerodhaRules implements BrokerRules {
 		this.equityProduct = equityProduct;
 	}
 
-	/** Equity: the configured product. Derivatives, currency and commodity: NRML. */
 	@Override
 	public Product defaultProduct(String instrument) {
-		return isEquity(exchangeOf(instrument)) ? equityProduct : Product.NRML;
+		return ExchangeRules.defaultProduct(instrument, equityProduct);
 	}
 
 	@Override
 	public Optional<String> refusal(String instrument, OrderType type, OrderOptions options) {
 		try {
-			check(split(instrument)[0], type, options, Integer.MAX_VALUE);
+			check(name(instrument).exchange(), type, options, Integer.MAX_VALUE);
+			ExchangeRules.checkStopMarket(instrument, type);
 			return Optional.empty();
 		} catch (IllegalArgumentException e) {
 			return Optional.of("Zerodha would refuse it: " + e.getMessage());
 		}
 	}
 
-	/** EXCHANGE:SYMBOL as {exchange, symbol}; throws when Zerodha does not trade it. */
-	static String[] split(String instrument) {
-		String text = instrument == null ? "" : instrument;
-		int colon = text.indexOf(':');
-		String exchange = colon < 0 ? "" : text.substring(0, colon);
-		String symbol = colon < 0 ? "" : text.substring(colon + 1);
-		if (!EXCHANGES.contains(exchange) || !SYMBOL.matcher(symbol).matches()) {
-			throw new IllegalArgumentException("Zerodha does not trade " + instrument + ".");
-		}
-		return new String[] { exchange, symbol };
+	@Override
+	public OrderType stopType(String instrument) {
+		return ExchangeRules.stopType(instrument);
 	}
 
-	static boolean isEquity(String exchange) {
-		return Exchange.find(exchange).map(Exchange::isEquity).orElse(false);
-	}
-
-	private static String exchangeOf(String instrument) {
-		String text = instrument == null ? "" : instrument;
-		int colon = text.indexOf(':');
-		return colon < 0 ? "" : text.substring(0, colon);
+	/** Its two parts; throws when Zerodha does not trade it. */
+	static InstrumentName name(String instrument) {
+		return InstrumentName.parse(instrument, "Zerodha");
 	}
 
 	/** Zerodha's rules for the choices; throws with the reason when one is broken. */
-	static void check(String exchange, OrderType type, OrderOptions o, int quantity) {
-		boolean equity = isEquity(exchange);
-		switch (o.product()) {
-			case CNC, MTF -> {
-				if (!equity) {
-					throw new IllegalArgumentException(o.product() + " is for equity on NSE or BSE, not " + exchange + ".");
-				}
-			}
-			case NRML -> {
-				if (equity) {
-					throw new IllegalArgumentException("NRML is for futures, options, currency and commodity, not " + exchange
-							+ " equity.");
-				}
-			}
-			case MIS -> {
-				// intraday: every exchange
-			}
-		}
-		if (o.validity() == Validity.TTL) {
-			if (o.validityMinutes() == null || o.validityMinutes() < 1 || o.validityMinutes() > MAX_TTL_MINUTES) {
-				throw new IllegalArgumentException("a TTL order needs its minutes, 1 to " + MAX_TTL_MINUTES + ".");
-			}
-		} else if (o.validityMinutes() != null) {
-			throw new IllegalArgumentException("minutes go with TTL validity only.");
-		}
-		if (o.disclosedQuantity() != null) {
-			if (!equity) {
-				throw new IllegalArgumentException("a disclosed quantity is for equity only.");
-			}
-			if (o.disclosedQuantity() < 1 || o.disclosedQuantity() > quantity) {
-				throw new IllegalArgumentException("the disclosed quantity must be between 1 and the quantity.");
-			}
+	static void check(Exchange exchange, OrderType type, OrderOptions o, int quantity) {
+		ExchangeRules.check(exchange, o, quantity);
+		if (o.validity() == Validity.TTL
+				&& (o.validityMinutes() == null || o.validityMinutes() < 1 || o.validityMinutes() > MAX_TTL_MINUTES)) {
+			throw new IllegalArgumentException("a TTL order needs its minutes, 1 to " + MAX_TTL_MINUTES + ".");
 		}
 		switch (o.variety()) {
 			case ICEBERG -> {
@@ -132,7 +87,7 @@ final class ZerodhaRules implements BrokerRules {
 				if (type != OrderType.LIMIT && type != OrderType.SL) {
 					throw new IllegalArgumentException("an iceberg order is LIMIT or SL (stop-loss limit), not MARKET or SL-M.");
 				}
-				if (Exchange.find(exchange).filter(ICEBERG_EXCHANGES::contains).isEmpty()) {
+				if (!ICEBERG_EXCHANGES.contains(exchange)) {
 					throw new IllegalArgumentException("iceberg orders are not offered on " + exchange + ".");
 				}
 			}

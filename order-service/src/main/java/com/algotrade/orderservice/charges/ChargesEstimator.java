@@ -30,7 +30,7 @@ import com.algotrade.orderservice.trading.TradingException;
  * is recorded with ({@link ChargesService}), so the estimate and the contract note agree:
  * <ul>
  *   <li>the entry is charged on its side, the exit on the other, both with the rates in force now;
- *       paper uses the rates of its price feed broker;</li>
+ *       paper uses the rates of the broker the trader is logged in to;</li>
  *   <li>every value counts the contract multiplier (MCX, CDS, BCD: price x quantity x multiplier);</li>
  *   <li>delivery (CNC, MTF) bought and sold the same day is charged as intraday on both legs, with no
  *       DP; held overnight, the leg that sells pays DP;</li>
@@ -40,8 +40,9 @@ import com.algotrade.orderservice.trading.TradingException;
  *   <li>breakeven is the exit price (at expiry: the settlement price) where the move pays every charge of
  *       both legs; the exit's charges depend on it, so it is solved, not guessed.</li>
  * </ul>
- * Not included: MTF interest, and an order split into several fills (brokerage is per order, so each
- * extra fill can add a flat fee).
+ * MTF shares held overnight also cost interest on the amount borrowed and pledge charges ({@link MtfRates}): the
+ * interest is counted when the days held and the trader's own money are given. Not included: an order split into
+ * several fills (brokerage is per order, so each extra fill can add a flat fee).
  */
 @Service
 public class ChargesEstimator {
@@ -49,45 +50,61 @@ public class ChargesEstimator {
 	/**
 	 * The legs and what they make together. P&amp;L is null when neither an exit nor a settlement price was
 	 * given. At expiry {@code exit} is the exercise (or nothing), {@code intrinsic} the value per unit it
-	 * settles at, and {@code breakeven} a settlement price.
+	 * settles at, and {@code breakeven} a settlement price. {@code holding} is what holding MTF shares costs (null:
+	 * nothing, or no rate is kept).
 	 */
 	public record Estimate(String broker, String ratesBroker, String instrument, Segment segment, Product product,
 			OrderSide side, int quantity, BigDecimal multiplier, BigDecimal entryPrice, BigDecimal exitPrice,
 			boolean sameDay, boolean atExpiry, BigDecimal settlePrice, BigDecimal intrinsic, Breakdown entry,
-			Breakdown exit, BigDecimal total, BigDecimal breakeven, BigDecimal breakevenPoints, BigDecimal grossPnl,
+			Breakdown exit, Holding holding, BigDecimal total, BigDecimal breakeven, BigDecimal breakevenPoints, BigDecimal grossPnl,
 			BigDecimal netPnl, List<String> notes) {}
 
 	/**
+	 * The cost of holding MTF shares, GST included.
+	 *
+	 * @param days     nights held (0: not said, so no interest is counted)
+	 * @param borrowed what the broker funds: the value less the trader's own money (null: not said)
+	 * @param pledge   pledging them and unpledging them on the sale
+	 */
+	public record Holding(int days, BigDecimal borrowed, BigDecimal interest, BigDecimal pledge, BigDecimal total) {}
+
+	/**
 	 * The questions: {@code side} is the entry's; a null product is CNC on NSE or BSE, NRML elsewhere;
-	 * {@code settlePrice} (options on NFO or BFO only): held to expiry, settled at this underlying price.
+	 * {@code settlePrice} (options on NFO or BFO only): held to expiry, settled at this underlying price;
+	 * {@code days} and {@code ownMoney} (MTF only): the nights held and the margin paid, for the interest.
 	 */
 	public record Request(String broker, String instrument, Product product, OrderSide side, int quantity,
-			BigDecimal entryPrice, BigDecimal exitPrice, boolean sameDay, BigDecimal settlePrice) {
+			BigDecimal entryPrice, BigDecimal exitPrice, boolean sameDay, BigDecimal settlePrice, Integer days,
+			BigDecimal ownMoney) {
 
 		public Request(String broker, String instrument, Product product, OrderSide side, int quantity,
 				BigDecimal entryPrice, BigDecimal exitPrice, boolean sameDay) {
-			this(broker, instrument, product, side, quantity, entryPrice, exitPrice, sameDay, null);
+			this(broker, instrument, product, side, quantity, entryPrice, exitPrice, sameDay, null, null, null);
 		}
 	}
 
 	private static final int SOLVE_STEPS = 8;
+	static final int MAX_DAYS = 3650;
 
 	private final ChargeRateBook rates;
+	private final MtfRates mtf;
 	private final BrokerRegistry brokers;
 	private final ContractSpecs contracts;
 	private final InstrumentService instruments;
 	private final Clock clock;
 
-	public ChargesEstimator(ChargeRateBook rates, BrokerRegistry brokers, ContractSpecs contracts,
+	public ChargesEstimator(ChargeRateBook rates, MtfRates mtf, BrokerRegistry brokers, ContractSpecs contracts,
 			InstrumentService instruments, Clock clock) {
 		this.rates = rates;
+		this.mtf = mtf;
 		this.brokers = brokers;
 		this.contracts = contracts;
 		this.instruments = instruments;
 		this.clock = clock;
 	}
 
-	public Estimate estimate(Request q) {
+	/** @param userId who asks: paper is charged as the broker they are logged in to */
+	public Estimate estimate(long userId, Request q) {
 		if (q.broker() == null || q.broker().isBlank()) {
 			throw new TradingException(TradingError.INVALID_REQUEST, "Name the broker: PAPER or a live broker such as ZERODHA.");
 		}
@@ -101,11 +118,14 @@ public class ChargesEstimator {
 				|| q.settlePrice() != null && q.settlePrice().signum() <= 0) {
 			throw new TradingException(TradingError.INVALID_REQUEST, "Prices must be above zero.");
 		}
+		if (q.days() != null && (q.days() < 0 || q.days() > MAX_DAYS) || q.ownMoney() != null && q.ownMoney().signum() < 0) {
+			throw new TradingException(TradingError.INVALID_REQUEST, "days is 0 to " + MAX_DAYS + ", and own money 0 or more.");
+		}
 		String broker = q.broker().trim().toUpperCase(Locale.ROOT);
 		String instrument = q.instrument() == null ? "" : q.instrument().trim().toUpperCase(Locale.ROOT);
 		String exchange = Segment.exchangeOf(instrument);
 		boolean equity = Exchange.find(exchange).map(Exchange::isEquity).orElse(false);
-		Product product = q.product() != null ? q.product() : equity ? Product.CNC : Product.NRML;
+		Product product = q.product() != null ? q.product() : Product.overnight(equity);
 		if (!equity && (product == Product.CNC || product == Product.MTF)) {
 			throw new TradingException(TradingError.INVALID_REQUEST, product + " is for shares on NSE or BSE.");
 		}
@@ -122,30 +142,28 @@ public class ChargesEstimator {
 			throw new TradingException(TradingError.INVALID_REQUEST, "Give exit (closed before expiry) or settle (held to"
 					+ " expiry), not both.");
 		}
-		String ratesBroker = brokers.marketCode(broker);
+		String ratesBroker = brokers.marketCode(broker, userId);
 		if (ratesBroker == null) {
 			throw new TradingException(TradingError.NO_CHARGE_RATES,
 					"Paper has no price feed broker (app.paper.price-feed), so no rates price its trades.");
 		}
-		Contract contract = contracts.contract(broker, instrument);
+		Contract contract = contracts.contract(userId, broker, instrument);
 		if (contract.problem() != null) {
 			throw new TradingException(TradingError.NO_MULTIPLIER, contract.problem());
 		}
 		BigDecimal units = contract.units();
 
-		boolean delivery = segment == Segment.EQ_DELIVERY;
+		boolean delivery = segment.isDelivery();
 		boolean sameDay = delivery ? q.sameDay() : segment == Segment.EQ_INTRADAY;
-		Segment charged = delivery && sameDay ? Segment.EQ_INTRADAY : segment;
+		Leg legs = new Leg(ratesBroker, segment, exchange, clock.instant(), delivery && sameDay);
 		OrderSide exitSide = q.side() == OrderSide.BUY ? OrderSide.SELL : OrderSide.BUY;
-		Instant now = clock.instant();
-		Map<Component, ChargeRate> entryRates = rates(ratesBroker, charged, now, q.side(), exchange);
-		if (entryRates.isEmpty()) {
-			throw noRates(ratesBroker, charged);
-		}
+		Map<Component, ChargeRate> entryRates = rates(legs, q.side());
 		boolean entryDp = delivery && !sameDay && q.side() == OrderSide.SELL;
 		int quantity = q.quantity();
 		Breakdown entry = ChargesCalculator.calculate(entryRates, quantity, q.entryPrice(), entryDp, units);
 		List<String> notes = new ArrayList<>();
+		Holding holding = segment == Segment.EQ_MTF && !sameDay ? holding(q, legs, entry.turnover(), notes) : null;
+		BigDecimal before = holding == null ? entry.total() : entry.total().add(holding.total());
 
 		Breakdown exit;
 		BigDecimal breakeven;
@@ -153,13 +171,10 @@ public class ChargesEstimator {
 		BigDecimal gross = null;
 		BigDecimal intrinsic = null;
 		if (atExpiry) {
-			Option option = option(ratesBroker, instrument);
+			Option option = option(brokers.listCode(broker), instrument);
 			boolean longSide = q.side() == OrderSide.BUY;
 			Map<Component, ChargeRate> exerciseRates = longSide
-					? rates(ratesBroker, Segment.OPT_EXERCISE, now, OrderSide.BUY, exchange) : Map.of();
-			if (longSide && exerciseRates.isEmpty()) {
-				throw noRates(ratesBroker, Segment.OPT_EXERCISE);
-			}
+					? rates(new Leg(ratesBroker, Segment.OPT_EXERCISE, exchange, legs.at(), false), OrderSide.BUY) : Map.of();
 			intrinsic = option.intrinsic(q.settlePrice());
 			exit = intrinsic.signum() > 0 ? ChargesCalculator.calculate(exerciseRates, quantity, intrinsic, false, units)
 					: Breakdown.NONE;
@@ -176,12 +191,9 @@ public class ChargesEstimator {
 							: "Sold and exercised against: no more STT (it was paid on the sale).");
 			notes.add("Breakeven is the underlying's settlement price.");
 		} else {
-			Map<Component, ChargeRate> exitRates = rates(ratesBroker, charged, now, exitSide, exchange);
-			if (exitRates.isEmpty()) {
-				throw noRates(ratesBroker, charged);
-			}
+			Map<Component, ChargeRate> exitRates = rates(legs, exitSide);
 			boolean exitDp = delivery && !sameDay && exitSide == OrderSide.SELL;
-			breakeven = solve(entry.total(), exitRates, quantity, units, q.entryPrice(), q.side(), exitDp);
+			breakeven = solve(before, exitRates, quantity, units, q.entryPrice(), q.side(), exitDp);
 			BigDecimal exitPrice = q.exitPrice() != null ? q.exitPrice() : breakeven;
 			exit = ChargesCalculator.calculate(exitRates, quantity, exitPrice, exitDp, units);
 			breakevenPoints = breakeven.subtract(q.entryPrice()).abs();
@@ -202,7 +214,7 @@ public class ChargesEstimator {
 						+ " with settle.");
 			}
 		}
-		BigDecimal total = entry.total().add(exit.total());
+		BigDecimal total = before.add(exit.total());
 		BigDecimal net = gross == null ? null : gross.subtract(total);
 		if (units.compareTo(BigDecimal.ONE) != 0) {
 			notes.add("One quantity is " + units.stripTrailingZeros().toPlainString() + " units: every value counts them.");
@@ -211,14 +223,11 @@ public class ChargesEstimator {
 			notes.add("Above the freeze limit of " + contract.freezeQuantity() + " for " + contract.freezeOf()
 					+ ": a plan this size is refused.");
 		}
-		if (product == Product.MTF) {
-			notes.add("MTF interest is not included.");
-		}
 		if (brokers.simulated(broker)) {
-			notes.add(BrokerProfile.name(broker) + " is charged with " + ratesBroker + " rates, as the same trade would be live.");
+			notes.add(BrokerProfile.name(broker) + " is charged with " + BrokerProfile.name(ratesBroker) + "'s rates, as the same trade would be live.");
 		}
 		return new Estimate(broker, ratesBroker, instrument, segment, product, q.side(), quantity, units,
-				q.entryPrice(), q.exitPrice(), sameDay, atExpiry, q.settlePrice(), intrinsic, entry, exit, total, breakeven,
+				q.entryPrice(), q.exitPrice(), sameDay, atExpiry, q.settlePrice(), intrinsic, entry, exit, holding, total, breakeven,
 				breakevenPoints, gross, net, List.copyOf(notes));
 	}
 
@@ -260,10 +269,10 @@ public class ChargesEstimator {
 		}
 	}
 
-	private Option option(String ratesBroker, String instrument) {
+	private Option option(String listCode, String instrument) {
 		int colon = instrument.indexOf(':');
-		InstrumentView view = instruments.find(ratesBroker, instrument.substring(0, colon), instrument.substring(colon + 1))
-				.orElseThrow(() -> new TradingException(TradingError.INSTRUMENT_UNKNOWN, instrument + " is not on " + ratesBroker
+		InstrumentView view = instruments.find(listCode, instrument.substring(0, colon), instrument.substring(colon + 1))
+				.orElseThrow(() -> new TradingException(TradingError.INSTRUMENT_UNKNOWN, instrument + " is not on " + listCode
 						+ "'s instrument list here, so its strike is unknown. Load the list and try again."));
 		String type = view.instrumentType() == null ? "" : view.instrumentType().toUpperCase(Locale.ROOT);
 		if (view.strike() == null || !(type.equals("CE") || type.equals("PE"))) {
@@ -274,15 +283,43 @@ public class ChargesEstimator {
 
 	private static TradingException noRates(String broker, Segment segment) {
 		return new TradingException(TradingError.NO_CHARGE_RATES,
-				"No " + broker + " rates for " + segment + ": an admin adds them in charge rates.");
+				"No " + BrokerProfile.name(broker) + " rates for " + segment + ": an admin adds them in charge rates.");
 	}
 
 	private static BigDecimal money(BigDecimal value) {
 		return value.setScale(2, RoundingMode.HALF_UP);
 	}
 
-	private Map<Component, ChargeRate> rates(String broker, Segment segment, Instant at, OrderSide side,
-			String exchange) {
-		return rates.inForce(broker, segment, at, side, exchange);
+	/** What the shares cost while they are held with the broker's money; null when the broker's rates are not kept. */
+	private Holding holding(Request q, Leg leg, BigDecimal value, List<String> notes) {
+		BigDecimal pledge = mtf.pledge(leg.broker(), leg.exchange(), leg.at()).map(MtfRates.Cost::total).orElse(null);
+		BigDecimal borrowed = q.ownMoney() == null ? null : value.subtract(q.ownMoney()).max(BigDecimal.ZERO);
+		int days = q.days() == null ? 0 : q.days();
+		BigDecimal daily = mtf.interest(leg.broker(), leg.exchange(), borrowed == null ? BigDecimal.ZERO : borrowed, leg.at())
+				.map(MtfRates.Cost::total).orElse(null);
+		if (pledge == null || daily == null) {
+			notes.add("No " + leg.broker() + " rates for MTF interest and pledging: they are not included.");
+			return null;
+		}
+		notes.add(days > 0 && borrowed != null
+				? "MTF interest for " + days + (days == 1 ? " day" : " days") + " on the amount borrowed is included."
+				: "MTF interest is not included: it is charged for every day the shares are held.");
+		BigDecimal interest = daily.multiply(BigDecimal.valueOf(days));
+		BigDecimal pledges = pledge.multiply(BigDecimal.TWO);
+		return new Holding(days, borrowed, interest, pledges, interest.add(pledges));
+	}
+
+	/** What a leg is charged by: the broker's rates of its segment; {@code sameDay}: shares not delivered. */
+	private record Leg(String broker, Segment segment, String exchange, Instant at, boolean sameDay) {}
+
+	/** The rates of a leg on {@code side}, or 409 NO_CHARGE_RATES. */
+	private Map<Component, ChargeRate> rates(Leg leg, OrderSide side) {
+		Map<Component, ChargeRate> found = leg.sameDay()
+				? rates.sameDay(leg.broker(), leg.segment(), leg.at(), side, leg.exchange())
+				: rates.inForce(leg.broker(), leg.segment(), leg.at(), side, leg.exchange());
+		if (found.isEmpty()) {
+			throw noRates(leg.broker(), leg.sameDay() ? Segment.EQ_INTRADAY : leg.segment());
+		}
+		return found;
 	}
 }

@@ -30,27 +30,34 @@ public record Totals(int trades, int wins, int losses, BigDecimal successPercent
 		BigDecimal returnBeforePercent, BigDecimal returnAfterPercent, Shares ofWinnings) {
 
 	/**
-	 * @param fees        what the broker, exchange and depository keep: brokerage, exchange and SEBI fees, IPFT, DP
+	 * @param pledge      pledging and unpledging shares bought with MTF
+	 * @param interest    MTF interest
+	 * @param fees        what the broker, exchange and depository keep: brokerage, exchange and SEBI fees, IPFT, DP,
+	 *                    pledge charges and MTF interest
 	 * @param taxes       what goes to the government: STT or CTT, stamp duty, GST
 	 * @param notRecorded fills and settlements whose charges are not known (not in the figures)
 	 */
 	public record Costs(BigDecimal brokerage, BigDecimal exchangeFee, BigDecimal sebiFee, BigDecimal ipft,
-			BigDecimal dpCharge, BigDecimal fees, BigDecimal stt, BigDecimal stampDuty, BigDecimal gst, BigDecimal taxes,
-			BigDecimal total, int notRecorded) {
+			BigDecimal dpCharge, BigDecimal pledge, BigDecimal interest, BigDecimal fees, BigDecimal stt,
+			BigDecimal stampDuty, BigDecimal gst, BigDecimal taxes, BigDecimal total, int notRecorded) {
 
 		static Costs of(List<? extends Charged> charged) {
-			List<Breakdown> known = charged.stream().filter(c -> c.getTotal() != null).map(Charged::breakdown).toList();
-			Function<Function<Breakdown, BigDecimal>, BigDecimal> sum = item -> Totals.sum(known.stream().map(item).toList());
+			List<? extends Charged> known = charged.stream().filter(c -> c.getTotal() != null).toList();
+			List<Breakdown> items = known.stream().map(Charged::breakdown).toList();
+			Function<Function<Breakdown, BigDecimal>, BigDecimal> sum = item -> Totals.sum(items.stream().map(item).toList());
 			BigDecimal brokerage = sum.apply(Breakdown::brokerage);
 			BigDecimal exchange = sum.apply(Breakdown::exchange);
 			BigDecimal sebi = sum.apply(Breakdown::sebi);
 			BigDecimal ipft = sum.apply(Breakdown::ipft);
 			BigDecimal dp = sum.apply(Breakdown::dp);
+			BigDecimal pledge = Totals.sum(known.stream().map(Charged::getPledge).toList());
+			BigDecimal interest = Totals.sum(known.stream().map(Charged::getInterest).toList());
 			BigDecimal stt = sum.apply(Breakdown::stt);
 			BigDecimal stamp = sum.apply(Breakdown::stamp);
 			BigDecimal gst = sum.apply(Breakdown::gst);
-			return new Costs(brokerage, exchange, sebi, ipft, dp, brokerage.add(exchange).add(sebi).add(ipft).add(dp), stt,
-					stamp, gst, stt.add(stamp).add(gst), sum.apply(Breakdown::total), charged.size() - known.size());
+			BigDecimal fees = Totals.sum(List.of(brokerage, exchange, sebi, ipft, dp, pledge, interest));
+			return new Costs(brokerage, exchange, sebi, ipft, dp, pledge, interest, fees, stt, stamp, gst,
+					stt.add(stamp).add(gst), sum.apply(Breakdown::total), charged.size() - known.size());
 		}
 
 		/** The total, or null when part of it is not known. */

@@ -41,9 +41,9 @@ class AdminApiTest extends NotificationTest {
 	@Test
 	void theDeliveredTemplatesAreBuiltInAndSayWhatTheyMayUse() throws Exception {
 		admin(get(TEMPLATES)).andExpect(status().isOk())
-				.andExpect(jsonPath("$[*].code").value(contains("GTT_ALERT", "DAILY_AUDIT", "WEEKLY_AUDIT")))
-				.andExpect(jsonPath("$[1].builtIn").value(true))
-				.andExpect(jsonPath("$[1].names").value(hasItem("taxesShare")));
+				.andExpect(jsonPath("$[*].code").value(contains("GTT_ALERT", "PRICE_ALERT", "DAILY_AUDIT", "WEEKLY_AUDIT")))
+				.andExpect(jsonPath("$[2].builtIn").value(true))
+				.andExpect(jsonPath("$[2].names").value(hasItem("taxesShare")));
 		admin(delete(TEMPLATES + "/DAILY_AUDIT")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TEMPLATE_IN_USE"));
 	}
 

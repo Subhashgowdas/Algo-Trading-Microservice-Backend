@@ -49,6 +49,7 @@ public class ScriptedGttBroker extends ScriptedBroker implements GttOrders {
 	public final List<String> gttDeletes = new ArrayList<>();
 	/** Orders the GTTs placed: broker id → report. */
 	public final Map<String, BrokerOrderReport> gttOrders = new LinkedHashMap<>();
+	public final java.util.Set<String> unlisted = new java.util.HashSet<>();
 	public boolean gttLookupsFail;
 	private int gttSequence;
 	private int orderSequence;
@@ -118,7 +119,7 @@ public class ScriptedGttBroker extends ScriptedBroker implements GttOrders {
 		if (gttLookupsFail) {
 			throw new IllegalStateException("broker unreachable");
 		}
-		return Optional.ofNullable(gtts.get(gttId)).map(ScriptedGttBroker::report);
+		return Optional.ofNullable(gtts.get(gttId)).map(this::report);
 	}
 
 	@Override
@@ -128,7 +129,7 @@ public class ScriptedGttBroker extends ScriptedBroker implements GttOrders {
 		}
 		return gtts.values().stream()
 				.filter(g -> g.status == GttReport.Status.ACTIVE && g.request.equals(request))
-				.findFirst().map(ScriptedGttBroker::report);
+				.findFirst().map(this::report);
 	}
 
 	@Override
@@ -167,6 +168,19 @@ public class ScriptedGttBroker extends ScriptedBroker implements GttOrders {
 		gtt.brokerStatus = brokerStatus;
 	}
 
+	/** The broker shows that the GTT fired, but not which order it placed. */
+	public void fireUnnamed(String gttId) {
+		Gtt gtt = gtts.get(gttId);
+		gtt.status = GttReport.Status.UNCLEAR;
+		gtt.brokerStatus = "TRIGGERED";
+	}
+
+	/** The broker's list no longer has the GTT, and it does not say why. */
+	public void unlist(String gttId) {
+		gtts.get(gttId).status = GttReport.Status.UNCLEAR;
+		unlisted.add(gttId);
+	}
+
 	/** An order a GTT placed fills, and the broker reports it (no tag). */
 	public void fillById(String orderId, String price) {
 		pushById(orderId, OrderStatus.FILLED, new BigDecimal(price));
@@ -195,7 +209,10 @@ public class ScriptedGttBroker extends ScriptedBroker implements GttOrders {
 		return new SendResult.Accepted(request.brokerOrderId());
 	}
 
-	private static GttReport report(Gtt g) {
+	private GttReport report(Gtt g) {
+		if (unlisted.contains(g.id)) {
+			return new GttReport(g.id, g.status, "not listed", List.of());
+		}
 		List<GttReport.Leg> legs = new ArrayList<>();
 		for (int i = 0; i < g.request.legs().size(); i++) {
 			GttRequest.Leg leg = g.request.legs().get(i);

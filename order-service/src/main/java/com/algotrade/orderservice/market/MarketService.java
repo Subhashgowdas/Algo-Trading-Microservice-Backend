@@ -35,13 +35,12 @@ import com.algotrade.orderservice.trading.TradingException;
 @Service
 public class MarketService {
 
-	/** More than any one watchlist (50) plus the index strip. */
-	public static final int MAX_INSTRUMENTS = 60;
-
 	private final BrokerRegistry brokers;
+	private final MarketProperties settings;
 
-	public MarketService(BrokerRegistry brokers) {
+	public MarketService(BrokerRegistry brokers, MarketProperties settings) {
 		this.brokers = brokers;
+		this.settings = settings;
 	}
 
 	/** @param brokerCode the account: PAPER or a live broker (checked against the side by the caller) */
@@ -57,9 +56,9 @@ public class MarketService {
 		if (names.isEmpty()) {
 			return new MarketQuotes(List.of(), null, false, brokerCode);
 		}
-		if (names.size() > MAX_INSTRUMENTS) {
+		if (names.size() > settings.maxInstruments()) {
 			throw new TradingException(TradingError.TOO_MANY_INSTRUMENTS,
-					"At most " + MAX_INSTRUMENTS + " instruments at once; asked for " + names.size() + ".");
+					"At most " + settings.maxInstruments() + " instruments at once; asked for " + names.size() + ".");
 		}
 		Broker broker = brokers.find(brokerCode).orElseThrow(
 				() -> new TradingException(TradingError.BROKER_NOT_AVAILABLE, brokerCode + " is not switched on here."));

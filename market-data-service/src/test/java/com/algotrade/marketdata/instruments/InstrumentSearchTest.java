@@ -2,6 +2,7 @@ package com.algotrade.marketdata.instruments;
 
 import static com.algotrade.marketdata.instruments.InstrumentIndexTest.at;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -11,14 +12,20 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.marketdata.kite.KiteAccess;
+import com.algotrade.marketdata.broker.BrokerAccess;
+import com.algotrade.marketdata.broker.MarketDataException;
+import com.algotrade.marketdata.kite.KiteFeed;
 import com.algotrade.marketdata.kite.KiteHttp;
+import com.algotrade.marketdata.reference.ReferenceLists;
+import com.algotrade.marketdata.reference.References;
 
-/** Search on the list in memory, and loads that never make a reader wait. */
+/** Search on the list in memory, by words, kind and ready-made list, and loads that never make a reader wait. */
 class InstrumentSearchTest {
 
 	static final LocalDate TODAY = LocalDate.of(2026, 12, 23);
@@ -42,8 +49,40 @@ class InstrumentSearchTest {
 	void bestFirstStocksAndIndicesThenTheNearestExpiry() {
 		assertThat(search(null, 4, "NIFTY")).containsExactly("NSE:NIFTY 50", "NSE:NIFTY BANK", "NFO:NIFTY26DECFUT",
 				"NFO:NIFTY26D3123900CE");
-		assertThat(search("MCX", 20, "CRUDEOIL")).containsExactly("MCX:CRUDEOIL27JAN6000CE", "MCX:CRUDEOIL27JAN6000PE",
+		assertThat(search("MCX", 20, "CRUDEOIL")).containsExactly("MCX:CRUDEOIL", "MCX:CRUDEOIL27JAN6000CE", "MCX:CRUDEOIL27JAN6000PE",
 				"MCX:CRUDEOIL27JANFUT");
+	}
+
+	@Test
+	void aKindOrAReadyMadeListNeedsNoWords() {
+		InstrumentSearch finder = finder();
+
+		assertThat(find(finder, Set.of(InstrumentKind.INDEX), null)).containsExactly("NSE:NIFTY 50", "NSE:NIFTY BANK");
+		assertThat(find(finder, Set.of(InstrumentKind.FUTURE), null)).as("nearest expiry first").containsExactly(
+				"NFO:NIFTY26DECFUT", "MCX:CRUDEOIL27JANFUT", "NFO:NIFTY27JANFUT");
+		assertThat(find(finder, Set.of(InstrumentKind.STOCK, InstrumentKind.ETF), null)).containsExactly("NSE:INFY");
+		assertThat(find(finder, Set.of(InstrumentKind.OPTION), null, "CRUDEOIL")).hasSize(2);
+		assertThat(find(finder, Set.of(InstrumentKind.COMMODITY), null)).containsExactly("MCX:CRUDEOIL");
+		assertThat(find(finder, Set.of(InstrumentKind.COMMODITY), null, "CRUDE", "OIL")).containsExactly("MCX:CRUDEOIL");
+		assertThat(find(finder, Set.of(), "IT")).containsExactly("NSE:INFY");
+		assertThat(find(finder, Set.of(InstrumentKind.ETF), "IT")).isEmpty();
+		assertThatThrownBy(() -> find(finder, Set.of(), "NOPE")).isInstanceOf(MarketDataException.class);
+		assertThat(finder.groups()).extracting(ReferenceLists.Group::code)
+				.as("no stock here has futures: no F&O list").containsExactly("IT");
+	}
+
+	private static InstrumentSearch finder() {
+		ReferenceLists lists = new ReferenceLists(at("2026-12-23T08:00:00"), Set.of(), Map.of(),
+				List.of(new ReferenceLists.Group("IT", "IT", Set.of("INFY", "TCS"))));
+		java.time.Clock clock = InstrumentIndexTest.fixed(at("2026-12-23T09:00:00"));
+		InstrumentIndex index = Csv.index(clock);
+		index.ensure(7);
+		return new InstrumentSearch(index, References.loaded(lists, clock), clock);
+	}
+
+	private static List<String> find(InstrumentSearch finder, Set<InstrumentKind> kinds, String group, String... words) {
+		return finder.search(7, new InstrumentSearch.Request(List.of(words), null, kinds, group, 50)).stream()
+				.map(Instrument::instrument).toList();
 	}
 
 	@Test
@@ -56,7 +95,7 @@ class InstrumentSearchTest {
 		KiteHttp http = InstrumentIndexTest.loader(Csv.TEXT);
 		AtomicReference<Instant> now = new AtomicReference<>(at("2026-12-23T09:00:00"));
 		List<Runnable> queued = new ArrayList<>();
-		InstrumentIndex index = new InstrumentIndex(InstrumentIndexTest.access(), http, InstrumentIndexTest.settings(),
+		InstrumentIndex index = new InstrumentIndex(InstrumentIndexTest.access(), InstrumentIndexTest.source(http), InstrumentIndexTest.settings(),
 				new InstrumentIndexTest.MovingClock(now), queued::add);
 		InstrumentList.Query infy = new InstrumentList.Query(List.of("INFY"), null, TODAY, 5);
 
@@ -78,7 +117,7 @@ class InstrumentSearchTest {
 	void loadNowWaitsTenMinutesAfterALoad() {
 		KiteHttp http = InstrumentIndexTest.loader(Csv.TEXT);
 		AtomicReference<Instant> now = new AtomicReference<>(at("2026-12-23T09:00:00"));
-		InstrumentIndex index = new InstrumentIndex(InstrumentIndexTest.access(), http, InstrumentIndexTest.settings(),
+		InstrumentIndex index = new InstrumentIndex(InstrumentIndexTest.access(), InstrumentIndexTest.source(http), InstrumentIndexTest.settings(),
 				new InstrumentIndexTest.MovingClock(now), Runnable::run);
 		index.refresh(7);
 		index.refresh(7);
@@ -91,7 +130,8 @@ class InstrumentSearchTest {
 	@Test
 	void withZerodhaDataOffNothingLoadsAndTheStateSaysWhy() {
 		KiteHttp http = InstrumentIndexTest.loader(Csv.TEXT);
-		InstrumentIndex index = new InstrumentIndex(new KiteAccess(false, userId -> java.util.Optional.empty()), http,
+		InstrumentIndex index = new InstrumentIndex(new BrokerAccess(KiteFeed.BROKER, false, userId -> java.util.Optional.empty()),
+				InstrumentIndexTest.source(http),
 				InstrumentIndexTest.settings(), InstrumentIndexTest.fixed(at("2026-12-23T09:00:00")), Runnable::run);
 		assertThat(index.state(7).problem()).contains("turned off");
 		assertThat(index.search(7, new InstrumentList.Query(List.of("INFY"), null, TODAY, 5))).isEmpty();

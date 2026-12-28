@@ -19,85 +19,108 @@ final class ChangeReview {
 
 	private ChangeReview() {}
 
-	static List<Check> review(PlanChange c, TradingRules rules, Quote quote, Listing listing, Instant now) {
+	static List<Check> review(PlanChange c, TradingRules rules, Quote quote, Listing listing,
+			MarketSession market, Instant now) {
 		List<Check> checks = new ArrayList<>();
-		boolean pendingLimit = !c.open() && c.entryType() == EntryType.LIMIT;
-		boolean needsPrice = !pendingLimit || c.entryChanged();
+		boolean waiting = c.waiting();
+		boolean entryMoves = waiting && c.asked().movesEntry();
 		BigDecimal last = quote == null ? null : quote.lastPrice();
-		if (needsPrice) {
-			checks.add(PriceChecks.freshness(quote, "the instrument", rules, now));
+		if (!waiting || entryMoves) {
+			checks.add(PriceChecks.freshness(quote, "the instrument", rules, market, now));
 		}
-		boolean isLong = c.side() == Side.LONG;
-		BigDecimal stop = c.stopAfter();
-		BigDecimal target = c.targetAfter();
-		// The price the stop and target are judged from: the limit (waiting), else the last price.
-		BigDecimal basis = pendingLimit ? c.entryAfter() : last;
+		PlanPrices after = c.after();
+		// The price the risk is counted from: the entry's own while it waits, else the last price.
+		BigDecimal basis = waiting ? judged(c, after) : last;
 		if (basis != null) {
-			boolean shaped = isLong ? stop.compareTo(basis) < 0 && target.compareTo(basis) > 0
-					: stop.compareTo(basis) > 0 && target.compareTo(basis) < 0;
-			String from = pendingLimit ? "the entry " + plain(basis) : "the last price " + plain(basis);
-			checks.add(shaped
-					? Check.pass(CheckCode.CHANGE_SHAPE, (isLong ? "Stop below and target above " : "Stop above and target below ") + from + ".")
-					: Check.fail(CheckCode.CHANGE_SHAPE, (isLong ? "The stop must stay below and the target above "
-							: "The stop must stay above and the target below ") + from
-							+ (c.open() ? "; to close now, exit instead." : ".")));
+			checks.add(shape(c, after, basis, waiting));
 		}
-		if (pendingLimit && c.entryChanged() && last != null && !c.gttEntry()) {
-			checks.add(PriceChecks.band(c.newEntry(), last, rules));
+		if (entryMoves) {
+			if (c.entryType().hasTrigger()) {
+				// An entry already triggered may still move its limit: only a new trigger is held to the last price.
+				checks.add(PriceChecks.trigger(c.side(), after.trigger(), after.entry(), c.asked().trigger() == null ? null : last));
+			}
+			if (last != null && !c.gttEntry()) {
+				PriceChecks.band(c.side(), after.entry(), after.trigger(), last, rules).ifPresent(checks::add);
+			}
 		}
 		if (listing instanceof Listing.Listed listed) {
-			Map<String, BigDecimal> changed = new LinkedHashMap<>();
-			if (c.entryChanged()) {
-				changed.put("entry", c.newEntry());
-			}
-			if (c.stopChanged()) {
-				changed.put("stop", c.newStop());
-			}
-			if (c.targetChanged()) {
-				changed.put("target", c.newTarget());
-			}
-			checks.add(PriceChecks.tick(listed.tickSize(), changed, ""));
+			checks.add(PriceChecks.tick(listed.tickSize(), named(c.asked()), ""));
 		}
 		if (c.open()) {
-			if (c.stopChanged()) {
-				checks.add(stopTighter(c, isLong));
+			if (c.asked().stop() != null) {
+				checks.add(stopTighter(c));
 			}
 		} else if (basis != null) {
-			BigDecimal perUnit = basis.subtract(stop).abs();
-			BigDecimal risk = perUnit.multiply(BigDecimal.valueOf(c.quantity())).multiply(c.multiplier())
-					.setScale(2, RoundingMode.HALF_UP);
-			checks.add(risk.compareTo(c.approvedRisk()) <= 0
-					? Check.pass(CheckCode.RISK_NOT_RAISED, "Risk " + money(risk) + " is within the approved "
-							+ money(c.approvedRisk()) + ".")
-					: Check.fail(CheckCode.RISK_NOT_RAISED, "Risk would be " + money(risk) + ", more than the approved "
-							+ money(c.approvedRisk()) + ": cancel and plan again to take more risk."));
-			if (pendingLimit && c.entryChanged() && c.entryPrice() != null) {
-				BigDecimal value = value(c.newEntry(), c);
-				BigDecimal approved = value(c.entryPrice(), c);
-				checks.add(value.compareTo(approved) <= 0
-						? Check.pass(CheckCode.POSITION_NOT_RAISED, "Position " + money(value) + " is within the approved "
-								+ money(approved) + ".")
-						: Check.fail(CheckCode.POSITION_NOT_RAISED, "Position would be " + money(value) + ", more than the"
-								+ " approved " + money(approved) + ": cancel and plan again to pay more."));
-			}
-			if (perUnit.signum() > 0) {
-				checks.add(PlanChecks.rewardToRisk(target, basis, perUnit, rules));
-			}
+			whileWaiting(checks, c, after, basis, entryMoves, rules);
 		}
 		return List.copyOf(checks);
 	}
 
-	private static BigDecimal value(BigDecimal price, PlanChange c) {
-		return price.multiply(BigDecimal.valueOf(c.quantity())).multiply(c.multiplier()).setScale(2, RoundingMode.HALF_UP);
+	private static BigDecimal judged(PlanChange c, PlanPrices prices) {
+		return c.entryType().judgedAt(prices.entry(), prices.trigger(), null);
+	}
+
+	private static Check shape(PlanChange c, PlanPrices after, BigDecimal basis, boolean waiting) {
+		boolean isLong = c.side() == Side.LONG;
+		BigDecimal first = waiting && c.entryType().hasTrigger() ? after.trigger() : basis; // the first price it may fill at
+		boolean shaped = PriceChecks.shaped(c.side(), first, basis, after.stop(), after.target());
+		String from = (waiting ? "the entry " : "the last price ") + plain(basis);
+		return shaped
+				? Check.pass(CheckCode.CHANGE_SHAPE, (isLong ? "Stop below and target above " : "Stop above and target below ") + from + ".")
+				: Check.fail(CheckCode.CHANGE_SHAPE, (isLong ? "The stop must stay below and the target above "
+						: "The stop must stay above and the target below ") + from
+						+ (c.open() ? "; to close now, exit instead." : "."));
+	}
+
+	/** While the entry waits: no more risk, no more money, and still worth taking. */
+	private static void whileWaiting(List<Check> checks, PlanChange c, PlanPrices after, BigDecimal basis,
+			boolean entryMoves, TradingRules rules) {
+		BigDecimal perUnit = basis.subtract(after.stop()).abs();
+		BigDecimal risk = value(perUnit, c);
+		checks.add(risk.compareTo(c.approvedRisk()) <= 0
+				? Check.pass(CheckCode.RISK_NOT_RAISED, "Risk " + money(risk) + " is within the approved "
+						+ money(c.approvedRisk()) + ".")
+				: Check.fail(CheckCode.RISK_NOT_RAISED, "Risk would be " + money(risk) + ", more than the approved "
+						+ money(c.approvedRisk()) + ": cancel and plan again to take more risk."));
+		BigDecimal before = judged(c, c.now());
+		if (entryMoves && before != null) {
+			BigDecimal value = value(basis, c);
+			BigDecimal approved = value(before, c);
+			checks.add(value.compareTo(approved) <= 0
+					? Check.pass(CheckCode.POSITION_NOT_RAISED, "Position " + money(value) + " is within the approved "
+							+ money(approved) + ".")
+					: Check.fail(CheckCode.POSITION_NOT_RAISED, "Position would be " + money(value) + ", more than the"
+							+ " approved " + money(approved) + ": cancel and plan again to pay more."));
+		}
+		if (perUnit.signum() > 0) {
+			checks.add(PlanChecks.rewardToRisk(after.target(), basis, perUnit, rules));
+		}
+	}
+
+	private static BigDecimal value(BigDecimal perUnit, PlanChange c) {
+		return perUnit.multiply(BigDecimal.valueOf(c.quantity())).multiply(c.multiplier()).setScale(2, RoundingMode.HALF_UP);
+	}
+
+	/** The prices that change, as messages name them. */
+	private static Map<String, BigDecimal> named(PlanPrices asked) {
+		Map<String, BigDecimal> named = new LinkedHashMap<>();
+		named.put("entry", asked.entry());
+		named.put("trigger", asked.trigger());
+		named.put("stop", asked.stop());
+		named.put("target", asked.target());
+		return named;
 	}
 
 	/** Once open, the stop only moves toward the price: widening it adds risk. */
-	private static Check stopTighter(PlanChange c, boolean isLong) {
-		boolean tighter = isLong ? c.newStop().compareTo(c.stopPrice()) > 0 : c.newStop().compareTo(c.stopPrice()) < 0;
+	private static Check stopTighter(PlanChange c) {
+		boolean isLong = c.side() == Side.LONG;
+		BigDecimal stop = c.asked().stop();
+		BigDecimal before = c.now().stop();
+		boolean tighter = isLong ? stop.compareTo(before) > 0 : stop.compareTo(before) < 0;
 		return tighter
-				? Check.pass(CheckCode.STOP_TIGHTER, "The stop moves from " + plain(c.stopPrice()) + " to "
-						+ plain(c.newStop()) + ": less at risk.")
+				? Check.pass(CheckCode.STOP_TIGHTER, "The stop moves from " + plain(before) + " to " + plain(stop)
+						+ ": less at risk.")
 				: Check.fail(CheckCode.STOP_TIGHTER, "A stop only moves toward the price once the position is"
-						+ " open (" + (isLong ? "up" : "down") + " from " + plain(c.stopPrice()) + "): widening it adds risk.");
+						+ " open (" + (isLong ? "up" : "down") + " from " + plain(before) + "): widening it adds risk.");
 	}
 }

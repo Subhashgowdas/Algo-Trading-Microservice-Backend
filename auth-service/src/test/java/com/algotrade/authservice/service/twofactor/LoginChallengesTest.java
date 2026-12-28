@@ -18,7 +18,7 @@ class LoginChallengesTest {
 	private final MapCache cache = new MapCache();
 
 	private LoginChallenges at(Instant time) {
-		return new LoginChallenges(cache, Duration.ofMinutes(10), Clock.fixed(time, ZoneOffset.UTC));
+		return new LoginChallenges(cache, Duration.ofMinutes(10), Duration.ofMinutes(30), Clock.fixed(time, ZoneOffset.UTC));
 	}
 
 	@Test
@@ -29,29 +29,27 @@ class LoginChallengesTest {
 		assertThat(at(NOW).find(issued.token())).hasValueSatisfying(c -> {
 			assertThat(c.userId()).isEqualTo(7);
 			assertThat(c.purpose()).isEqualTo(Purpose.VERIFY);
-			assertThat(c.pendingSecret()).isNull();
+			assertThat(c.issuedAt()).isEqualTo(NOW);
 		});
 	}
 
 	@Test
 	void expiresAndIsUsedOnce() {
-		LoginChallenges.Issued issued = at(NOW).create(7, Purpose.SETUP);
+		LoginChallenges.Issued issued = at(NOW).create(7, Purpose.VERIFY);
 
 		assertThat(at(NOW.plus(Duration.ofMinutes(11))).find(issued.token())).isEmpty();
 		at(NOW).consume(issued.token());
 		assertThat(at(NOW).find(issued.token())).isEmpty();
 	}
 
+	/** The app may first have to be installed. */
 	@Test
-	void keepsThePendingSecretWithTheSameExpiry() {
-		LoginChallenges challenges = at(NOW);
-		LoginChallenges.Issued issued = challenges.create(7, Purpose.SETUP);
-		challenges.attachPendingSecret(issued.token(), challenges.find(issued.token()).orElseThrow(), "v1.secret");
+	void settingUpMayTakeLonger() {
+		LoginChallenges.Issued issued = at(NOW).create(7, Purpose.SETUP);
 
-		assertThat(challenges.find(issued.token())).hasValueSatisfying(c -> {
-			assertThat(c.pendingSecret()).isEqualTo("v1.secret");
-			assertThat(c.expiresAt()).isEqualTo(issued.expiresAt());
-		});
+		assertThat(issued.expiresAt()).isEqualTo(NOW.plus(Duration.ofMinutes(30)));
+		assertThat(at(NOW.plus(Duration.ofMinutes(29))).find(issued.token())).isPresent();
+		assertThat(at(NOW.plus(Duration.ofMinutes(31))).find(issued.token())).isEmpty();
 	}
 
 	@Test

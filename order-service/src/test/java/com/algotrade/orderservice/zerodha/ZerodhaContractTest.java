@@ -23,6 +23,8 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.http.Fault;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,9 +34,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import com.github.tomakehurst.wiremock.WireMockServer;
-import com.github.tomakehurst.wiremock.http.Fault;
-
+import com.algotrade.orderservice.broker.http.BrokerReadException;
 import com.algotrade.orderservice.broker.model.BrokerOrderReport;
 import com.algotrade.orderservice.broker.model.CancelRequest;
 import com.algotrade.orderservice.broker.model.ErrorCategory;
@@ -173,7 +173,7 @@ class ZerodhaContractTest {
 		assertThat(broker.place(request(OrderType.MARKET, null, null)))
 				.isEqualTo(new SendResult.Rejected(ErrorCategory.SESSION_EXPIRED, "Not logged in to Zerodha today: log in first."));
 		assertThat(broker.cancel(regular("151220000000000"))).isInstanceOf(SendResult.Rejected.class);
-		assertThatThrownBy(() -> broker.findByTag(USER, "AT0ABC123XYZ45")).isInstanceOf(KiteException.class);
+		assertThatThrownBy(() -> broker.findByTag(USER, "AT0ABC123XYZ45")).isInstanceOf(BrokerReadException.class);
 		assertThat(kite.getAllServeEvents()).isEmpty();
 	}
 
@@ -292,7 +292,9 @@ class ZerodhaContractTest {
 			 {"order_id":"102","status":"CANCELLED","tag":"ATPART0000001","average_price":1451,"filled_quantity":3,
 			  "quantity":10,"status_message":"Cancelled by the exchange: IOC"},
 			 {"order_id":"103","status":"REJECTED","tag":"ATREJECT00001","average_price":0,"filled_quantity":0,
-			  "quantity":10,"status_message":"RMS:Margin Exceeds, Required:14500, Available:900"}
+			  "quantity":10,"status_message":"RMS:Margin Exceeds, Required:14500, Available:900"},
+			 {"order_id":"104","status":"OPEN","tag":"ATREACHED0001","order_type":"SL","price":97,"trigger_price":98,
+			  "average_price":0,"filled_quantity":0,"quantity":10}
 			]}""";
 
 	@Test
@@ -306,6 +308,8 @@ class ZerodhaContractTest {
 			assertThat(r.tag()).isEqualTo("ATSTOP0000001");
 			assertThat(r.fillPrice()).isNull();
 		});
+		assertThat(broker.findByTag(USER, "ATSTOP0000001").orElseThrow().triggered()).isFalse();
+		assertThat(broker.findByTag(USER, "ATREACHED0001").orElseThrow().triggered()).isTrue(); // it waits at its limit now
 		assertThat(broker.findByTag(USER, "ATPART0000001")).hasValueSatisfying(r -> {
 			assertThat(r.status()).isEqualTo(OrderStatus.CANCELLED);
 			assertThat(r.isPartialFill(10)).isTrue();
@@ -313,21 +317,21 @@ class ZerodhaContractTest {
 		assertThat(broker.findByTag(USER, "ATREJECT00001")).hasValueSatisfying(r -> assertThat(r.message())
 				.isEqualTo("RMS:Margin Exceeds, Required:14500, Available:900"));
 		assertThat(broker.findByTag(USER, "ATNEVERSENT01")).isEmpty();
-		assertThat(broker.orderBook(USER)).hasSize(4);
+		assertThat(broker.orderBook(USER)).hasSize(5);
 	}
 
 	@Test
 	void aFailedLookupThrowsSoItIsTriedAgain() {
 		kite.stubFor(get("/orders").willReturn(aResponse().withStatus(403)
 				.withBody(error("TokenException", "Token expired"))));
-		assertThatThrownBy(() -> broker.findByTag(USER, "ATFILLED00001")).isInstanceOf(KiteException.class)
+		assertThatThrownBy(() -> broker.findByTag(USER, "ATFILLED00001")).isInstanceOf(BrokerReadException.class)
 				.hasMessageContaining("TokenException");
 
 		kite.stubFor(get("/orders").willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
-		assertThatThrownBy(() -> broker.findByTag(USER, "ATFILLED00001")).isInstanceOf(KiteException.class);
+		assertThatThrownBy(() -> broker.findByTag(USER, "ATFILLED00001")).isInstanceOf(BrokerReadException.class);
 
 		kite.stubFor(get("/orders").willReturn(okJson("{\"status\":\"success\",\"data\":{}}")));
-		assertThatThrownBy(() -> broker.findByTag(USER, "ATFILLED00001")).isInstanceOf(KiteException.class);
+		assertThatThrownBy(() -> broker.findByTag(USER, "ATFILLED00001")).isInstanceOf(BrokerReadException.class);
 	}
 
 	@ParameterizedTest(name = "{0} -> {1}")

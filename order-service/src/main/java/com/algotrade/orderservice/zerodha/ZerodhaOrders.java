@@ -8,14 +8,19 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
+import org.springframework.http.HttpMethod;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
-
 import tools.jackson.databind.JsonNode;
 
+import com.algotrade.orderservice.broker.ExchangeRules;
+import com.algotrade.orderservice.broker.InstrumentName;
+import com.algotrade.orderservice.broker.http.BrokerCalls;
+import com.algotrade.orderservice.broker.http.BrokerJson;
+import com.algotrade.orderservice.broker.http.BrokerReadException;
+import com.algotrade.orderservice.broker.http.BrokerRequest;
 import com.algotrade.orderservice.broker.model.BrokerOrderReport;
 import com.algotrade.orderservice.broker.model.CancelRequest;
-import com.algotrade.orderservice.broker.model.ErrorCategory;
 import com.algotrade.orderservice.broker.model.ModifyRequest;
 import com.algotrade.orderservice.broker.model.OrderOptions;
 import com.algotrade.orderservice.broker.model.OrderRequest;
@@ -23,13 +28,14 @@ import com.algotrade.orderservice.broker.model.SendResult;
 import com.algotrade.orderservice.broker.model.Validity;
 import com.algotrade.orderservice.broker.model.Variety;
 import com.algotrade.orderservice.broker.port.BrokerOrders;
+import com.algotrade.orderservice.instruments.Exchange;
 import com.algotrade.orderservice.trading.OrderStatus;
 import com.algotrade.orderservice.trading.OrderType;
 
 /**
  * Zerodha's orders through Kite Connect v3: every variety (regular, amo, iceberg), type (MARKET,
  * LIMIT, SL, SL-M), product (CNC, MIS, NRML, MTF) and validity (DAY, IOC, TTL), placed, changed,
- * cancelled and found again by our tag. What Kite's answers mean is {@link KiteCalls}'s.
+ * cancelled and found again by our tag. What Kite's answers mean is {@link BrokerCalls}'s.
  */
 final class ZerodhaOrders implements BrokerOrders {
 
@@ -37,11 +43,11 @@ final class ZerodhaOrders implements BrokerOrders {
 	private static final Pattern TAG = Pattern.compile("[A-Za-z0-9]{1,20}");
 	private static final Pattern ORDER_ID = Pattern.compile("[0-9]{1,30}");
 
-	private final KiteCalls calls;
+	private final BrokerCalls calls;
 	private final String marketProtection;
 
 	/** @param marketProtection sent with MARKET and SL-M orders (-1: Zerodha picks the band) */
-	ZerodhaOrders(KiteCalls calls, String marketProtection) {
+	ZerodhaOrders(BrokerCalls calls, String marketProtection) {
 		this.calls = calls;
 		this.marketProtection = marketProtection;
 	}
@@ -52,26 +58,21 @@ final class ZerodhaOrders implements BrokerOrders {
 		try {
 			form = form(request);
 		} catch (IllegalArgumentException e) {
-			return notSent(e);
+			return BrokerCalls.notSent(e);
 		}
 		return calls.send(request.userId(),
-				KiteRequest.post("/orders/" + path(request.options().variety()), form),
-				data -> {
-					String orderId = KiteClient.text(data.path(Kite.ORDER_ID));
-					return orderId == null || orderId.isBlank()
-							? new SendResult.Unknown("Kite said success without an order id")
-							: new SendResult.Accepted(orderId);
-				}, "place " + request.tag());
+				BrokerRequest.form(HttpMethod.POST, "/orders/" + path(request.options().variety()), form),
+				data -> BrokerCalls.acceptedWith(data.path(Kite.ORDER_ID)), "place " + request.tag());
 	}
 
 	@Override
 	public SendResult cancel(CancelRequest request) {
 		String brokerOrderId = request.brokerOrderId();
 		if (brokerOrderId == null || !ORDER_ID.matcher(brokerOrderId).matches()) {
-			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "Not a Zerodha order id: " + brokerOrderId);
+			return calls.notAnId("order", brokerOrderId);
 		}
 		return calls.send(request.userId(),
-				KiteRequest.delete("/orders/" + cancelPath(request) + "/" + brokerOrderId),
+				BrokerRequest.delete("/orders/" + cancelPath(request) + "/" + brokerOrderId),
 				data -> new SendResult.Accepted(brokerOrderId), "cancel " + brokerOrderId);
 	}
 
@@ -84,7 +85,7 @@ final class ZerodhaOrders implements BrokerOrders {
 	public SendResult modify(ModifyRequest request) {
 		String brokerOrderId = request.brokerOrderId();
 		if (brokerOrderId == null || !ORDER_ID.matcher(brokerOrderId).matches()) {
-			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "Not a Zerodha order id: " + brokerOrderId);
+			return calls.notAnId("order", brokerOrderId);
 		}
 		MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
 		try {
@@ -97,12 +98,12 @@ final class ZerodhaOrders implements BrokerOrders {
 			form.add(Kite.QUANTITY, Integer.toString(request.quantity()));
 			prices(form, request.type(), request.limitPrice(), request.triggerPrice(), false);
 		} catch (IllegalArgumentException e) {
-			return notSent(e);
+			return BrokerCalls.notSent(e);
 		}
 		String variety = cancelPath(new CancelRequest(request.userId(), brokerOrderId, request.variety(),
 				request.brokerStatus()));
 		return calls.send(request.userId(),
-				KiteRequest.put("/orders/" + variety + "/" + brokerOrderId, form),
+				BrokerRequest.form(HttpMethod.PUT, "/orders/" + variety + "/" + brokerOrderId, form),
 				data -> new SendResult.Accepted(brokerOrderId), "modify " + brokerOrderId);
 	}
 
@@ -112,9 +113,7 @@ final class ZerodhaOrders implements BrokerOrders {
 		BrokerOrderReport found = null;
 		for (JsonNode order : orderBookNodes(userId)) {
 			if (hasTag(order, tag)) {
-				BrokerOrderReport r = report(order);
-				found = new BrokerOrderReport(r.brokerOrderId(), tag, r.status(), r.fillPrice(), r.brokerStatus(),
-						r.message(), r.filledQuantity(), r.limitPrice(), r.triggerPrice());
+				found = report(order).withTag(tag);
 			}
 		}
 		return Optional.ofNullable(found);
@@ -124,7 +123,7 @@ final class ZerodhaOrders implements BrokerOrders {
 	@Override
 	public Optional<BrokerOrderReport> findByBrokerOrderId(long userId, String brokerOrderId) {
 		for (JsonNode order : orderBookNodes(userId)) {
-			if (brokerOrderId != null && brokerOrderId.equals(KiteClient.text(order.path(Kite.ORDER_ID)))) {
+			if (brokerOrderId != null && brokerOrderId.equals(BrokerJson.text(order.path(Kite.ORDER_ID)))) {
 				return Optional.of(report(order));
 			}
 		}
@@ -154,19 +153,25 @@ final class ZerodhaOrders implements BrokerOrders {
 	}
 
 	static BrokerOrderReport report(JsonNode order) {
-		String kiteStatus = KiteClient.text(order.path(Kite.STATUS));
+		String kiteStatus = BrokerJson.text(order.path(Kite.STATUS));
 		OrderStatus status = status(kiteStatus);
 		JsonNode filled = order.path("filled_quantity");
 		return new BrokerOrderReport(
-				KiteClient.text(order.path(Kite.ORDER_ID)),
-				KiteClient.text(order.path(Kite.TAG)),
+				BrokerJson.text(order.path(Kite.ORDER_ID)),
+				BrokerJson.text(order.path(Kite.TAG)),
 				status,
-				status == OrderStatus.FILLED ? Kite.positive(order.path("average_price")) : null,
+				status == OrderStatus.FILLED ? BrokerJson.positive(order.path("average_price")) : null,
 				kiteStatus,
-				KiteClient.text(order.path("status_message")),
+				BrokerJson.text(order.path("status_message")),
 				filled.isNumber() ? Integer.valueOf(filled.asInt()) : null,
-				Kite.positive(order.path(Kite.PRICE)),
-				Kite.positive(order.path(Kite.TRIGGER_PRICE)));
+				BrokerJson.positive(order.path(Kite.PRICE)),
+				BrokerJson.positive(order.path(Kite.TRIGGER_PRICE)),
+				triggered(order, kiteStatus));
+	}
+
+	/** A stop order stands at TRIGGER PENDING until its trigger is reached, then at OPEN, waiting at its limit. */
+	private static boolean triggered(JsonNode order, String kiteStatus) {
+		return Kite.OPEN.equalsIgnoreCase(kiteStatus) && BrokerJson.positive(order.path(Kite.TRIGGER_PRICE)) != null;
 	}
 
 	/** Kite's variety in the URL: regular, amo, iceberg. */
@@ -187,8 +192,8 @@ final class ZerodhaOrders implements BrokerOrders {
 	}
 
 	private MultiValueMap<String, String> form(OrderRequest request) {
-		String[] name = ZerodhaRules.split(request.instrument());
-		String exchange = name[0];
+		InstrumentName name = ZerodhaRules.name(request.instrument());
+		Exchange exchange = name.exchange();
 		OrderOptions options = request.options();
 		if (request.tag() == null || !TAG.matcher(request.tag()).matches()) {
 			throw new IllegalArgumentException("the tag must be 1-20 letters and digits.");
@@ -197,7 +202,8 @@ final class ZerodhaOrders implements BrokerOrders {
 			throw new IllegalArgumentException("the quantity must be at least 1.");
 		}
 		ZerodhaRules.check(exchange, request.type(), options, request.quantity());
-		if (options.variety() == Variety.ICEBERG && ZerodhaRules.isEquity(exchange) && request.limitPrice() != null) {
+		ExchangeRules.checkStopMarket(request.instrument(), request.type());
+		if (options.variety() == Variety.ICEBERG && exchange.isEquity() && request.limitPrice() != null) {
 			BigDecimal value = request.limitPrice().multiply(BigDecimal.valueOf(request.quantity()));
 			if (value.compareTo(ZerodhaRules.ICEBERG_MIN_EQUITY_VALUE) < 0) {
 				throw new IllegalArgumentException("an equity iceberg order is worth at least Rs 1,00,000; this one is Rs "
@@ -205,8 +211,8 @@ final class ZerodhaOrders implements BrokerOrders {
 			}
 		}
 		MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
-		form.add(Kite.EXCHANGE, exchange);
-		form.add(Kite.TRADINGSYMBOL, name[1]);
+		form.add(Kite.EXCHANGE, exchange.name());
+		form.add(Kite.TRADINGSYMBOL, name.symbol());
 		form.add(Kite.TRANSACTION_TYPE, request.side().name());
 		form.add(Kite.QUANTITY, Integer.toString(request.quantity()));
 		form.add(Kite.PRODUCT, options.product().name());
@@ -237,13 +243,13 @@ final class ZerodhaOrders implements BrokerOrders {
 					form.add("market_protection", marketProtection);
 				}
 			}
-			case LIMIT -> form.add(Kite.PRICE, Kite.price(limit, "a limit order needs a price."));
+			case LIMIT -> form.add(Kite.PRICE, BrokerJson.price(limit, "a limit order needs a price."));
 			case SL -> {
-				form.add(Kite.PRICE, Kite.price(limit, "a stop-loss limit order needs a price."));
-				form.add(Kite.TRIGGER_PRICE, Kite.price(trigger, "a stop order needs a trigger price."));
+				form.add(Kite.PRICE, BrokerJson.price(limit, "a stop-loss limit order needs a price."));
+				form.add(Kite.TRIGGER_PRICE, BrokerJson.price(trigger, "a stop order needs a trigger price."));
 			}
 			case SL_M -> {
-				form.add(Kite.TRIGGER_PRICE, Kite.price(trigger, "a stop order needs a trigger price."));
+				form.add(Kite.TRIGGER_PRICE, BrokerJson.price(trigger, "a stop order needs a trigger price."));
 				if (protect) {
 					form.add("market_protection", marketProtection);
 				}
@@ -252,9 +258,9 @@ final class ZerodhaOrders implements BrokerOrders {
 	}
 
 	private List<JsonNode> orderBookNodes(long userId) {
-		JsonNode data = calls.read(userId, KiteRequest.get("/orders"), "order book");
+		JsonNode data = calls.read(userId, BrokerRequest.get("/orders"), "order book");
 		if (!data.isArray()) {
-			throw new KiteException("Kite's order book is not a list");
+			throw new BrokerReadException("Kite's order book is not a list");
 		}
 		List<JsonNode> orders = new ArrayList<>();
 		data.forEach(orders::add);
@@ -262,18 +268,14 @@ final class ZerodhaOrders implements BrokerOrders {
 	}
 
 	private static boolean hasTag(JsonNode order, String tag) {
-		if (tag.equals(KiteClient.text(order.path(Kite.TAG)))) {
+		if (tag.equals(BrokerJson.text(order.path(Kite.TAG)))) {
 			return true;
 		}
 		for (JsonNode t : order.path("tags")) {
-			if (tag.equals(KiteClient.text(t))) {
+			if (tag.equals(BrokerJson.text(t))) {
 				return true;
 			}
 		}
 		return false;
-	}
-
-	static SendResult notSent(IllegalArgumentException e) {
-		return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "Not sent: " + e.getMessage());
 	}
 }

@@ -30,24 +30,26 @@ import java.util.TreeMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import com.algotrade.marketdata.TestClock;
+import com.algotrade.marketdata.broker.BrokerAccess;
+import com.algotrade.marketdata.broker.MarketDataException;
+import com.algotrade.marketdata.broker.RequestBudget;
+import com.algotrade.marketdata.broker.RequestBudget.Limits;
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.instruments.Csv;
 import com.algotrade.marketdata.instruments.Instrument;
 import com.algotrade.marketdata.instruments.InstrumentIndex;
-import com.algotrade.marketdata.kite.KiteAccess;
+import com.algotrade.marketdata.kite.KiteCandles;
+import com.algotrade.marketdata.kite.KiteFeed;
 import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.kite.MarketDataException;
-import com.algotrade.marketdata.kite.RateGate;
 import com.algotrade.marketdata.ticker.Subscriptions;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Tick;
 import com.algotrade.marketdata.ticks.TickBook;
 import com.algotrade.security.brokersession.BrokerSession;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 /** Closed days fetched once and kept; today from Kite with the live ticks folded in. */
 class HistoricalServiceTest {
@@ -62,15 +64,17 @@ class HistoricalServiceTest {
 	final LiveCandles live = new LiveCandles(sessions, t -> "NSE", clock);
 	final TickBook book = new TickBook();
 	final Subscriptions subs = new Subscriptions(Duration.ofSeconds(30), clock);
-	final KiteAccess kite = new KiteAccess(true, u -> Optional.of(new BrokerSession("k", "t")));
+	final BrokerAccess kite = new BrokerAccess(KiteFeed.BROKER, true, u -> Optional.of(new BrokerSession("k", "t")));
 	HistoricalService history;
 	final Instrument infy = Csv.snapshot().byName().get("NSE:INFY");
 	final Instrument fut = Csv.snapshot().byName().get("NFO:NIFTY26DECFUT");
 
 	@BeforeEach
 	void setUp() {
-		history = new HistoricalService(kite, http, index, store, live, book, subs, new RateGate(100, Duration.ofSeconds(1)),
-				new MarketDataProperties.History(Duration.ofSeconds(30), 3, Map.of()), clock);
+		history = new HistoricalService(KiteFeed.BROKER, new KiteCandles(kite, http,
+				new RequestBudget("Kite", Duration.ofSeconds(1), 1, clock), Limits.perSecond(100)), index, store,
+				new CandleCheck(sessions), live, book, subs, new MarketDataProperties.History(Duration.ofSeconds(30), 3,
+						Duration.ofSeconds(5), Duration.ofHours(6), Duration.ofDays(7), Map.of(), Map.of(), List.of()), clock);
 		when(index.require(anyLong(), eq("NSE:INFY"))).thenReturn(infy);
 		when(index.require(anyLong(), eq("NFO:NIFTY26DECFUT"))).thenReturn(fut);
 		when(http.historical(any(), anyLong(), anyString(), anyString(), anyString(), anyBoolean(), anyBoolean()))
@@ -87,6 +91,19 @@ class HistoricalServiceTest {
 		// once for the closed days, once for today (reused for today-for)
 		verify(http, times(2)).historical(any(), anyLong(), anyString(), anyString(), anyString(), anyBoolean(), anyBoolean());
 		assertThat(store.days).contains(LocalDate.of(2026, 12, 19), LocalDate.of(2026, 12, 20)); // the weekend, too
+	}
+
+	@Test
+	void aCommoditysCandlesAreItsContractsUnderItsOwnName() {
+		when(index.require(anyLong(), eq("MCX:CRUDEOIL"))).thenReturn(Csv.snapshot().byName().get("MCX:CRUDEOIL"));
+		when(index.require(anyLong(), eq("MCX:CRUDEOIL27JANFUT"))).thenReturn(Csv.snapshot().byName().get("MCX:CRUDEOIL27JANFUT"));
+
+		var read = history.candles(1, "MCX:CRUDEOIL", Interval.DAY, day("2026-12-21"), null, false);
+		assertThat(read.instrument()).isEqualTo("MCX:CRUDEOIL");
+		assertThat(read.candles()).hasSize(3);
+
+		history.candles(1, "MCX:CRUDEOIL27JANFUT", Interval.DAY, day("2026-12-21"), null, false);
+		verify(http, times(2)).historical(any(), eq(30000001L), anyString(), anyString(), anyString(), anyBoolean(), anyBoolean());
 	}
 
 	@Test
@@ -128,6 +145,18 @@ class HistoricalServiceTest {
 		assertThat(last.high()).isEqualByComparingTo("120");
 		assertThat(last.low()).isEqualByComparingTo("95");
 		assertThat(last.close()).isEqualByComparingTo("95");
+	}
+
+	@Test
+	void aFinishedCandleIsTheBrokersOwnAndOursStandsInWhereThereIsNone() {
+		live.accept(tick("2026-12-23T09:56:30", "250", 5_000L)); // a stray price, not in the broker's candle
+		var read = history.candles(1, "NSE:INFY", Interval.FIVE_MINUTE, day("2026-12-23"), null, false);
+		Candle finished = read.candles().stream().filter(c -> c.time() == epoch("2026-12-23T09:55")).findFirst().orElseThrow();
+		assertThat(finished.high()).isEqualByComparingTo("105");
+		live.accept(tick("2026-12-23T10:05:10", "120", 5_400L)); // the broker has none of 10:05 yet
+		clock.set("2026-12-23T10:05:20");
+		assertThat(history.candles(1, "NSE:INFY", Interval.FIVE_MINUTE, day("2026-12-23"), null, false).candles().getLast().open())
+				.isEqualByComparingTo("120");
 	}
 
 	@Test
@@ -192,7 +221,7 @@ class HistoricalServiceTest {
 		final Set<LocalDate> days = new HashSet<>();
 
 		MemoryStore() {
-			super(null, TestClock.IST);
+			super(null, null, new TestClock("2026-12-23T10:00:00"));
 		}
 
 		@Override

@@ -46,7 +46,6 @@ import com.algotrade.common.cache.CacheService;
 public class OtpServiceImpl implements OtpService {
 
 	private static final Logger log = LoggerFactory.getLogger(OtpServiceImpl.class);
-	private static final String ACCOUNT_EXISTS_TEMPLATE = "ACCOUNT_EXISTS";
 
 	private enum Purpose {
 		REGISTRATION("reg", CacheKeyPrefix.AUTH_OTP, "REG_OTP", "otp"),
@@ -98,13 +97,6 @@ public class OtpServiceImpl implements OtpService {
 	@Override
 	public boolean verifyOtp(String email, String otp) {
 		return verify(Purpose.REGISTRATION, email, otp);
-	}
-
-	@Override
-	public void sendAccountExistsNotice(String email) {
-		throttle(Purpose.REGISTRATION, email); // the same counter as a code, so both answer alike
-		emailSender.send(EmailMessage.of(email, emailTemplates.render(ACCOUNT_EXISTS_TEMPLATE, Map.of()),
-				ACCOUNT_EXISTS_TEMPLATE));
 	}
 
 	@Override

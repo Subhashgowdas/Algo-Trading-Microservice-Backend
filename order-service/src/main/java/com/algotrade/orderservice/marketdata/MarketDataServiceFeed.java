@@ -14,26 +14,29 @@ import java.util.function.Function;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriBuilder;
-
 import tools.jackson.databind.JsonNode;
 
-import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
+import com.algotrade.orderservice.broker.BrokerProfile;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.SettlementPrice;
 
 /**
- * Zerodha prices from market-data-service ({@code GET /internal/v1/quotes?userId=&i=&mode=}, with the service
- * key): read with the user's own Zerodha login there, from its Kite ticker when the instrument is streamed,
- * which asking keeps it. The verified closes expired contracts settle at come from {@code GET /internal/v1/settlement-prices}.
+ * One broker's prices from market-data-service ({@code GET /internal/v1/quotes?userId=&broker=&i=&mode=}, with
+ * the service key): read with the user's own login to that broker there, from its ticker when the instrument is
+ * streamed, which asking keeps it. The verified closes expired contracts settle at come from {@code GET /internal/v1/settlement-prices}.
  * Its 409 {@code BROKER_LOGIN_NEEDED} is NOT_LOGGED_IN here; anything else that is not an answer is
  * UNAVAILABLE (a 400 or 404 with the service's own reason).
  */
 public class MarketDataServiceFeed implements PriceFeed {
 
+	private final String brokerCode;
 	private final RestClient rest;
 	private final Clock clock;
 
-	public MarketDataServiceFeed(MarketDataServiceProperties properties, Clock clock) {
+	/** @param brokerCode the broker whose prices these are, e.g. for an account there */
+	public MarketDataServiceFeed(String brokerCode, MarketDataServiceProperties properties, Clock clock) {
+		this.brokerCode = brokerCode;
 		this.rest = properties.client("Prices");
 		this.clock = clock;
 	}
@@ -53,9 +56,10 @@ public class MarketDataServiceFeed implements PriceFeed {
 				continue;
 			}
 			Instant at = now;
-			if (q.path("at").isString()) {
+			String known = q.path("asOf").asString(q.path("at").asString(""));
+			if (!known.isEmpty()) {
 				try {
-					Instant given = Instant.parse(q.path("at").asString());
+					Instant given = Instant.parse(known);
 					at = given.isAfter(now) ? now : given;
 				} catch (RuntimeException e) {
 					// keep now
@@ -69,6 +73,7 @@ public class MarketDataServiceFeed implements PriceFeed {
 	@Override
 	public Optional<SettlementPrice> settlementPrice(long userId, String spot, LocalDate day) {
 		JsonNode body = read(b -> b.path("/internal/v1/settlement-prices").queryParam("userId", userId)
+				.queryParam("broker", brokerCode)
 				.queryParam("instrument", "{instrument}").queryParam("day", day.toString())
 				.build(Map.of("instrument", spot)));
 		if (!body.path("known").asBoolean(false)) {
@@ -90,7 +95,7 @@ public class MarketDataServiceFeed implements PriceFeed {
 				JsonNode json = status == 204 ? null : response.bodyTo(JsonNode.class);
 				if (status == 409 && json != null && "BROKER_LOGIN_NEEDED".equals(json.path("code").asString(""))) {
 					throw new BrokerDataException(Reason.NOT_LOGGED_IN, json.path("detail").asString(
-							"Log in to Zerodha today for live prices."));
+							"Log in to " + BrokerProfile.name(brokerCode) + " today for live prices."));
 				}
 				if ((status == 400 || status == 404) && json != null && json.path("detail").isString()) {
 					throw new BrokerDataException(Reason.UNAVAILABLE, json.path("detail").asString());
@@ -106,9 +111,10 @@ public class MarketDataServiceFeed implements PriceFeed {
 		}
 	}
 
-	private static URI uri(UriBuilder b, long userId, Collection<String> instruments, String mode) {
+	private URI uri(UriBuilder b, long userId, Collection<String> instruments, String mode) {
 		// each name a template variable, so spaces and colons ("NSE:NIFTY 50") are encoded once, properly
-		UriBuilder u = b.path("/internal/v1/quotes").queryParam("userId", userId).queryParam("mode", mode);
+		UriBuilder u = b.path("/internal/v1/quotes").queryParam("userId", userId).queryParam("broker", brokerCode)
+				.queryParam("mode", mode);
 		Map<String, Object> vars = new LinkedHashMap<>();
 		int k = 0;
 		for (String i : instruments) {

@@ -27,7 +27,7 @@ class JournalAlertsTest extends NotificationTest {
 			 "at":"2026-12-24T04:30:00Z","price":1480,"brokerCode":"ZERODHA","instrument":"NSE:INFY","side":"LONG","quantity":10},
 			{"id":102,"userId":7,"planId":13,"orderId":null,"type":"GTT_REFUSED","detail":"Entry GTT was refused: <margin>",
 			 "at":"2026-12-24T04:30:01Z","price":null,"brokerCode":"ZERODHA","instrument":"NSE:TCS","side":"SHORT","quantity":5},
-			{"id":103,"userId":7,"planId":12,"orderId":31,"type":"GTT_STOP_UNFILLED","detail":"Closing at market.",
+			{"id":103,"userId":7,"planId":12,"orderId":31,"type":"STOP_UNFILLED","detail":"Closing at the current price.",
 			 "at":"2026-12-24T04:30:20Z","price":null,"brokerCode":"ZERODHA","instrument":"NSE:INFY","side":"LONG","quantity":10}""";
 
 	@Autowired private JournalAlerts alerts;
@@ -61,11 +61,11 @@ class JournalAlertsTest extends NotificationTest {
 		alerts.check();
 		worker.sendDue();
 
-		assertThat(mail.received).extracting(EmailMessage::subject).containsExactlyInAnyOrder("Live: GTT stop unfilled, NSE:INFY",
+		assertThat(mail.received).extracting(EmailMessage::subject).containsExactlyInAnyOrder("Live: Stop unfilled, NSE:INFY",
 				"Live: GTT refused, NSE:TCS");
 		EmailMessage infy = mail.received.stream().filter(m -> m.subject().endsWith("INFY")).findFirst().orElseThrow();
 		assertThat(PlainText.of(infy.html())).contains("Long 10 NSE:INFY at Zerodha (trade 12)",
-				"GTT triggered 24 Dec, 10:00:00\nThe GTT fired at 1480.", "GTT stop unfilled 24 Dec, 10:00:20\nClosing at market.");
+				"GTT triggered 24 Dec, 10:00:00\nThe GTT fired at 1480.", "Stop unfilled 24 Dec, 10:00:20\nClosing at the current price.");
 		EmailMessage tcs = mail.received.stream().filter(m -> m.subject().endsWith("TCS")).findFirst().orElseThrow();
 		assertThat(tcs.html()).contains("&lt;margin&gt;").doesNotContain("<margin>");
 	}

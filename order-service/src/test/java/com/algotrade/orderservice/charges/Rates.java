@@ -38,6 +38,18 @@ final class Rates {
 				rate(s, "*", Component.GST, Side.BOTH, "18", "0", null, false, FROM));
 	}
 
+	/** Shares bought with margin: a fill's rates, a day's interest (0.04%) and a pledge (₹15 and GST). */
+	static List<ChargeRate> mtf() {
+		Segment s = Segment.EQ_MTF;
+		return List.of(
+				rate(s, "*", Component.BROKERAGE, Side.BOTH, "0.3", "0", "20", true, FROM),
+				rate(s, "*", Component.STT, Side.BOTH, "0.1", "0", null, false, FROM),
+				rate(s, "*", Component.GST, Side.BOTH, "18", "0", null, false, FROM),
+				rate(s, "*", Component.DP, Side.SELL, "0", "15.34", null, false, FROM),
+				rate(s, "*", Component.INTEREST, Side.BOTH, "0.04", "0", null, false, FROM),
+				rate(s, "*", Component.PLEDGE, Side.BOTH, "0", "15", null, true, FROM));
+	}
+
 	static List<ChargeRate> options() {
 		Segment s = Segment.OPT;
 		return List.of(

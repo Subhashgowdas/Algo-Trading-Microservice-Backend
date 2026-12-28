@@ -21,18 +21,18 @@ class ChangeReviewTest {
 
 	/** Waiting: buy 10 at a 99 limit, stop 97, target 105; risk 20, a ₹990 position. */
 	static PlanChange waiting(String entry, String stop, String target) {
-		return new PlanChange(Side.LONG, EntryType.LIMIT, false, bd("99"), null, bd("97"), bd("105"), 10, bd("20"),
-				bd(entry), bd(stop), bd(target));
+		return new PlanChange(Side.LONG, EntryType.LIMIT, false, prices("99", null, "97", "105"),
+				prices(entry, null, stop, target), 10, bd("20"), false, null);
 	}
 
 	/** Open: bought 10 at 100, stop 98, target 104; risk 20. */
 	static PlanChange open(String stop, String target) {
-		return new PlanChange(Side.LONG, EntryType.MARKET, true, null, bd("100"), bd("98"), bd("104"), 10, bd("20"),
-				null, bd(stop), bd(target));
+		return new PlanChange(Side.LONG, EntryType.MARKET, true, prices(null, null, "98", "104"),
+				prices(null, null, stop, target), 10, bd("20"), false, null);
 	}
 
 	static List<String> failed(PlanChange change, Quote quote, Listing listing) {
-		return DisciplineEngine.reviewChange(change, RULES, quote, listing, NOW).stream().filter(c -> !c.passed())
+		return DisciplineEngine.reviewChange(change, RULES, quote, listing, null, NOW).stream().filter(c -> !c.passed())
 				.map(Check::code).toList();
 	}
 
@@ -57,13 +57,14 @@ class ChangeReviewTest {
 	@Test
 	void aNewLimitNeedsAFreshPriceAndStaysInTheBand() {
 		assertThat(failed(waiting("98.5", null, null), null, null)).containsExactly("PRICE_AVAILABLE");
-		assertThat(failed(waiting("97", "95.5", "105"), AT_100, null)).contains("PRICE_BAND");
+		assertThat(failed(waiting("97", "95.5", "105"), AT_100, null)).doesNotContain("PRICE_BAND"); // waits for a better price
+		assertThat(failed(waiting("103", "101.5", "110"), AT_100, null)).contains("PRICE_BAND");
 	}
 
 	@Test
 	void aWaitingGttEntryMayMoveFarFromThePrice() {
-		PlanChange gtt = new PlanChange(Side.LONG, EntryType.LIMIT, false, bd("99"), null, bd("97"), bd("105"), 10,
-				bd("20"), bd("90"), bd("88.5"), bd("96"), true);
+		PlanChange gtt = new PlanChange(Side.LONG, EntryType.LIMIT, false, prices("99", null, "97", "105"),
+				prices("90", null, "88.5", "96"), 10, bd("20"), true, null);
 
 		assertThat(failed(gtt, AT_100, TICK_05)).doesNotContain("PRICE_BAND").isEmpty();
 	}
@@ -89,12 +90,38 @@ class ChangeReviewTest {
 
 	@Test
 	void aShortIsTheMirror() {
-		PlanChange tighter = new PlanChange(Side.SHORT, EntryType.MARKET, true, null, bd("100"), bd("102"), bd("96"), 10,
-				bd("20"), null, bd("101"), null);
-		PlanChange wider = new PlanChange(Side.SHORT, EntryType.MARKET, true, null, bd("100"), bd("102"), bd("96"), 10,
-				bd("20"), null, bd("103"), null);
+		PlanPrices now = prices(null, null, "102", "96");
+		PlanChange tighter = new PlanChange(Side.SHORT, EntryType.MARKET, true, now, prices(null, null, "101", null), 10,
+				bd("20"), false, null);
+		PlanChange wider = new PlanChange(Side.SHORT, EntryType.MARKET, true, now, prices(null, null, "103", null), 10,
+				bd("20"), false, null);
 		assertThat(failed(tighter, AT_100, null)).isEmpty();
 		assertThat(failed(wider, AT_100, null)).containsExactly("STOP_TIGHTER");
+	}
+
+	/** Waiting: buy 10 once the price reaches 102, at 103 at most; stop 100, target 109; risk 30. */
+	static PlanChange waitingForTrigger(String entry, String trigger, String stop, String target) {
+		return new PlanChange(Side.LONG, EntryType.SL, false, prices("103", "102", "100", "109"),
+				prices(entry, trigger, stop, target), 10, bd("30"), false, null);
+	}
+
+	@Test
+	void aStopLossEntryMovesItsTriggerAndLimitTogether() {
+		assertThat(failed(waitingForTrigger("102", "101", "99", null), AT_100, TICK_05)).isEmpty();
+		assertThat(failed(waitingForTrigger(null, "100", null, null), AT_100, null)).contains("ENTRY_TRIGGER"); // it would fire now
+		assertThat(failed(waitingForTrigger("101.5", null, null, null), AT_100, null)).containsExactly("ENTRY_TRIGGER"); // limit under trigger
+		assertThat(failed(waitingForTrigger(null, null, "102", null), null, null)).contains("CHANGE_SHAPE"); // stop at the trigger
+	}
+
+	@Test
+	void aTriggeredEntryMayStillLowerItsLimit() {
+		Quote past = new Quote("NSE:INFY", bd("103.5"), NOW.minusSeconds(1));
+
+		assertThat(failed(waitingForTrigger("102.5", null, null, null), past, null)).isEmpty();
+	}
+
+	static PlanPrices prices(String entry, String trigger, String stop, String target) {
+		return new PlanPrices(bd(entry), bd(trigger), bd(stop), bd(target));
 	}
 
 	static BigDecimal bd(String value) {

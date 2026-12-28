@@ -20,11 +20,13 @@ public final class Text {
 
 	/** ₹1,234.50, -₹1,234.50 */
 	public static String money(BigDecimal amount) {
-		if (amount == null) {
-			return NONE;
-		}
-		String[] parts = amount.abs().setScale(2, RoundingMode.HALF_UP).toPlainString().split("\\.");
-		return (amount.signum() < 0 ? "-₹" : "₹") + grouped(parts[0]) + "." + parts[1];
+		return amount == null ? NONE : (amount.signum() < 0 ? "-₹" : "₹") + price(amount.abs());
+	}
+
+	/** 1,234.50: a price as the exchange quotes it; that of an index is in points. */
+	public static String price(BigDecimal price) {
+		String[] parts = price.setScale(2, RoundingMode.HALF_UP).toPlainString().split("\\.");
+		return grouped(parts[0]) + "." + parts[1];
 	}
 
 	/** +₹1,234.50 for a gain. */
@@ -52,7 +54,7 @@ public final class Text {
 		return TIME.format(at.atZone(zone));
 	}
 
-	/** GTT_STOP_UNFILLED as "GTT stop unfilled", STOP_LOSS as "Stop loss". */
+	/** GTT_ORDER_REFUSED as "GTT order refused", STOP_LOSS as "Stop loss". */
 	public static String words(String code) {
 		if (code == null || code.isBlank()) {
 			return NONE;

@@ -9,11 +9,24 @@ import java.util.List;
 /**
  * Where the trader stands now: the money limits and how much of each is left, the counters, and
  * why new entries are stopped ({@code halted}; empty: trading is allowed).
+ *
+ * @param deployablePercent     the trader's capital limit: the share of the funds that may be used (60)
+ * @param deployableCapital     the share of the funds that may be used; the rest is the reserve
+ * @param usedMargin            what the open positions and waiting entries set aside
+ * @param availableMargin       what a new position may still use
+ * @param maxPosition           the largest value of one position in shares
+ * @param maxUtilization        the most one position may set aside (its margin, an option's premium, or its full value)
+ * @param maxSector             the most the positions of one sector may set aside together
+ * @param optionPremiumLimit    most premium paid for options bought in a day
+ * @param minRewardToRisk       how many times as far as its stop-loss a plan's target has to be
+ * @param realizedToday         today's closed profit and loss, as the daily loss limit counts it
  */
-public record DisciplineStatus(BigDecimal deployableCapital, BigDecimal riskPerTrade, BigDecimal dailyLossLimit,
-		BigDecimal dailyLossRemaining, BigDecimal weeklyLossLimit, BigDecimal weeklyLossRemaining, int openPositions,
-		int maxOpenPositions, int entriesToday, int maxEntriesPerDay, int lossStreakToday, int lossStreakStop,
-		Instant cooldownUntil, List<String> halted) {
+public record DisciplineStatus(BigDecimal deployablePercent, BigDecimal deployableCapital, BigDecimal usedMargin,
+		BigDecimal availableMargin, BigDecimal maxPosition, BigDecimal maxUtilization, BigDecimal maxSector,
+		BigDecimal optionPremiumLimit, BigDecimal optionPremiumRemaining, BigDecimal riskPerTrade, BigDecimal minRewardToRisk, BigDecimal dailyLossLimit,
+		BigDecimal dailyLossRemaining, BigDecimal weeklyLossLimit, BigDecimal weeklyLossRemaining,
+		BigDecimal realizedToday, int openPositions, int maxOpenPositions, int entriesToday, int maxEntriesPerDay,
+		int lossStreakToday, int lossStreakStop, Instant cooldownUntil, List<String> halted) {
 
 	/** The status under {@code rules} of an account in {@code state}, now. */
 	static DisciplineStatus of(TradingRules rules, AccountState state, Instant now) {
@@ -39,9 +52,11 @@ public record DisciplineStatus(BigDecimal deployableCapital, BigDecimal riskPerT
 		if (cooldownUntil != null && !now.isBefore(cooldownUntil)) {
 			cooldownUntil = null;
 		}
-		return new DisciplineStatus(budgets.deployable(), budgets.riskPerTrade(), budgets.dailyLimit(),
+		return new DisciplineStatus(rules.deployablePercent(), budgets.deployable(), state.usedMargin(), budgets.availableMargin(),
+				budgets.positionCap(), budgets.utilizationCap(), budgets.sectorCap(), budgets.premiumLimit(), budgets.premiumRemaining().max(BigDecimal.ZERO),
+				budgets.riskPerTrade(), rules.minRewardToRisk(), budgets.dailyLimit(),
 				budgets.dailyRemaining().max(BigDecimal.ZERO), budgets.weeklyLimit(),
-				budgets.weeklyRemaining().max(BigDecimal.ZERO), state.openPositions(), rules.maxOpenPositions(),
+				budgets.weeklyRemaining().max(BigDecimal.ZERO), state.realizedToday(), state.openPositions(), rules.maxOpenPositions(),
 				state.entriesToday(), rules.maxEntriesPerDay(), state.lossStreakToday(), rules.consecutiveLossesStop(),
 				cooldownUntil, List.copyOf(halted));
 	}

@@ -18,11 +18,11 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import com.algotrade.marketdata.TestClock;
+import com.algotrade.marketdata.broker.MarketDataException;
 import com.algotrade.marketdata.candles.Candle;
 import com.algotrade.marketdata.candles.Candles;
 import com.algotrade.marketdata.candles.HistoricalService;
 import com.algotrade.marketdata.candles.Interval;
-import com.algotrade.marketdata.kite.MarketDataException;
 
 /** The last close's OI: read once in the background from daily candles, never waited for, retried after a failure. */
 class PreviousOiTest {

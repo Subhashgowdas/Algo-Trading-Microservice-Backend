@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -17,8 +18,10 @@ import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.cache.TtlCache;
 import com.algotrade.orderservice.discipline.Listing;
 import com.algotrade.orderservice.instruments.InstrumentCatalog.Found;
+import com.algotrade.orderservice.instruments.InstrumentDtos.GroupView;
 import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
 import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
+import com.algotrade.orderservice.instruments.InstrumentDtos.SearchRequest;
 import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
 import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
@@ -35,10 +38,11 @@ import com.algotrade.orderservice.trading.TradingException;
 @Service
 public class InstrumentService {
 
-	static final int MAX_LIMIT = 50;
+	static final int MAX_LIMIT = 250;
 	static final Duration KEPT = Duration.ofMinutes(5);
 	private static final Pattern WITH_EXCHANGE = Pattern.compile("^([A-Z]{2,6}):(.*)$");
 	private static final Pattern EXCHANGE = Pattern.compile("[A-Z]{2,6}");
+	private static final Pattern GROUP = Pattern.compile("[A-Z0-9_]{2,40}");
 	private static final Pattern NOT_ALLOWED = Pattern.compile("[^A-Z0-9&_.\\-]");
 	private static final int MAX_WORDS = 4;
 
@@ -54,9 +58,11 @@ public class InstrumentService {
 
 	/**
 	 * Instruments on {@code brokerCode}'s list matching {@code text}: every word must be in the symbol
-	 * or the name, so "infy", "infosys", "NSE:INFY" and "nifty 24000 ce" all work.
+	 * or the name, so "infy", "infosys", "NSE:INFY" and "nifty 24000 ce" all work. With {@code kinds} or a
+	 * ready-made {@code group} the text may be empty: everything of them.
 	 */
-	public SearchResult search(long userId, String brokerCode, String text, String exchange, Integer limit) {
+	public SearchResult search(long userId, String brokerCode, String text, String exchange, Set<InstrumentKind> kinds,
+			String group, Integer limit) {
 		String query = text == null ? "" : text.trim().toUpperCase(Locale.ROOT);
 		String onExchange = exchange == null || exchange.isBlank() ? null : exchange.trim().toUpperCase(Locale.ROOT);
 		Matcher prefixed = WITH_EXCHANGE.matcher(query);
@@ -74,7 +80,12 @@ public class InstrumentService {
 				words.add(clean.length() > 40 ? clean.substring(0, 40) : clean);
 			}
 		}
-		if (words.isEmpty()) {
+		Set<InstrumentKind> only = kinds == null ? Set.of() : kinds;
+		String from = group == null || group.isBlank() ? null : group.trim().toUpperCase(Locale.ROOT);
+		if (from != null && !GROUP.matcher(from).matches()) {
+			throw new TradingException(TradingError.INVALID_QUERY, "A ready-made list is named by its code, e.g. NIFTY_50.");
+		}
+		if (words.isEmpty() && only.isEmpty() && from == null) {
 			throw new TradingException(TradingError.INVALID_QUERY, "Type a symbol or a company name, e.g. INFY.");
 		}
 		int max = limit == null ? 20 : Math.clamp(limit, 1, MAX_LIMIT);
@@ -83,9 +94,19 @@ public class InstrumentService {
 			return new SearchResult(List.of(), noList(code));
 		}
 		try {
-			return catalog.search(userId, code, words, onExchange, max);
+			return catalog.search(userId, code, new SearchRequest(words, onExchange, only, from, max));
 		} catch (BrokerDataException e) {
 			return new SearchResult(List.of(), unreadable(code, e));
+		}
+	}
+
+	/** The ready-made lists to add from; none while market-data-service cannot answer. */
+	public List<GroupView> groups(String brokerCode) {
+		String code = code(brokerCode);
+		try {
+			return code.isEmpty() ? List.of() : catalog.groups(code);
+		} catch (BrokerDataException e) {
+			return List.of();
 		}
 	}
 
@@ -118,6 +139,9 @@ public class InstrumentService {
 		InstrumentView item = answer.item();
 		if (item == null) {
 			return new Listing.NotListed(instrument + " is not on " + name + "'s list of instruments.");
+		}
+		if (item.kind() == InstrumentKind.COMMODITY) {
+			return new Listing.NotListed(instrument + " is the commodity's own name; what is traded now is " + item.contract() + ".");
 		}
 		LocalDate today = LocalDate.ofInstant(clock.instant(), clock.getZone());
 		if (item.expiry() != null && item.expiry().isBefore(today)) {

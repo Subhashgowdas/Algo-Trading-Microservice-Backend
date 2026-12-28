@@ -5,17 +5,22 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
 import com.algotrade.orderservice.broker.model.BrokerOrderReport;
 import com.algotrade.orderservice.broker.model.GttReport;
 import com.algotrade.orderservice.broker.model.GttRequest;
 import com.algotrade.orderservice.broker.model.SendResult;
 import com.algotrade.orderservice.broker.port.GttOrders;
-import com.algotrade.orderservice.discipline.Check;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.mode.TradingMode;
 
 /**
@@ -36,29 +41,6 @@ final class GttProtection extends OrderPart {
 
 	/** GTTs with a change on its way (one at a time; the broker's GTT is then read to settle it). */
 	private final Set<String> gttChanging = ConcurrentHashMap.newKeySet();
-
-	void gttStopOverdue(long orderId) {
-		Runnable task = () -> inTransaction(() -> {
-			BrokerOrder order = lockedOrder(orderId);
-			if (order == null || order.getStatus() != OrderStatus.OPEN || order.getCancelRequestedAt() != null) {
-				return null;
-			}
-			TradePlan plan = plans.findById(order.getPlanId()).orElseThrow();
-			if (plan.getStatus() != PlanStatus.OPEN) {
-				return null;
-			}
-			journal.alert(plan.getUserId(), plan.getId(), order.getId(), JournalEvent.GTT_STOP_UNFILLED, "The stop's GTT fired, but"
-					+ " its limit order at " + order.getLimitPrice() + " has not filled in "
-					+ gttSettings.stopFillWait().toSeconds() + " s: cancelling it and closing the position at market.");
-			if (plan.isExitRequested()) {
-				dispatcher.requestCancel(order);
-			} else {
-				lifecycle.startExit(plan, ExitReason.STOP);
-			}
-			return null;
-		});
-		work.run(task);
-	}
 
 	/** @return the GTT stored to be sent; null when the plan's contract has stopped trading (nothing is stored) */
 	GttTrigger newGtt(TradePlan plan, GttTrigger fresh) {
@@ -116,10 +98,10 @@ final class GttProtection extends OrderPart {
 		switch (result) {
 			case SendResult.Accepted accepted -> {
 				if (gtt.getState() == GttTrigger.State.PENDING_SEND || gtt.getState() == GttTrigger.State.UNKNOWN) {
-					gtt.active(accepted.brokerOrderId(), now.plus(gttSettings.checkEvery()), now);
+					gtt.active(accepted.brokerOrderId(), now.plus(protectionSettings.gttCheckEvery()), now);
 					journal.plan(plan, JournalEvent.GTT_ACTIVE, roleName(gtt) + " GTT is at the broker as " + accepted.brokerOrderId()
 							+ ".");
-					afterGttActive(gtt);
+					afterGttActive(gtt, plan);
 				}
 			}
 			case SendResult.Rejected rejected -> {
@@ -135,8 +117,11 @@ final class GttProtection extends OrderPart {
 		}
 	}
 
-	/** A delete asked for while its send was unsettled goes now. */
-	private void afterGttActive(GttTrigger gtt) {
+	/** The position it protects has its stop at the broker; a delete asked for while its send was unsettled goes now. */
+	private void afterGttActive(GttTrigger gtt, TradePlan plan) {
+		if (gtt.getRole() == GttTrigger.Role.PROTECT) {
+			lifecycle.stopPlaced(plan);
+		}
 		if (gtt.getDeleteRequestedAt() != null) {
 			long id = gtt.getId();
 			later(() -> sendGttDelete(id));
@@ -213,10 +198,10 @@ final class GttProtection extends OrderPart {
 				// Sent with no answer (or cut short mid-send): it may be at the broker.
 				gtt.lookedFor(null, now);
 				if (found.isPresent()) {
-					gtt.active(found.get().gttId(), now.plus(gttSettings.checkEvery()), now);
+					gtt.active(found.get().gttId(), now.plus(protectionSettings.gttCheckEvery()), now);
 					journal.plan(plan, JournalEvent.GTT_FOUND, roleName(gtt) + " GTT found at the broker as " + found.get().gttId()
 							+ ".");
-					afterGttActive(gtt);
+					afterGttActive(gtt, plan);
 					applyGttReport(gtt, plan, found.get());
 					return null;
 				}
@@ -258,9 +243,10 @@ final class GttProtection extends OrderPart {
 					long id = gtt.getId();
 					later(() -> sendGttDelete(id)); // still there after our delete: asking again is safe
 				}
-				gtt.checkAgainAt(now.plus(gttSettings.checkEvery()), now);
+				gtt.waiting(now.plus(protectionSettings.gttCheckEvery()), now);
 			}
 			case TRIGGERED -> fired(gtt, plan, report);
+			case UNCLEAR -> unclear(gtt, plan, report);
 			case ENDED -> {
 				boolean byUs = gtt.getDeleteRequestedAt() != null;
 				if (byUs) {
@@ -275,6 +261,28 @@ final class GttProtection extends OrderPart {
 		}
 	}
 
+	/**
+	 * The broker cannot say how the GTT ended. One we asked it to delete and that is gone is deleted. Otherwise it
+	 * may have fired: placing the protection again could sell the position twice, so it is asked about again and
+	 * the trader is told to look.
+	 */
+	private void unclear(GttTrigger gtt, TradePlan plan, GttReport report) {
+		Instant now = clock.instant();
+		if (gtt.getDeleteRequestedAt() != null && report.legs().isEmpty()) {
+			gtt.deleted(now);
+			journal.plan(plan, JournalEvent.GTT_DELETED, roleName(gtt) + " GTT deleted.");
+			afterGttGone(gtt, plan, true);
+			return;
+		}
+		if (gtt.unclear(now.plus(protectionSettings.gttCheckEvery()), now)) {
+			journal.alert(plan.getUserId(), plan.getId(), null, JournalEvent.GTT_NOT_FOUND, roleName(gtt) + " GTT "
+					+ gtt.getBrokerGttId() + (report.legs().isEmpty() ? " is no longer listed by the broker"
+							: " fired, but the broker does not show the order it placed")
+					+ ". Nothing is placed in its stead, because its order may be there: check the position and the"
+					+ " orders at the broker, and close the plan here if the position is gone.");
+		}
+	}
+
 	/** The GTT fired: the order it placed becomes one of the plan's orders, known by the broker's id. */
 	private void fired(GttTrigger gtt, TradePlan plan, GttReport report) {
 		Instant now = clock.instant();
@@ -286,7 +294,7 @@ final class GttProtection extends OrderPart {
 			}
 		}
 		if (index < 0) {
-			gtt.checkAgainAt(now.plus(gttSettings.checkEvery()), now); // fired, its order not shown yet
+			gtt.checkAgainAt(now.plus(protectionSettings.gttCheckEvery()), now); // fired, its order not shown yet
 			return;
 		}
 		GttReport.Leg leg = report.legs().get(index);
@@ -442,9 +450,9 @@ final class GttProtection extends OrderPart {
 				+ " than AlgoTrade had (a change with no answer, or one made on the broker's site): the plan now follows"
 				+ " the broker.");
 		if (entry && plan.getStatus() == PlanStatus.PENDING_ENTRY) {
-			lifecycle.changePlan(plan, trigger, null, null, now);
+			lifecycle.changePlan(plan, new PlanPrices(trigger, null, null, null), now);
 		} else if (!entry && plan.getStatus() == PlanStatus.OPEN) {
-			lifecycle.changePlan(plan, null, trigger, targetTrigger, now);
+			lifecycle.changePlan(plan, PlanPrices.exits(trigger, targetTrigger), now);
 		}
 	}
 
@@ -512,12 +520,11 @@ final class GttProtection extends OrderPart {
 		return gtt;
 	}
 
-	void startGttChange(TradePlan plan, GttTrigger gtt, BigDecimal entry, BigDecimal stop, BigDecimal target,
-			BigDecimal lastPrice) {
+	void startGttChange(TradePlan plan, GttTrigger gtt, PlanPrices asked, BigDecimal lastPrice) {
 		journal.plan(plan, JournalEvent.CHANGE_REQUESTED, roleName(gtt) + " GTT to "
-				+ (entry != null ? "entry " + entry : "")
-				+ (stop != null ? (entry != null ? ", " : "") + "stop " + stop : "")
-				+ (target != null ? (entry != null || stop != null ? ", " : "") + "target " + target : "") + ".");
+				+ Stream.of(asked.entry() == null ? null : "entry " + asked.entry(), asked.stop() == null ? null
+						: "stop " + asked.stop(), asked.target() == null ? null : "target " + asked.target())
+						.filter(Objects::nonNull).collect(Collectors.joining(", ")) + ".");
 		long id = gtt.getId();
 		String key = gttKey(gtt);
 		later(() -> {
@@ -525,14 +532,17 @@ final class GttProtection extends OrderPart {
 				return;
 			}
 			try {
-				sendGttChange(id, entry, stop, target, lastPrice);
+				sendGttChange(id, asked, lastPrice);
 			} finally {
 				gttChanging.remove(key);
 			}
 		});
 	}
 
-	private void sendGttChange(long gttId, BigDecimal entry, BigDecimal stop, BigDecimal target, BigDecimal lastPrice) {
+	private void sendGttChange(long gttId, PlanPrices asked, BigDecimal lastPrice) {
+		BigDecimal entry = asked.entry();
+		BigDecimal stop = asked.stop();
+		BigDecimal target = asked.target();
 		record Sending(String brokerCode, String brokerGttId, GttRequest request, BigDecimal trigger, BigDecimal limit,
 				BigDecimal targetTrigger, BigDecimal targetLimit, BigDecimal lastPrice) {}
 		Sending sending = inTransaction(() -> {
@@ -549,7 +559,7 @@ final class GttProtection extends OrderPart {
 			}
 			BigDecimal trigger = stop != null ? stop : gtt.getTriggerPrice();
 			BigDecimal limit = stop != null
-					? GttTrigger.stopLimit(stop, gtt.getSide(), gttSettings.stopLimitPercent(), plan.getTickSize())
+					? beyond(plan, stop)
 					: gtt.getLimitPrice();
 			BigDecimal targetTrigger = target != null ? target : gtt.getTargetTrigger();
 			BigDecimal targetLimit = target != null ? target : gtt.getTargetLimit();
@@ -572,9 +582,9 @@ final class GttProtection extends OrderPart {
 					journal.plan(plan, JournalEvent.GTT_CHANGED, describe(gtt));
 					boolean entryGtt = gtt.getRole() == GttTrigger.Role.ENTRY;
 					if (entryGtt && plan.getStatus() == PlanStatus.PENDING_ENTRY) {
-						lifecycle.changePlan(plan, entry, stop, target, now);
+						lifecycle.changePlan(plan, asked, now);
 					} else if (!entryGtt && plan.getStatus() == PlanStatus.OPEN) {
-						lifecycle.changePlan(plan, null, stop, target, now);
+						lifecycle.changePlan(plan, PlanPrices.exits(stop, target), now);
 					}
 				}
 				case SendResult.Rejected rejected -> journal.plan(plan, JournalEvent.CHANGE_FAILED, "The broker refused the GTT"

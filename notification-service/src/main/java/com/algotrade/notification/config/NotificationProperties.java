@@ -36,8 +36,12 @@ public record NotificationProperties(@NotNull ZoneId zone, @NotNull @Valid Outbo
 	/** @param day the weekday it is sent on; null: every day */
 	public record Schedule(boolean enabled, @NotNull LocalTime at, DayOfWeek day) {}
 
-	/** @param events for each alert template, the journal lines it is sent for (order-service's JournalEvent) */
-	public record Alerts(@NotNull Duration checkEvery, @NotEmpty Set<TradingMode> sides, @NotNull Map<String, Set<String>> events) {}
+	/**
+	 * @param events for each alert template, the journal lines it is sent for (order-service's JournalEvent)
+	 * @param prices price alerts too
+	 */
+	public record Alerts(@NotNull Duration checkEvery, @NotEmpty Set<TradingMode> sides,
+			@NotNull Map<String, Set<String>> events, boolean prices) {}
 
 	/** @param publicUrl where the internet reaches this service; null: emails carry no unsubscribe link */
 	public record Unsubscribe(URI publicUrl, @NotNull String secret) {}

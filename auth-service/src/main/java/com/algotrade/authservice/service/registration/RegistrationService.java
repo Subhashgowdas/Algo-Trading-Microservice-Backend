@@ -31,8 +31,9 @@ import com.algotrade.common.cache.CacheService;
  * <p>The form's data waits in Redis until the code is confirmed, the password already hashed:
  * <pre>auth:reg:pending:{email fingerprint} = "1|passwordHash|roleCode|marketing 0/1|acceptedAtMillis"</pre>
  *
- * <p>An email that already has an account gets the same answer as a new one; its owner is told by
- * email instead of getting a code. So sign-up never reveals which emails are registered.
+ * <p>Whether the email has an account is looked at before anything else: then sign-up stops
+ * ({@link EmailAlreadyExistsException}), and its owner signs in. No password is compared here and no email sent, so
+ * sign-up is never a second way in.
  */
 @Service
 public class RegistrationService {
@@ -69,14 +70,22 @@ public class RegistrationService {
 		this.clock = clock;
 	}
 
-	/** Checks the password rules and the role first (they say nothing about the email), then sends. */
+	/** @throws EmailAlreadyExistsException the email has an account, whatever its status */
+	public void requireNew(String email) {
+		if (users.existsByEmailInAnyStatus(email)) {
+			throw new EmailAlreadyExistsException("This email already has an account. Sign in to continue.");
+		}
+	}
+
+	/**
+	 * Checks that the email is new, then the password rules and the role, and sends the code.
+	 *
+	 * @throws EmailAlreadyExistsException the email has an account
+	 */
 	public void start(String email, String rawPassword, String roleCode, boolean marketing) {
+		requireNew(email);
 		String hash = passwords.hashNew(rawPassword);
 		Role role = access.signupRole(roleCode);
-		if (users.existsByEmailInAnyStatus(email)) {
-			otp.sendAccountExistsNotice(email);
-			return;
-		}
 		cache.set(pendingKey(email), encode(new Pending(hash, role.getCode(), marketing, clock.instant())),
 				PENDING_TTL.toSeconds(), TimeUnit.SECONDS);
 		otp.sendOtp(email);
@@ -100,10 +109,7 @@ public class RegistrationService {
 			throw new InvalidOtpException("That code is wrong or has expired.");
 		}
 		Pending pending = pending(email).orElseThrow(RegistrationExpiredException::new);
-		// Registered since the code was sent: without this the unique index would answer with a 500.
-		if (users.existsByEmailInAnyStatus(email)) {
-			throw new EmailAlreadyExistsException("Email already registered");
-		}
+		requireNew(email); // registered since the code was sent: the unique index would answer with a 500
 		Role role = access.signupRole(pending.roleCode());
 		User user = User.builder()
 				.email(email)

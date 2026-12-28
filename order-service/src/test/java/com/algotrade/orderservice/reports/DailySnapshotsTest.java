@@ -85,7 +85,8 @@ class DailySnapshotsTest {
 		PaperAccount account = BeanUtils.instantiateClass(PaperAccount.class);
 		account.reset(new BigDecimal("1000167.03"), clock.instant());
 		when(accounts.findById(7L)).thenReturn(Optional.of(account));
-		snapshots = new DailySnapshots(new TradeResults(plans, fills, adjustmentRepo, settlementRepo, new TradingProperties(IST)),
+		snapshots = new DailySnapshots(new TradeResults(plans, fills, adjustmentRepo, settlementRepo,
+				mock(com.algotrade.orderservice.charges.HoldingCostRepository.class), new TradingProperties(IST)),
 				repo, accounts, tx, new TradingProperties(IST), clock);
 	}
 
@@ -111,6 +112,8 @@ class DailySnapshotsTest {
 		when(row.getTotal()).thenReturn(t);
 		when(row.breakdown()).thenReturn(new Breakdown(zero, zero, zero, zero, zero, zero, zero, zero, zero,
 				t == null ? zero : t, List.of()));
+		when(row.getPledge()).thenReturn(zero);
+		when(row.getInterest()).thenReturn(zero);
 	}
 
 	private DailySnapshot of(long user) {

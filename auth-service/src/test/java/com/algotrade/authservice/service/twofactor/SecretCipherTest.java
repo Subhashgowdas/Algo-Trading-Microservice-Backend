@@ -44,7 +44,7 @@ class SecretCipherTest {
 
 	private static TwoFactorProperties properties(String key) {
 		return new TwoFactorProperties(true, "AlgoTrade", java.time.Duration.ofMinutes(10),
-				java.time.Duration.ofDays(30), 10, key, 5, java.time.Duration.ofMinutes(15));
+				java.time.Duration.ofMinutes(30), java.time.Duration.ofHours(2), java.time.Duration.ofDays(30), 10, key, 5, java.time.Duration.ofMinutes(15));
 	}
 
 	private static byte[] filled(int length, byte value) {

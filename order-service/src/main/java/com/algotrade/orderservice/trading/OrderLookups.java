@@ -44,16 +44,24 @@ final class OrderLookups extends OrderPart {
 		}
 		order.knownAs(report.brokerOrderId(), clock.instant());
 		amendments.confirmChanges(order, report); // first: a filled entry then places the new stop and target
-		alertPartialFill(order, report);
+		noteProgress(order, report);
 		lifecycle.apply(order, report.status(), report.fillPrice(), report.brokerStatus(), report.message());
 	}
 
 	/**
-	 * Part of the order filled before the broker cancelled or rejected the rest. Not settled
-	 * automatically yet: the units filled are a position at the broker, so a person must look.
+	 * What a report says beside the order's state: a stop's trigger was reached, or part of the order filled
+	 * before the broker cancelled or rejected the rest. A part filled is not settled automatically: the units
+	 * are a position at the broker (or are gone from it), so a person must look; what closes the position
+	 * later is sent for the units left only.
 	 */
-	void alertPartialFill(BrokerOrder order, BrokerOrderReport report) {
+	void noteProgress(BrokerOrder order, BrokerOrderReport report) {
+		if (report.triggered() && order.triggered(clock.instant())) {
+			journal.order(order, JournalEvent.ORDER_TRIGGERED, order.getRole() + " " + order.getTag() + " reached its trigger "
+					+ order.getTriggerPrice() + " and is at the exchange now"
+					+ (order.getLimitPrice() == null ? "." : ", limit " + order.getLimitPrice() + "."));
+		}
 		if (order.getStatus() != report.status() && report.isPartialFill(order.getQuantity())) {
+			order.partlyFilled(report.filledQuantity(), clock.instant());
 			journal.alert(order.getUserId(), order.getPlanId(), order.getId(), JournalEvent.PARTIAL_FILL, order.getRole() + " "
 					+ order.getTag() + " filled " + report.filledQuantity() + " of " + order.getQuantity()
 					+ " before it was " + report.status() + ": those units are open at the broker. Check them there.");
@@ -99,7 +107,7 @@ final class OrderLookups extends OrderPart {
 					order.cancelRequestedAgain(now);
 					dispatcher.afterOpen(order);
 				} else {
-					alertPartialFill(order, report);
+					noteProgress(order, report);
 					lifecycle.apply(order, report.status(), report.fillPrice(), report.brokerStatus(), report.message());
 				}
 				return null;

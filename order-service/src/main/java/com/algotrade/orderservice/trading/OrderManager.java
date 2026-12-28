@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -14,9 +15,12 @@ import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.broker.port.BrokerOrders;
 import com.algotrade.orderservice.broker.port.OrderUpdates;
 import com.algotrade.orderservice.charges.ChargesService;
-import com.algotrade.orderservice.config.GttProperties;
+import com.algotrade.orderservice.config.ProtectionProperties;
+import com.algotrade.orderservice.config.StrategyProperties;
 import com.algotrade.orderservice.discipline.Check;
+import com.algotrade.orderservice.discipline.StrategyDecision;
 import com.algotrade.orderservice.discipline.Decision;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.mode.ModeContext;
 import com.algotrade.orderservice.mode.TradingMode;
@@ -66,13 +70,16 @@ public class OrderManager implements OrderUpdates {
 	private final OrderAmendments amendments;
 	private final ProductConversion conversion;
 	private final GttProtection protection;
+	private final StrategyLifecycle strategy;
 
 	public OrderManager(BrokerRegistry brokers, TradePlanRepository plans, BrokerOrderRepository orders,
-			OrderChangeRepository changes, GttTriggerRepository gtts, GttProperties gttSettings, PaperAccounts accounts,
+			OrderChangeRepository changes, GttTriggerRepository gtts, OptionStrategyRepository strategies,
+			ProtectionProperties protectionSettings, StrategyProperties strategySettings, PaperAccounts accounts,
 			AccountLocks locks, Journal journal, Clock clock, TransactionTemplate transactions, ChargesService charges,
 			ApplicationEventPublisher events, OrderRateGate rateGate, ExpiryHours expiries) {
 		this.work = new OrderWork(transactions);
-		OrderTools tools = new OrderTools(brokers, plans, orders, changes, gtts, gttSettings, accounts, locks, journal,
+		OrderTools tools = new OrderTools(brokers, plans, orders, changes, gtts, strategies, protectionSettings,
+				strategySettings, accounts, locks, journal,
 				clock, charges, events, work, rateGate, expiries);
 		this.lifecycle = new PlanLifecycle(tools);
 		this.dispatcher = new OrderDispatcher(tools);
@@ -80,8 +87,9 @@ public class OrderManager implements OrderUpdates {
 		this.amendments = new OrderAmendments(tools);
 		this.conversion = new ProductConversion(tools);
 		this.protection = new GttProtection(tools);
-		for (OrderPart part : List.of(lifecycle, dispatcher, lookups, amendments, conversion, protection)) {
-			part.wire(lifecycle, dispatcher, lookups, amendments, conversion, protection);
+		this.strategy = new StrategyLifecycle(tools);
+		for (OrderPart part : List.of(lifecycle, dispatcher, lookups, amendments, conversion, protection, strategy)) {
+			part.wire(lifecycle, dispatcher, lookups, amendments, conversion, protection, strategy);
 		}
 	}
 
@@ -96,25 +104,13 @@ public class OrderManager implements OrderUpdates {
 	 * @return the plan's id
 	 */
 	public long submit(long userId, PlanRequest request, String clientKey, Function<PaperAccount, Decision> decider) {
-		return submit(userId, request, clientKey, null, null, decider);
+		return submit(userId, request, clientKey, PlanFacts.NONE, decider);
 	}
 
-	/**
-	 * @param judgedPrice the last price the plan is decided at (a GTT entry is sent with it), or null
-	 * @param tickSize    the instrument's tick (a GTT stop's limit is rounded to it), or null
-	 */
-	public long submit(long userId, PlanRequest request, String clientKey, BigDecimal judgedPrice, BigDecimal tickSize,
+	/** @param facts what is known as the plan is made, kept on it */
+	public long submit(long userId, PlanRequest request, String clientKey, PlanFacts facts,
 			Function<PaperAccount, Decision> decider) {
-		return submit(userId, request, clientKey, judgedPrice, tickSize, null, decider);
-	}
-
-	/**
-	 * @param snapshot a future's or option's details from its broker's list, kept on the plan so it is settled
-	 *                 at expiry from them (null: shares)
-	 */
-	public long submit(long userId, PlanRequest request, String clientKey, BigDecimal judgedPrice, BigDecimal tickSize,
-			InstrumentSnapshot snapshot, Function<PaperAccount, Decision> decider) {
-		return lifecycle.submit(userId, request, clientKey, judgedPrice, tickSize, snapshot, decider);
+		return lifecycle.submit(userId, request, clientKey, facts, decider);
 	}
 
 	/** Closes an open position: its stop and target are cancelled first, then the exit goes at market. */
@@ -139,9 +135,12 @@ public class OrderManager implements OrderUpdates {
 	 * goes once they are gone, and they are placed again in the new product when it is done (or in the
 	 * old one if the broker refuses). An unanswered conversion is never re-sent: the broker's positions
 	 * tell whether it happened. Checking that the conversion is allowed is the caller's.
+	 *
+	 * @param margin what the position sets aside in {@code to}, given its plan and the paper account (null at a
+	 *               live broker); asked under the user's lock, it refuses when the available margin is short
 	 */
-	public void convert(long userId, long planId, Product to) {
-		conversion.convert(userId, planId, to);
+	public void convert(long userId, long planId, Product to, BiFunction<TradePlan, PaperAccount, BigDecimal> margin) {
+		conversion.convert(userId, planId, to, margin);
 	}
 
 	/**
@@ -155,6 +154,32 @@ public class OrderManager implements OrderUpdates {
 	/** A conversion asked for before a restart and not sent yet goes on (on start-up). */
 	public void resumeConvert(long planId) {
 		conversion.resumeConvert(planId);
+	}
+
+	// ================================================================ option strategies
+
+	/** Decides the strategy under the user's lock and, approved, sends its bought legs ({@link StrategyLifecycle}). */
+	StrategyLifecycle.Placed placeStrategy(long userId, StrategyDraft draft, String clientKey,
+			Function<PaperAccount, StrategyDecision> decider) {
+		return strategy.place(userId, draft, clientKey, decider);
+	}
+
+	void exitStrategy(long userId, long strategyId) {
+		strategy.exit(userId, strategyId);
+	}
+
+	void changeStrategy(long userId, long strategyId, BigDecimal stopLoss, BigDecimal target) {
+		strategy.change(userId, strategyId, stopLoss, target);
+	}
+
+	/** Its combined profit reached its stop-loss or target. */
+	void strategyReached(long strategyId, ExitReason why, String message) {
+		strategy.reached(strategyId, why, message);
+	}
+
+	/** Not whole in time, or a leg of it is still open after it was closed. */
+	void strategyOverdue(long strategyId) {
+		strategy.overdue(strategyId);
 	}
 
 	// ================================================================ expiry
@@ -190,23 +215,16 @@ public class OrderManager implements OrderUpdates {
 	/**
 	 * New prices for a plan (null: unchanged), reviewed with the user's account locked. While the
 	 * entry waits, a new stop or target only changes the plan (they are placed when it fills); a new
-	 * limit changes the entry order at the broker. Once open, the stop and target orders change at the
+	 * limit or trigger changes the entry order at the broker. Once open, the stop and target orders change at the
 	 * broker. Each order's change is a row of its own ({@link OrderChange}); the plan takes its new
 	 * prices only when the broker shows them. The same {@code clientKey} again changes nothing.
 	 *
-	 * @param reviewer the engine's checks of the change against the plan as it is now
-	 */
-	public void change(long userId, long planId, BigDecimal entry, BigDecimal stop, BigDecimal target, String clientKey,
-			Function<TradePlan, List<Check>> reviewer) {
-		change(userId, planId, entry, stop, target, clientKey, null, reviewer);
-	}
-
-	/**
 	 * @param lastPrice the instrument's last price, sent with a changed GTT (null: the one it was sent with)
+	 * @param reviewer  the engine's checks of the change against the plan as it is now
 	 */
-	public void change(long userId, long planId, BigDecimal entry, BigDecimal stop, BigDecimal target, String clientKey,
-			BigDecimal lastPrice, Function<TradePlan, List<Check>> reviewer) {
-		amendments.change(userId, planId, entry, stop, target, clientKey, lastPrice, reviewer);
+	public void change(long userId, long planId, PlanPrices asked, String clientKey, BigDecimal lastPrice,
+			Function<TradePlan, List<Check>> reviewer) {
+		amendments.change(userId, planId, asked, clientKey, lastPrice, reviewer);
 	}
 
 	/**
@@ -268,11 +286,29 @@ public class OrderManager implements OrderUpdates {
 	}
 
 	/**
-	 * A stop order that a GTT placed has not filled in time (the price gapped past its limit): it is
-	 * cancelled and the position closed at market. Called by the {@link Reconciler}.
+	 * A stop at its limit, or an exit, has not filled in time (the price moved past it): it is cancelled and
+	 * the position closed at the price of then. Called by the {@link Reconciler}.
 	 */
-	public void gttStopOverdue(long orderId) {
-		protection.gttStopOverdue(orderId);
+	public void overdue(long orderId) {
+		lifecycle.overdue(orderId);
+	}
+
+	/**
+	 * The stop of a position just opened is not at the broker in the time the trader's rules give it: the
+	 * position is closed. Called by the {@link Reconciler}.
+	 */
+	public void stopOverdue(long planId) {
+		lifecycle.stopOverdue(planId);
+	}
+
+	/** Charges the plan what holding it has cost since it was last charged (MTF interest and pledging). */
+	public void chargeHolding(long planId) {
+		lifecycle.chargeHolding(planId);
+	}
+
+	/** An exit asked for before a restart and not sent yet goes on (on start-up). */
+	public void resumeExit(long planId) {
+		lifecycle.resumeExit(planId);
 	}
 
 	public boolean isReady() {

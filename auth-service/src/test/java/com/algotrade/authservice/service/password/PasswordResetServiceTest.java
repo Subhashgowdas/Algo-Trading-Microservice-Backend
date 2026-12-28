@@ -29,6 +29,7 @@ import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
 import com.algotrade.authservice.service.token.RefreshTokenService;
 import com.algotrade.authservice.service.twofactor.TrustedDeviceService;
+import com.algotrade.authservice.service.twofactor.TwoFactorService;
 import com.algotrade.authservice.support.MapCache;
 
 class PasswordResetServiceTest {
@@ -41,10 +42,11 @@ class PasswordResetServiceTest {
 	private final PasswordService passwords = mock(PasswordService.class);
 	private final RefreshTokenService refreshTokens = mock(RefreshTokenService.class);
 	private final TrustedDeviceService trusted = mock(TrustedDeviceService.class);
+	private final TwoFactorService twoFactor = mock(TwoFactorService.class);
 	private final AbuseProtectionService abuse = mock(AbuseProtectionService.class);
 	private final AccountEmails emails = mock(AccountEmails.class);
 	private final MapCache cache = new MapCache();
-	private final PasswordResetService service = new PasswordResetService(users, otp, passwords, refreshTokens, trusted,
+	private final PasswordResetService service = new PasswordResetService(users, otp, passwords, refreshTokens, trusted, twoFactor,
 			abuse, emails, cache, Clock.fixed(NOW, ZoneOffset.UTC));
 	private User user;
 
@@ -91,6 +93,7 @@ class PasswordResetServiceTest {
 		verify(passwords).change(user, "Plan-before-trade9");
 		verify(refreshTokens).revokeAllUserTokens(user, RevokeReason.PASSWORD_RESET);
 		verify(trusted).forgetAll(7L);
+		verify(twoFactor).forgetSetup(7L);
 		verify(abuse).recordLoginSuccess(EMAIL, "203.0.113.9");
 		verify(emails).passwordChanged(EMAIL);
 		assertThatThrownBy(() -> service.reset(token, "Another-plan-42", "203.0.113.9"))

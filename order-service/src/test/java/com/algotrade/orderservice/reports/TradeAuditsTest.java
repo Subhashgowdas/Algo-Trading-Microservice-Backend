@@ -44,7 +44,8 @@ class TradeAuditsTest {
 	private final TradePlanRepository plans = mock(TradePlanRepository.class);
 	private final FillChargeRepository fills = mock(FillChargeRepository.class);
 	private final TradeAudits audits = new TradeAudits(new TradeResults(plans, fills,
-			mock(ChargeAdjustmentRepository.class), mock(ExpirySettlementRepository.class), new TradingProperties(IST)), plans,
+			mock(ChargeAdjustmentRepository.class), mock(ExpirySettlementRepository.class),
+			mock(com.algotrade.orderservice.charges.HoldingCostRepository.class), new TradingProperties(IST)), plans,
 			Clock.fixed(Instant.parse("2026-12-21T12:00:00Z"), IST));
 
 	@BeforeEach
@@ -200,6 +201,8 @@ class TradeAuditsTest {
 			when(c.getTotal()).thenReturn(fee.add(tax));
 			when(c.breakdown()).thenReturn(new Breakdown(zero, fee, tax, zero, zero, zero, zero, zero, zero, fee.add(tax),
 					List.of()));
+			when(c.getPledge()).thenReturn(zero);
+			when(c.getInterest()).thenReturn(zero);
 		}
 		return c;
 	}

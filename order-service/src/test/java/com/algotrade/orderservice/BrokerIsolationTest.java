@@ -14,11 +14,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Test;
-
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import org.junit.jupiter.api.Test;
 
 /**
  * Keeps paper, market data and each broker's own code apart:
@@ -38,7 +37,7 @@ class BrokerIsolationTest {
 
 	static final String BASE = "com.algotrade.orderservice";
 	/** Each live broker's own package. A new broker adds its package here. */
-	static final List<String> BROKERS = List.of(BASE + ".zerodha");
+	static final List<String> BROKERS = List.of(BASE + ".zerodha", BASE + ".fyers");
 	static final String PORTS = BASE + ".broker..";
 	static final String PAPER = BASE + ".paper..";
 	static final String MARKET_DATA = BASE + ".marketdata..";

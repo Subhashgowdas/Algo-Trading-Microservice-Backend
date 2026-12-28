@@ -25,7 +25,8 @@ final class OrderDispatcher extends OrderPart {
 		if (expired(plan, role + " " + side + " " + type)) {
 			return null;
 		}
-		BrokerOrder order = orders.save(BrokerOrder.pending(plan, role, side, type, limit, trigger, options,
+		int quantity = role == OrderRole.ENTRY ? plan.getQuantity() : openQuantity(plan);
+		BrokerOrder order = orders.save(BrokerOrder.pending(plan, role, side, type, quantity, limit, trigger, options,
 				clock.instant()));
 		journal.order(order, JournalEvent.ORDER_CREATED, role + " " + side + " " + order.getQuantity() + " " + type
 				+ " " + describe(options)
@@ -108,6 +109,7 @@ final class OrderDispatcher extends OrderPart {
 					order.moveTo(OrderStatus.OPEN, null, null, null, now);
 					journal.order(order, JournalEvent.ORDER_ACCEPTED, "Accepted by the broker as " + accepted.brokerOrderId() + ".");
 					afterOpen(order);
+					lifecycle.opened(order);
 				}
 				// Already further on: the broker's update arrived before its answer.
 			}

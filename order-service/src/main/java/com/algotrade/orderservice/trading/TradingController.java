@@ -42,12 +42,15 @@ public class TradingController {
 
 	private final BrokerSides sides;
 	private final PlanService plans;
+	private final BulkActions bulk;
 	private final PortfolioService portfolio;
 	private final StatusService status;
 
-	public TradingController(BrokerSides sides, PlanService plans, PortfolioService portfolio, StatusService status) {
+	public TradingController(BrokerSides sides, PlanService plans, BulkActions bulk, PortfolioService portfolio,
+			StatusService status) {
 		this.sides = sides;
 		this.plans = plans;
+		this.bulk = bulk;
 		this.portfolio = portfolio;
 		this.status = status;
 	}
@@ -56,6 +59,12 @@ public class TradingController {
 	@GetMapping("/brokers")
 	public List<String> brokers() {
 		return sides.codes();
+	}
+
+	/** The live brokers switched on here, whichever side you are working on: those a trader can choose to trade with. */
+	@GetMapping("/brokers/live")
+	public List<String> liveBrokers() {
+		return sides.live();
 	}
 
 	/**
@@ -111,6 +120,23 @@ public class TradingController {
 		return portfolio.positions(user.userId(), broker);
 	}
 
+	/**
+	 * Closes every open position at one broker at market (none named: the side's own). Each is answered on its
+	 * own: one refused does not hold up the rest.
+	 */
+	@PostMapping("/positions/exit-all")
+	public List<TradingDtos.BulkResult> exitAll(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) @Size(max = 20) String broker) {
+		return bulk.exitAll(user.userId(), broker);
+	}
+
+	/** Cancels every entry still waiting at one broker; stops and targets of open positions stay. */
+	@PostMapping("/orders/cancel-all")
+	public List<TradingDtos.BulkResult> cancelAll(@AuthenticationPrincipal AuthenticatedUser user,
+			@RequestParam(required = false) @Size(max = 20) String broker) {
+		return bulk.cancelAll(user.userId(), broker);
+	}
+
 	/** The shares in a live broker's demat account. */
 	@GetMapping("/holdings")
 	public TradingDtos.HoldingsView holdings(@AuthenticationPrincipal AuthenticatedUser user,
@@ -147,12 +173,13 @@ public class TradingController {
 
 	/**
 	 * Converts an open position's product (MIS to CNC or NRML, or back on the day it opened). Its stop
-	 * and target come off, the broker re-books it, and they go back in the new product.
+	 * and target come off, the broker re-books it, and they go back in the new product. 409
+	 * INSUFFICIENT_MARGIN when the new product needs more than the available margin.
 	 */
 	@PostMapping("/plans/{id}/convert")
 	public PlanView convert(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable long id,
 			@Valid @RequestBody TradingDtos.ConvertBody body) {
-		return plans.convert(user.userId(), id, body.product());
+		return plans.convert(user.userId(), user.roles(), id, body.product());
 	}
 
 	@PostMapping("/plans/{id}/exit")

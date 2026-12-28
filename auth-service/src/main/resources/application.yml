@@ -53,7 +53,7 @@ app:
     # During a key rotation: the old public key(s), comma-separated, until their tokens expire
     previous-public-key-paths: ${JWT_PREVIOUS_PUBLIC_KEY_PATHS:}
     issuer: algotrade-auth-service
-    audiences: auth-service,broker-service,order-service,market-data-service,notification-service  # services a user token is valid for
+    audiences: auth-service,broker-service,order-service,market-data-service,notification-service,news-service  # services a user token is valid for
     access-token-ttl: 15m
     refresh-token-ttl: 7d
   auth:
@@ -69,6 +69,8 @@ app:
     # changing it disables every authenticator (users set two-factor up again at their next sign-in).
     encryption-key: ${TWO_FACTOR_ENCRYPTION_KEY:}
     challenge-ttl: 10m                         # time allowed between password and code
+    setup-ttl: 30m                             # the same while adding the authenticator app (it may have to be installed first)
+    setup-secret-ttl: 2h                       # a setup left halfway shows the same QR code again for this long
     trusted-device-ttl: 30d                    # "Trust this browser"
   security:
     abuse:                                     # defaults shown; see AbuseProtectionProperties

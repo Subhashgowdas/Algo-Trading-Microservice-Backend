@@ -1,7 +1,7 @@
 # ==================================
 # Notification Service Configuration
 # ==================================
-# Emails about trading: the daily and weekly audit of each trader, and alerts on GTTs. Every email is
+# Emails about trading: the daily and weekly audit of each trader, and alerts on GTTs and prices. Every email is
 # stored first and sent from there, so none is lost or sent twice. Figures come from order-service and
 # addresses from auth-service; nothing of either is kept here.
 server:
@@ -94,8 +94,9 @@ app:
     sides: ${ALERT_SIDES:LIVE,PAPER}
     events:                                      # template: the journal lines (order-service JournalEvent) it is sent for
       GTT_ALERT: >-
-        GTT_TRIGGERED, GTT_STOP_UNFILLED, GTT_ORDER_REFUSED, GTT_REFUSED, GTT_NOT_PLACED, GTT_NOT_FOUND,
+        GTT_TRIGGERED, STOP_UNFILLED, EXIT_UNFILLED, GTT_ORDER_REFUSED, GTT_REFUSED, GTT_NOT_PLACED, GTT_NOT_FOUND,
         GTT_ENDED, GTT_PRICES_DIFFER
+    prices: ${PRICE_ALERT_EMAILS:true}            # an email when an instrument crosses the price of an alert
   unsubscribe:                                   # links in emails that turn one kind of email off
     public-url: ${NOTIFICATION_PUBLIC_URL:}      # where the internet reaches this service, e.g. https://api.example.com; empty: no links
     secret: ${UNSUBSCRIBE_SECRET:${INTERNAL_API_KEY:}}  # signs the links; changing it breaks the links in emails already sent

@@ -47,6 +47,7 @@ class ChargesServiceTest {
 	private final FillChargeRepository fillRepo = mock(FillChargeRepository.class);
 	private final ChargeAdjustmentRepository adjustmentRepo = mock(ChargeAdjustmentRepository.class);
 	private final ExpirySettlementRepository settlementRepo = mock(ExpirySettlementRepository.class);
+	private final HoldingCostRepository holdingRepo = mock(HoldingCostRepository.class);
 	private final BrokerRegistry brokers = TestBrokers.registry(TestBrokers.paper("ZERODHA"));
 	private final List<FillCharge> fills = new ArrayList<>();
 	private final List<ChargeAdjustment> adjustments = new ArrayList<>();
@@ -78,8 +79,10 @@ class ChargesServiceTest {
 	}
 
 	ChargesService service(BrokerRegistry brokers) {
-		return new ChargesService(book, fillRepo, adjustmentRepo, settlementRepo, brokers, new TradingProperties(ZoneId.of("Asia/Kolkata")),
-				clock);
+		return new ChargesService(book, fillRepo, adjustmentRepo, settlementRepo,
+				new HoldingCosts(holdingRepo, new MtfRates(book), brokers,
+						new TradingProperties(ZoneId.of("Asia/Kolkata")), clock), brokers,
+				new TradingProperties(ZoneId.of("Asia/Kolkata")), clock);
 	}
 
 	private <T> T saved(List<T> table, T row) {

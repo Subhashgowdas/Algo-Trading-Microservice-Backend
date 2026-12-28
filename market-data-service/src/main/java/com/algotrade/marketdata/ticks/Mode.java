@@ -3,13 +3,13 @@ package com.algotrade.marketdata.ticks;
 import java.util.Locale;
 
 /**
- * How much Kite sends for an instrument: LTP (last price only), QUOTE (price, volume, OHLC, no
+ * How much is known of an instrument: LTP (last price only), QUOTE (price, volume, OHLC, no
  * depth or open interest) or FULL (all of it, with five levels of depth and timestamps).
  */
 public enum Mode {
 	LTP, QUOTE, FULL;
 
-	/** Kite's name, e.g. "full". */
+	/** The name, e.g. "full". */
 	public String wire() {
 		return name().toLowerCase(Locale.ROOT);
 	}

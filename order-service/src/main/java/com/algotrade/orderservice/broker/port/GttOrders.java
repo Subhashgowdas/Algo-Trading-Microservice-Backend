@@ -8,7 +8,7 @@ import com.algotrade.orderservice.broker.model.GttRequest;
 import com.algotrade.orderservice.broker.model.SendResult;
 
 /**
- * A broker that keeps GTT triggers (Zerodha).
+ * A broker that keeps GTT triggers.
  * The rules of {@link BrokerOrders} hold: never retry a send; an answer we cannot trust is
  * {@link SendResult.Unknown}. A GTT carries no tag, so after a timeout it is found by what it is
  * ({@link #findLike}).
@@ -25,7 +25,7 @@ public interface GttOrders {
 	SendResult deleteGtt(long userId, String gttId);
 
 	/**
-	 * The GTT as it is now; empty if the broker has none with that id.
+	 * The GTT as it is now; empty if the broker never had one with that id, or says it is gone.
 	 *
 	 * @throws RuntimeException when the broker cannot be asked
 	 */

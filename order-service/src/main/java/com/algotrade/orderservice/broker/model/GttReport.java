@@ -15,10 +15,11 @@ public record GttReport(String gttId, Status status, String brokerStatus, List<L
 	/**
 	 * ACTIVE: waiting for its price. TRIGGERED: it fired and placed an order (see the legs). ENDED:
 	 * gone without firing: deleted, expired after a year, cancelled, rejected or disabled by the
-	 * broker.
+	 * broker. UNCLEAR: the broker cannot say how it ended: it lists it no more (then there are no legs), or
+	 * it fired and the order it placed cannot be told. It is never taken as ENDED: its order may be there.
 	 */
 	public enum Status {
-		ACTIVE, TRIGGERED, ENDED
+		ACTIVE, TRIGGERED, ENDED, UNCLEAR
 	}
 
 	/**

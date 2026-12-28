@@ -100,14 +100,10 @@ public final class ChargesCalculator {
 		List<Long> used = new ArrayList<>();
 		for (Component c : Component.values()) {
 			ChargeRate r = rates.get(c);
-			if (r == null || c == Component.GST || (c == Component.DP && !dpDue)) {
+			if (r == null || !c.onFill() || c == Component.GST || (c == Component.DP && !dpDue)) {
 				continue;
 			}
-			BigDecimal amount = turnover.multiply(r.getPercent()).divide(HUNDRED).add(r.getFlat());
-			if (r.getCap() != null && amount.compareTo(r.getCap()) > 0) {
-				amount = r.getCap();
-			}
-			amount = amount.setScale(2, RoundingMode.HALF_UP);
+			BigDecimal amount = amount(r, turnover);
 			amounts.put(c, amount);
 			if (r.getId() != null) {
 				used.add(r.getId());
@@ -119,7 +115,7 @@ public final class ChargesCalculator {
 		ChargeRate gstRate = rates.get(Component.GST);
 		BigDecimal gst = BigDecimal.ZERO.setScale(2);
 		if (gstRate != null) {
-			gst = taxable.multiply(gstRate.getPercent()).divide(HUNDRED).setScale(2, RoundingMode.HALF_UP);
+			gst = amount(gstRate, taxable);
 			if (gstRate.getId() != null) {
 				used.add(gstRate.getId());
 			}
@@ -129,6 +125,12 @@ public final class ChargesCalculator {
 		return new Breakdown(turnover, get(amounts, Component.BROKERAGE), get(amounts, Component.STT),
 				get(amounts, Component.EXCHANGE), get(amounts, Component.SEBI), get(amounts, Component.STAMP),
 				get(amounts, Component.IPFT), get(amounts, Component.DP), gst, total, List.copyOf(used));
+	}
+
+	/** What {@code rate} charges on {@code value}: its percent and its flat rupees, at most its cap, to the paisa. */
+	static BigDecimal amount(ChargeRate rate, BigDecimal value) {
+		BigDecimal amount = value.multiply(rate.getPercent()).divide(HUNDRED).add(rate.getFlat());
+		return (rate.getCap() == null ? amount : amount.min(rate.getCap())).setScale(2, RoundingMode.HALF_UP);
 	}
 
 	private static BigDecimal get(Map<Component, BigDecimal> amounts, Component c) {

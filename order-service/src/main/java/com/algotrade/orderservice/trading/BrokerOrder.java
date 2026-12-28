@@ -123,6 +123,14 @@ public class BrokerOrder {
 	@Column(name = "filled_at")
 	private Instant filledAt;
 
+	/** Units filled: all of them once FILLED; fewer when the broker cancelled or rejected the rest. */
+	@Column(name = "filled_quantity", nullable = false)
+	private int filledQuantity;
+
+	/** When the trigger of a stop order was reached: from then it waits at its limit. */
+	@Column(name = "triggered_at")
+	private Instant triggeredAt;
+
 	@Column(name = "sent_at")
 	private Instant sentAt;
 
@@ -161,7 +169,7 @@ public class BrokerOrder {
 	 * A new order, stored before it is sent. If it is still PENDING_SEND after
 	 * {@link #ABANDONED_AFTER} (the process stopped mid-send), the reconciler looks it up by tag.
 	 */
-	public static BrokerOrder pending(TradePlan plan, OrderRole role, OrderSide side, OrderType type,
+	public static BrokerOrder pending(TradePlan plan, OrderRole role, OrderSide side, OrderType type, int quantity,
 			BigDecimal limitPrice, BigDecimal triggerPrice, OrderOptions options, Instant now) {
 		BrokerOrder order = new BrokerOrder();
 		order.planId = plan.getId();
@@ -172,7 +180,7 @@ public class BrokerOrder {
 		order.role = role;
 		order.side = side;
 		order.type = type;
-		order.quantity = plan.getQuantity();
+		order.quantity = quantity;
 		order.limitPrice = limitPrice;
 		order.triggerPrice = triggerPrice;
 		order.variety = options.variety();
@@ -194,8 +202,8 @@ public class BrokerOrder {
 	 */
 	public static BrokerOrder fromGtt(TradePlan plan, GttTrigger gtt, OrderRole role, BigDecimal limitPrice,
 			String brokerOrderId, Instant now) {
-		BrokerOrder order = pending(plan, role, gtt.getSide(), OrderType.LIMIT, limitPrice, null,
-				OrderOptions.regular(plan.getProduct()), now);
+		BrokerOrder order = pending(plan, role, gtt.getSide(), OrderType.LIMIT, gtt.getQuantity(), limitPrice,
+				null, OrderOptions.regular(plan.getProduct()), now);
 		order.status = OrderStatus.OPEN;
 		order.brokerOrderId = brokerOrderId;
 		order.brokerStatus = "OPEN";
@@ -232,6 +240,7 @@ public class BrokerOrder {
 		if (next == OrderStatus.FILLED) {
 			fillPrice = price;
 			filledAt = now;
+			filledQuantity = quantity;
 		}
 		if (brokerStatus != null) {
 			this.brokerStatus = brokerStatus.length() > 40 ? brokerStatus.substring(0, 40) : brokerStatus;
@@ -242,6 +251,22 @@ public class BrokerOrder {
 		if (next != OrderStatus.PENDING_SEND && next != OrderStatus.UNKNOWN) {
 			nextLookupAt = null; // the outcome is known: nothing left to look up
 		}
+		updatedAt = now;
+		return true;
+	}
+
+	/** Part of it filled before the broker cancelled or rejected the rest. */
+	public void partlyFilled(int filled, Instant now) {
+		filledQuantity = filled;
+		updatedAt = now;
+	}
+
+	/** @return false when its trigger was known to be reached already */
+	public boolean triggered(Instant now) {
+		if (triggeredAt != null) {
+			return false;
+		}
+		triggeredAt = now;
 		updatedAt = now;
 		return true;
 	}

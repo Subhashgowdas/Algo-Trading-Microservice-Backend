@@ -15,6 +15,14 @@ public interface BrokerRules {
 	/** Why the broker would refuse such an order (e.g. a product its exchange does not have), or empty. */
 	Optional<String> refusal(String instrument, OrderType type, OrderOptions options);
 
+	/**
+	 * How a position's stop is sent for the instrument: SL_M (a market order once triggered), or SL where its
+	 * exchange takes no SL_M; AlgoTrade then sets the limit a little beyond the trigger, to fill in a fast move.
+	 */
+	default OrderType stopType(String instrument) {
+		return OrderType.SL_M;
+	}
+
 	/** The product a plan uses when it names none. */
 	Product defaultProduct(String instrument);
 }

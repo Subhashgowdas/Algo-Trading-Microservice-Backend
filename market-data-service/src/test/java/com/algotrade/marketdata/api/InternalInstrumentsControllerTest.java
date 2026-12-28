@@ -2,6 +2,7 @@ package com.algotrade.marketdata.api;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -28,11 +29,19 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.algotrade.marketdata.config.MarketDataProperties;
+import com.algotrade.marketdata.feed.BrokerFeeds;
+import com.algotrade.marketdata.feed.TestFeeds;
 import com.algotrade.marketdata.instruments.Csv;
+import com.algotrade.marketdata.instruments.InstrumentKind;
 import com.algotrade.marketdata.instruments.InstrumentList;
+import com.algotrade.marketdata.instruments.InstrumentSearch;
 import com.algotrade.marketdata.instruments.ListState;
+import com.algotrade.marketdata.kite.KiteFeed;
 import com.algotrade.marketdata.options.ExpirySettlements;
 import com.algotrade.marketdata.port.InstrumentCatalog;
+import com.algotrade.marketdata.reference.ReferenceIndex;
+import com.algotrade.marketdata.reference.ReferenceLists;
+import com.algotrade.marketdata.reference.References;
 import com.algotrade.marketdata.security.MarketDataSecurityConfig;
 import com.algotrade.security.AlgoTradeSecurityAutoConfiguration;
 import com.algotrade.security.internal.InternalApiAutoConfiguration;
@@ -58,22 +67,37 @@ class InternalInstrumentsControllerTest {
 			return Clock.fixed(Instant.parse("2026-12-23T05:00:00Z"), ZoneId.of("Asia/Kolkata"));
 		}
 
+		/** One ready-made list, and INFY's sector. */
+		@Bean
+		ReferenceIndex referenceIndex(Clock clock) {
+			ReferenceLists lists = new ReferenceLists(LOADED, java.util.Set.of(),
+					java.util.Map.of("INFY", "Information Technology"),
+					java.util.List.of(new ReferenceLists.Group("IT", "IT", java.util.Set.of("INFY", "TCS"))));
+			return References.loaded(lists, clock);
+		}
+
 		/** The real rules; listing an instrument never reads a price. */
 		@Bean
 		ExpirySettlements expirySettlements(Clock clock) {
-			return new ExpirySettlements((userId, name, interval, from, to, continuous) -> {
+			return new ExpirySettlements(KiteFeed.BROKER, (userId, name, interval, from, to, continuous) -> {
 				throw new AssertionError("no prices are read for the list");
-			}, new MarketDataProperties.Options(0.065, 15, 50, java.util.Map.of("NIFTY", "NSE:NIFTY 50"), java.util.Map.of()),
-					clock);
+			}, new MarketDataProperties.Options(0.065, 15, 50, java.util.Map.of("NIFTY", "NSE:NIFTY 50"), java.util.Map.of(), null,
+					null, null), clock);
 		}
 	}
 
 	@Autowired private MockMvc mockMvc;
-	@MockitoBean private InstrumentCatalog catalog;
+	@Autowired private Clock clock;
+	@Autowired private ReferenceIndex reference;
+	@Autowired private ExpirySettlements settlements;
+	@MockitoBean private BrokerFeeds feeds;
+	final InstrumentCatalog catalog = mock(InstrumentCatalog.class);
 	final InstrumentList list = Csv.snapshot();
 
 	@BeforeEach
 	void setUp() {
+		TestFeeds.answer(feeds, TestFeeds.zerodha().list(catalog, new InstrumentSearch(catalog, reference, clock))
+				.settlements(settlements).feed());
 		ListState state = new ListState(LOADED, list.count(), true, false, null);
 		when(catalog.state()).thenReturn(state);
 		when(catalog.state(org.mockito.ArgumentMatchers.anyLong())).thenReturn(state);
@@ -92,6 +116,7 @@ class InternalInstrumentsControllerTest {
 				.andExpect(jsonPath("$.items[0].instrumentType").value("EQ"))
 				.andExpect(jsonPath("$.items[0].tickSize").value(0.05))
 				.andExpect(jsonPath("$.items[0].lotSize").value(1))
+				.andExpect(jsonPath("$.items[0].brokerSymbol").value("NSE:INFY"))
 				.andExpect(jsonPath("$.items[0].settlement").doesNotExist())
 				.andExpect(jsonPath("$.list.brokerCode").value("ZERODHA"))
 				.andExpect(jsonPath("$.list.fresh").value(true))
@@ -100,6 +125,30 @@ class InternalInstrumentsControllerTest {
 		verify(catalog).search(eq(7L), asked.capture());
 		org.assertj.core.api.Assertions.assertThat(asked.getValue().words()).containsExactly("INFOSYS");
 		org.assertj.core.api.Assertions.assertThat(asked.getValue().limit()).isEqualTo(20);
+	}
+
+	@Test
+	void aKindOrAReadyMadeListNarrowsTheSearchAndMayStandAlone() throws Exception {
+		mockMvc.perform(get("/internal/v1/instruments/search?userId=7&kind=INDEX&kind=ETF").header(InternalHeaders.INTERNAL_KEY, KEY))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items.length()").value(2))
+				.andExpect(jsonPath("$.items[0].kind").value(InstrumentKind.INDEX.name()))
+				.andExpect(jsonPath("$.items[0].sector").doesNotExist());
+		mockMvc.perform(get("/internal/v1/instruments/search?userId=7&group=it").header(InternalHeaders.INTERNAL_KEY, KEY))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items[0].instrument").value("NSE:INFY"))
+				.andExpect(jsonPath("$.items[0].kind").value("STOCK"))
+				.andExpect(jsonPath("$.items[0].sector").value("Information Technology"));
+		mockMvc.perform(get("/internal/v1/instruments/groups").header(InternalHeaders.INTERNAL_KEY, KEY))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$[0].code").value("IT"))
+				.andExpect(jsonPath("$[0].count").value(2));
+		for (String wrong : java.util.List.of("userId=7", "userId=7&kind=CRYPTO", "userId=7&group=%3B")) {
+			mockMvc.perform(get("/internal/v1/instruments/search?" + wrong).header(InternalHeaders.INTERNAL_KEY, KEY))
+					.andExpect(status().isBadRequest());
+		}
+		mockMvc.perform(get("/internal/v1/instruments/search?userId=7&group=NOPE").header(InternalHeaders.INTERNAL_KEY, KEY))
+				.andExpect(status().isNotFound());
 	}
 
 	@Test

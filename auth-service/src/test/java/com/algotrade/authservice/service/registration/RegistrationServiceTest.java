@@ -1,6 +1,7 @@
 package com.algotrade.authservice.service.registration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -10,6 +11,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -22,6 +24,7 @@ import org.mockito.ArgumentCaptor;
 
 import com.algotrade.authservice.entity.Role;
 import com.algotrade.authservice.entity.User;
+import com.algotrade.authservice.exception.EmailAlreadyExistsException;
 import com.algotrade.authservice.exception.InvalidOtpException;
 import com.algotrade.authservice.exception.RegistrationExpiredException;
 import com.algotrade.authservice.exception.WeakPasswordException;
@@ -35,6 +38,7 @@ import com.algotrade.authservice.support.MapCache;
 class RegistrationServiceTest {
 
 	private static final String EMAIL = "new@example.com";
+	private static final String OWNER = "owner@example.com";
 	private static final Instant NOW = Instant.parse("2026-12-23T10:00:00Z");
 
 	private final UserRepository users = mock(UserRepository.class);
@@ -69,14 +73,20 @@ class RegistrationServiceTest {
 	}
 
 	@Test
-	void aRegisteredEmailGetsANoticeAndTheSameAnswer() {
-		when(users.existsByEmailInAnyStatus("owner@example.com")).thenReturn(true);
+	void anEmailWithAnAccountIsSentToSignInAndNothingElseHappens() {
+		when(users.existsByEmailInAnyStatus(OWNER)).thenReturn(true);
 
-		service.start("owner@example.com", "Plan-before-trade9", null, false);
+		assertThatThrownBy(() -> service.requireNew(OWNER)).isInstanceOf(EmailAlreadyExistsException.class);
+		assertThatThrownBy(() -> service.start(OWNER, "Plan-before-trade9", null, false))
+				.isInstanceOf(EmailAlreadyExistsException.class).hasMessageContaining("Sign in to continue");
 
-		verify(otp).sendAccountExistsNotice("owner@example.com");
-		verify(otp, never()).sendOtp(anyString());
+		verifyNoInteractions(otp, passwords);
 		assertThat(cache.keys()).isEmpty();
+	}
+
+	@Test
+	void aNewEmailMaySignUp() {
+		assertThatNoException().isThrownBy(() -> service.requireNew(EMAIL));
 	}
 
 	@Test
@@ -85,7 +95,6 @@ class RegistrationServiceTest {
 
 		assertThatThrownBy(() -> service.start(EMAIL, "weak", null, false)).isInstanceOf(WeakPasswordException.class);
 		verify(otp, never()).sendOtp(anyString());
-		verify(otp, never()).sendAccountExistsNotice(anyString());
 	}
 
 	@Test

@@ -1,5 +1,8 @@
 package com.algotrade.marketdata.options;
 
+import java.time.Duration;
+import java.time.Instant;
+
 /**
  * European option prices, implied volatility and Greeks on a forward price (Black-76). The forward
  * F stands for the underlying including carry and dividends; S = F·e^(−rT) is the matching spot, so
@@ -19,6 +22,7 @@ public final class Black76 {
 	/** IV is searched in [MIN_VOL, MAX_VOL]: 0.01 % to 500 %. */
 	static final double MIN_VOL = 1e-4;
 	static final double MAX_VOL = 5.0;
+	private static final double YEAR_SECONDS = 365 * 24 * 3600.0;
 
 	public record Greeks(double delta, double gamma, double theta, double vega, double rho) {}
 
@@ -71,6 +75,19 @@ public final class Black76 {
 			vol = next > lo && next < hi ? next : (lo + hi) / 2; // Newton inside the bracket, else bisect
 		}
 		return vol;
+	}
+
+	/**
+	 * The volatility at which the call and the put of one strike both trade: their difference gives the forward
+	 * (put-call parity), so no other price is needed.
+	 */
+	public static Double impliedVol(double call, double put, double k, double t, double r) {
+		return impliedVol(true, call, k + (call - put) * Math.exp(r * t), k, t, r);
+	}
+
+	/** T for a contract that ends at {@code to}; zero or less once it has. */
+	static double years(Instant from, Instant to) {
+		return Duration.between(from, to).toSeconds() / YEAR_SECONDS;
 	}
 
 	public static Greeks greeks(boolean call, double f, double k, double t, double r, double vol) {

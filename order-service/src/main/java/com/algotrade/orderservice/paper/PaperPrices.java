@@ -17,7 +17,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.algotrade.orderservice.broker.Broker;
-import com.algotrade.orderservice.broker.BrokerProfile;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.broker.model.DayQuote;
 import com.algotrade.orderservice.broker.model.SettlementPrice;
@@ -26,9 +25,9 @@ import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.paper.PaperPriceBook.PaperPrice;
 
 /**
- * Live prices for paper trading. Paper trades on the market's real prices, read from one broker's
- * feed ({@code app.paper.price-feed}, e.g. ZERODHA) with each trader's <em>own</em> login to it,
- * through the feed broker's {@link BrokerPrices}: paper never reaches into a broker's code, and one
+ * Live prices for paper trading. Paper trades on the market's real prices, read from the
+ * brokers set for it ({@link PaperFeeds}, e.g. ZERODHA, then FYERS) with each trader's <em>own</em>
+ * login, through the broker's {@link BrokerPrices}: paper never reaches into a broker's code, and one
  * trader's login never prices another trader's paper.
  * <ul>
  *   <li>Logged in: the feed's price, kept in {@link PaperPriceBook} and marked with the feed's code.</li>
@@ -51,14 +50,13 @@ public class PaperPrices {
 	 *                    no price at all
 	 * @param live        the instruments the feed priced in this read
 	 * @param note        why the feed gave nothing, or null
-	 * @param loginNeeded the trader is not logged in to the feed's broker today
+	 * @param loginNeeded the trader is logged in to none of the feed brokers today
 	 */
 	public record Read(Map<String, PaperPrice> prices, Set<String> live, String note, boolean loginNeeded) {}
 
 	private final PaperPriceBook book;
 	private final Clock clock;
-	private final String feedCode;
-	private final Function<String, Optional<BrokerPrices>> feeds;
+	private final PaperFeeds<BrokerPrices> feeds;
 
 	/** The feed broker is looked up when prices are first read: it is a broker like paper itself. */
 	@Autowired
@@ -72,23 +70,12 @@ public class PaperPrices {
 			Clock clock) {
 		this.book = book;
 		this.clock = clock;
-		// paper cannot be its own feed
-		this.feedCode = PaperExchange.CODE.equals(properties.feedCode()) ? null : properties.feedCode();
-		this.feeds = feeds;
-	}
-
-	private Optional<BrokerPrices> feed() {
-		return feedCode == null ? Optional.empty() : feeds.apply(feedCode);
+		this.feeds = new PaperFeeds<>(properties, feeds);
 	}
 
 	/** A live feed is set and switched on here. */
 	public boolean hasFeed() {
-		return feed().isPresent();
-	}
-
-	/** The broker whose prices (and instrument list) paper uses; null: none is set. */
-	public String feedCode() {
-		return feedCode;
+		return feeds.any();
 	}
 
 	public PaperPriceBook book() {
@@ -104,25 +91,22 @@ public class PaperPrices {
 		if (names.isEmpty()) {
 			return new Read(Map.of(), Set.of(), null, false);
 		}
-		Optional<BrokerPrices> feed = feed();
-		if (feed.isEmpty()) {
-			note = feedCode == null
-					? "Paper has no live price feed set (app.paper.price-feed): only typed prices."
-					: "Paper takes live prices from " + BrokerProfile.name(feedCode) + ", which is switched off here: only typed prices.";
-		} else {
-			try {
-				Map<String, DayQuote> read = feed.get().dayQuotes(userId, names);
-				for (DayQuote q : read.values()) {
-					book.live(userId, q.instrument(), q.lastPrice(), q.previousClose(), feedCode, q.at());
+		try {
+			Optional<PaperFeeds.Answer<Map<String, DayQuote>>> answer = feeds.ask(feed -> feed.dayQuotes(userId, names));
+			if (answer.isEmpty()) {
+				note = noFeed(": only typed prices.");
+			} else {
+				for (DayQuote q : answer.get().value().values()) {
+					book.live(userId, q.instrument(), q.lastPrice(), q.previousClose(), answer.get().brokerCode(), q.at());
 					live.add(q.instrument());
 				}
-			} catch (BrokerDataException e) {
-				loginNeeded = e.reason() == BrokerDataException.Reason.NOT_LOGGED_IN;
-				note = loginNeeded
-						? "Paper uses live prices from " + BrokerProfile.name(feedCode) + ": log in to " + BrokerProfile.name(feedCode)
-								+ " to get them. Until then only typed prices count."
-						: e.getMessage();
 			}
+		} catch (BrokerDataException e) {
+			loginNeeded = e.reason() == BrokerDataException.Reason.NOT_LOGGED_IN;
+			note = loginNeeded
+					? "Paper uses live prices from " + feeds.names() + ": log in to " + feeds.names()
+							+ " to get them. Until then only typed prices count."
+					: e.getMessage();
 		}
 		Map<String, PaperPrice> prices = new LinkedHashMap<>();
 		for (String name : names) {
@@ -143,10 +127,15 @@ public class PaperPrices {
 	 * @throws BrokerDataException UNAVAILABLE without a feed (then it is settled by hand), or what the feed throws
 	 */
 	public Optional<SettlementPrice> settlementPrice(long userId, String spot, LocalDate day) {
-		BrokerPrices feed = feed().orElseThrow(() -> new BrokerDataException(BrokerDataException.Reason.UNAVAILABLE,
-				feedCode == null ? "Paper has no live price feed (app.paper.price-feed): settle the expired contract by hand."
-						: BrokerProfile.name(feedCode) + " is switched off here: settle the expired contract by hand."));
-		return feed.settlementPrice(userId, spot, day);
+		return feeds.ask(feed -> feed.settlementPrice(userId, spot, day))
+				.orElseThrow(() -> new BrokerDataException(BrokerDataException.Reason.UNAVAILABLE,
+						noFeed(": settle the expired contract by hand.")))
+				.value();
+	}
+
+	private String noFeed(String then) {
+		return feeds.names().isEmpty() ? "Paper has no live price feed set (app.paper.price-feed)" + then
+				: "Paper takes live prices from " + feeds.names() + ", switched off here" + then;
 	}
 
 	/** The live price that shuts out a typed one for {@code instrument} now, if any. */

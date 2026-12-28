@@ -57,13 +57,14 @@ public class BrokerSides {
 		return code;
 	}
 
-	/**
-	 * The broker whose instrument list (and prices) an account uses: a live broker its own, paper
-	 * its price feed's ({@code app.paper.price-feed}; null when none is set). Checked like
-	 * {@link #brokerFor}.
-	 */
+	/** Whose instrument list an account uses ({@link BrokerRegistry#listCode}). Checked like {@link #brokerFor}. */
 	public String listBroker(String asked) {
-		return brokers.marketCode(brokerFor(asked));
+		return brokers.listCode(brokerFor(asked));
+	}
+
+	/** The broker whose charge rates the trader's account pays ({@link BrokerRegistry#marketCode}). */
+	public String ratesBroker(String asked, long userId) {
+		return brokers.marketCode(brokerFor(asked), userId);
 	}
 
 	/** The broker switched on here under {@code brokerCode}, or 409 BROKER_NOT_AVAILABLE. */

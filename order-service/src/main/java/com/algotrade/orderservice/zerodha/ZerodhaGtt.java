@@ -12,13 +12,17 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
+import org.springframework.http.HttpMethod;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
-
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-import com.algotrade.orderservice.broker.model.ErrorCategory;
+import com.algotrade.orderservice.broker.InstrumentName;
+import com.algotrade.orderservice.broker.http.BrokerCalls;
+import com.algotrade.orderservice.broker.http.BrokerJson;
+import com.algotrade.orderservice.broker.http.BrokerReadException;
+import com.algotrade.orderservice.broker.http.BrokerRequest;
 import com.algotrade.orderservice.broker.model.GttReport;
 import com.algotrade.orderservice.broker.model.GttRequest;
 import com.algotrade.orderservice.broker.model.OrderOptions;
@@ -39,9 +43,9 @@ final class ZerodhaGtt implements GttOrders {
 	private static final DateTimeFormatter KITE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 	private static final String TRIGGERS = "/gtt/triggers";
 
-	private final KiteCalls calls;
+	private final BrokerCalls calls;
 
-	ZerodhaGtt(KiteCalls calls) {
+	ZerodhaGtt(BrokerCalls calls) {
 		this.calls = calls;
 	}
 
@@ -55,37 +59,34 @@ final class ZerodhaGtt implements GttOrders {
 		try {
 			form = form(request);
 		} catch (IllegalArgumentException e) {
-			return ZerodhaOrders.notSent(e);
+			return BrokerCalls.notSent(e);
 		}
-		return calls.send(request.userId(), KiteRequest.post(TRIGGERS, form), data -> {
-			String id = KiteClient.text(data.path("trigger_id"));
-			return id == null || id.isBlank() ? new SendResult.Unknown("Kite said success without a GTT id")
-					: new SendResult.Accepted(id);
-		}, "place GTT on " + request.instrument());
+		return calls.send(request.userId(), BrokerRequest.form(HttpMethod.POST, TRIGGERS, form),
+				data -> BrokerCalls.acceptedWith(data.path("trigger_id")), "place GTT on " + request.instrument());
 	}
 
 	/** PUT /gtt/triggers/:id with the whole GTT as it should be. */
 	@Override
 	public SendResult modifyGtt(String gttId, GttRequest request) {
 		if (!isId(gttId)) {
-			return notAnId(gttId);
+			return calls.notAnId("GTT", gttId);
 		}
 		MultiValueMap<String, String> form;
 		try {
 			form = form(request);
 		} catch (IllegalArgumentException e) {
-			return ZerodhaOrders.notSent(e);
+			return BrokerCalls.notSent(e);
 		}
-		return calls.send(request.userId(), KiteRequest.put(TRIGGERS + "/" + gttId, form),
+		return calls.send(request.userId(), BrokerRequest.form(HttpMethod.PUT, TRIGGERS + "/" + gttId, form),
 				data -> new SendResult.Accepted(gttId), "modify GTT " + gttId);
 	}
 
 	@Override
 	public SendResult deleteGtt(long userId, String gttId) {
 		if (!isId(gttId)) {
-			return notAnId(gttId);
+			return calls.notAnId("GTT", gttId);
 		}
-		return calls.send(userId, KiteRequest.delete(TRIGGERS + "/" + gttId),
+		return calls.send(userId, BrokerRequest.delete(TRIGGERS + "/" + gttId),
 				data -> new SendResult.Accepted(gttId), "delete GTT " + gttId);
 	}
 
@@ -95,27 +96,27 @@ final class ZerodhaGtt implements GttOrders {
 		if (!isId(gttId)) {
 			return Optional.empty();
 		}
-		return calls.readIfFound(userId, KiteRequest.get(TRIGGERS + "/" + gttId), "GTT " + gttId)
+		return calls.readIfFound(userId, BrokerRequest.get(TRIGGERS + "/" + gttId), "GTT " + gttId)
 				.filter(JsonNode::isObject).map(ZerodhaGtt::report);
 	}
 
 	/** GET /gtt/triggers (active ones and the last 7 days'): an active one with these legs, made since then. */
 	@Override
 	public Optional<GttReport> findLike(GttRequest request, Instant since) {
-		JsonNode all = calls.read(request.userId(), KiteRequest.get(TRIGGERS), "GTT list");
+		JsonNode all = calls.read(request.userId(), BrokerRequest.get(TRIGGERS), "GTT list");
 		if (!all.isArray()) {
-			throw new KiteException("GTT list: not a list");
+			throw new BrokerReadException("GTT list: not a list");
 		}
-		String[] name = ZerodhaRules.split(request.instrument());
+		InstrumentName name = ZerodhaRules.name(request.instrument());
 		GttReport found = null;
 		for (JsonNode gtt : all) {
 			JsonNode condition = gtt.path("condition");
-			if (!name[0].equals(KiteClient.text(condition.path(Kite.EXCHANGE)))
-					|| !name[1].equals(KiteClient.text(condition.path(Kite.TRADINGSYMBOL)))
-					|| !"active".equals(KiteClient.text(gtt.path(Kite.STATUS)))) {
+			if (!name.exchange().name().equals(BrokerJson.text(condition.path(Kite.EXCHANGE)))
+					|| !name.symbol().equals(BrokerJson.text(condition.path(Kite.TRADINGSYMBOL)))
+					|| !"active".equals(BrokerJson.text(gtt.path(Kite.STATUS)))) {
 				continue;
 			}
-			Instant created = kiteTime(KiteClient.text(gtt.path("created_at")));
+			Instant created = kiteTime(BrokerJson.text(gtt.path("created_at")));
 			if (created != null && created.isBefore(since.minusSeconds(60))) {
 				continue;
 			}
@@ -134,9 +135,9 @@ final class ZerodhaGtt implements GttOrders {
 		for (int i = 0; i < legs.size(); i++) {
 			GttRequest.Leg leg = legs.get(i);
 			JsonNode order = orders.get(i);
-			if (!equal(triggers.get(i), leg.trigger()) || !equal(order.path(Kite.PRICE), leg.limit())
+			if (!BrokerJson.same(triggers.get(i), leg.trigger()) || !BrokerJson.same(order.path(Kite.PRICE), leg.limit())
 					|| order.path(Kite.QUANTITY).asInt() != leg.quantity()
-					|| !leg.side().name().equals(KiteClient.text(order.path(Kite.TRANSACTION_TYPE)))) {
+					|| !leg.side().name().equals(BrokerJson.text(order.path(Kite.TRANSACTION_TYPE)))) {
 				return false;
 			}
 		}
@@ -144,13 +145,13 @@ final class ZerodhaGtt implements GttOrders {
 	}
 
 	private static MultiValueMap<String, String> form(GttRequest request) {
-		String[] name = ZerodhaRules.split(request.instrument());
+		InstrumentName name = ZerodhaRules.name(request.instrument());
 		if (request.lastPrice() == null || request.lastPrice().signum() <= 0) {
 			throw new IllegalArgumentException("a GTT needs the last price.");
 		}
 		var condition = JSON.createObjectNode();
-		condition.put(Kite.EXCHANGE, name[0]);
-		condition.put(Kite.TRADINGSYMBOL, name[1]);
+		condition.put(Kite.EXCHANGE, name.exchange().name());
+		condition.put(Kite.TRADINGSYMBOL, name.symbol());
 		var triggers = condition.putArray("trigger_values");
 		var orders = JSON.createArrayNode();
 		for (GttRequest.Leg leg : request.legs()) {
@@ -160,18 +161,18 @@ final class ZerodhaGtt implements GttOrders {
 			if (leg.product() == Product.MIS) {
 				throw new IllegalArgumentException("a GTT is for delivery or carry-forward products, not MIS.");
 			}
-			ZerodhaRules.check(name[0], OrderType.LIMIT, OrderOptions.regular(leg.product()), leg.quantity());
-			triggers.add(new BigDecimal(Kite.price(leg.trigger(), "a GTT leg needs its trigger.")));
+			ZerodhaRules.check(name.exchange(), OrderType.LIMIT, OrderOptions.regular(leg.product()), leg.quantity());
+			triggers.add(new BigDecimal(BrokerJson.price(leg.trigger(), "a GTT leg needs its trigger.")));
 			var order = orders.addObject();
-			order.put(Kite.EXCHANGE, name[0]);
-			order.put(Kite.TRADINGSYMBOL, name[1]);
+			order.put(Kite.EXCHANGE, name.exchange().name());
+			order.put(Kite.TRADINGSYMBOL, name.symbol());
 			order.put(Kite.TRANSACTION_TYPE, leg.side().name());
 			order.put(Kite.QUANTITY, leg.quantity());
 			order.put(Kite.ORDER_TYPE, Kite.orderType(OrderType.LIMIT));
 			order.put(Kite.PRODUCT, leg.product().name());
-			order.put(Kite.PRICE, new BigDecimal(Kite.price(leg.limit(), "a GTT leg needs its limit price.")));
+			order.put(Kite.PRICE, new BigDecimal(BrokerJson.price(leg.limit(), "a GTT leg needs its limit price.")));
 		}
-		condition.put("last_price", new BigDecimal(Kite.price(request.lastPrice(), "a GTT needs the last price.")));
+		condition.put("last_price", new BigDecimal(BrokerJson.price(request.lastPrice(), "a GTT needs the last price.")));
 		MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
 		form.add("type", request.twoLeg() ? "two-leg" : "single");
 		form.add("condition", JSON.writeValueAsString(condition));
@@ -180,7 +181,7 @@ final class ZerodhaGtt implements GttOrders {
 	}
 
 	static GttReport report(JsonNode gtt) {
-		String kiteStatus = KiteClient.text(gtt.path(Kite.STATUS));
+		String kiteStatus = BrokerJson.text(gtt.path(Kite.STATUS));
 		GttReport.Status status = switch (kiteStatus == null ? "" : kiteStatus.toLowerCase(Locale.ROOT)) {
 			case "active" -> GttReport.Status.ACTIVE;
 			case "triggered" -> GttReport.Status.TRIGGERED;
@@ -194,28 +195,19 @@ final class ZerodhaGtt implements GttOrders {
 			JsonNode result = order.path("result");
 			boolean fired = result.isObject();
 			JsonNode orderResult = result.path("order_result");
-			String orderId = KiteClient.text(orderResult.path(Kite.ORDER_ID));
+			String orderId = BrokerJson.text(orderResult.path(Kite.ORDER_ID));
 			if (orderId != null && orderId.isBlank()) {
 				orderId = null;
 			}
-			boolean refused = fired && (orderId == null || "failed".equalsIgnoreCase(KiteClient.text(orderResult.path(Kite.STATUS))));
-			legs.add(new GttReport.Leg(Kite.positive(triggers.path(i)), Kite.positive(order.path(Kite.PRICE)), fired,
-					refused ? null : orderId, refused, KiteClient.text(orderResult.path("rejection_reason"))));
+			boolean refused = fired && (orderId == null || "failed".equalsIgnoreCase(BrokerJson.text(orderResult.path(Kite.STATUS))));
+			legs.add(new GttReport.Leg(BrokerJson.positive(triggers.path(i)), BrokerJson.positive(order.path(Kite.PRICE)), fired,
+					refused ? null : orderId, refused, BrokerJson.text(orderResult.path("rejection_reason"))));
 		}
-		return new GttReport(KiteClient.text(gtt.path("id")), status, kiteStatus, legs);
+		return new GttReport(BrokerJson.text(gtt.path("id")), status, kiteStatus, legs);
 	}
 
 	private static boolean isId(String gttId) {
 		return gttId != null && GTT_ID.matcher(gttId).matches();
-	}
-
-	private static SendResult notAnId(String gttId) {
-		return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "Not a Zerodha GTT id: " + gttId);
-	}
-
-	private static boolean equal(JsonNode node, BigDecimal value) {
-		BigDecimal read = Kite.positive(node);
-		return read != null && value != null && read.compareTo(value) == 0;
 	}
 
 	private static Instant kiteTime(String text) {

@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The latest tick of every instrument, by Kite token, each with a sequence number: a stream sends
+ * The latest tick of every instrument, by the broker's token, each with a sequence number: a stream sends
  * only what changed since the number it last sent. Every write is a merge ({@link Tick#over}).
  * Market data is the same for every user of one broker, so one book serves all (each read is
  * still made with the reader's own login).

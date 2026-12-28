@@ -6,13 +6,28 @@ import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.instruments.Exchange;
 
 /**
- * What a fill is charged as. Equity is delivery or intraday by its product (MIS: intraday);
+ * What a fill is charged as. Equity is intraday, MTF or delivery by its product (MIS, MTF, CNC);
  * derivatives by exchange and contract: a symbol ending in FUT is a future, in CE or PE an option.
  */
 public enum Segment {
-	EQ_DELIVERY, EQ_INTRADAY, FUT, OPT, CUR_FUT, CUR_OPT, COM_FUT, COM_OPT,
+	EQ_DELIVERY, EQ_INTRADAY, EQ_MTF, FUT, OPT, CUR_FUT, CUR_OPT, COM_FUT, COM_OPT,
 	/** An NFO or BFO option bought and exercised at expiry: charged on its intrinsic value (STT). Never a fill's. */
 	OPT_EXERCISE;
+
+	/** Options of every kind that trade (an exercise is not a trade). */
+	public boolean isOption() {
+		return this == OPT || this == CUR_OPT || this == COM_OPT;
+	}
+
+	/** A future or an option, not shares. */
+	public boolean isDerivative() {
+		return this != EQ_DELIVERY && this != EQ_INTRADAY && this != EQ_MTF;
+	}
+
+	/** Shares that go into the demat account, unless they are sold the same day. */
+	public boolean isDelivery() {
+		return this == EQ_DELIVERY || this == EQ_MTF;
+	}
 
 	/** @return null for an exchange or contract it cannot tell */
 	public static Segment of(String instrument, Product product) {
@@ -32,7 +47,7 @@ public enum Segment {
 			return null;
 		}
 		return switch (kind) {
-			case EQUITY -> product == Product.MIS ? EQ_INTRADAY : EQ_DELIVERY;
+			case EQUITY -> product == Product.MIS ? EQ_INTRADAY : product == Product.MTF ? EQ_MTF : EQ_DELIVERY;
 			case DERIVATIVE -> future ? FUT : option ? OPT : null;
 			case CURRENCY -> future ? CUR_FUT : option ? CUR_OPT : null;
 			case COMMODITY -> future ? COM_FUT : option ? COM_OPT : null;

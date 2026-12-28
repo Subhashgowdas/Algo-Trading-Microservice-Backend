@@ -455,7 +455,7 @@ class OrderManagerTest {
 	}
 
 	private BrokerOrder pendingEntry(TradePlan plan) {
-		BrokerOrder entry = BrokerOrder.pending(plan, OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null,
+		BrokerOrder entry = BrokerOrder.pending(plan, OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, plan.getQuantity(), null, null,
 				plan.entryOptions(), h.clock.instant());
 		org.springframework.test.util.ReflectionTestUtils.setField(entry, "id", 901L);
 		h.orders.add(entry);

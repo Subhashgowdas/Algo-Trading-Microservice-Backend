@@ -1,6 +1,7 @@
 package com.algotrade.orderservice.trading;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
@@ -33,7 +34,9 @@ import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Intraday;
 import com.algotrade.orderservice.discipline.Listing;
 import com.algotrade.orderservice.discipline.Margin;
+import com.algotrade.orderservice.discipline.MarketSession;
 import com.algotrade.orderservice.discipline.PlanChange;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.discipline.TradingRules;
@@ -66,6 +69,7 @@ public class PlanService {
 	private final OrderManager manager;
 	private final ContractSpecs contracts;
 	private final IntradayHours intraday;
+	private final MarketHours market;
 	private final ExpiryHours expiries;
 	private final KillSwitchService killSwitches;
 	private final Clock clock;
@@ -73,7 +77,7 @@ public class PlanService {
 
 	PlanService(BrokerSides sides, PlanInputs inputs, PlanViews views, ConversionCheck conversions,
 			PaperAccounts accounts, OrderManager manager, ContractSpecs contracts, IntradayHours intraday,
-			ExpiryHours expiries, KillSwitchService killSwitches, Clock clock,
+			MarketHours market, ExpiryHours expiries, KillSwitchService killSwitches, Clock clock,
 			PlatformTransactionManager transactionManager) {
 		this.sides = sides;
 		this.inputs = inputs;
@@ -83,6 +87,7 @@ public class PlanService {
 		this.manager = manager;
 		this.contracts = contracts;
 		this.intraday = intraday;
+		this.market = market;
 		this.expiries = expiries;
 		this.killSwitches = killSwitches;
 		this.clock = clock;
@@ -93,14 +98,15 @@ public class PlanService {
 	public Decision check(long userId, Set<String> roles, PlanRequest asked) {
 		BrokerSides.requireSide(asked.brokerCode());
 		PlanRequest request = resolve(asked);
-		notExpired(request, inputs.snapshot(request.brokerCode(), request.instrument(), clock.instant()));
+		PlanInstrument on = inputs.instrument(request.brokerCode(), request.instrument(), clock.instant());
+		expiries.requireTrading(on, clock.instant());
 		TradingRules rules = inputs.rules(userId, roles, request.brokerCode());
 		Live data = inputs.live(userId, request.brokerCode(), request.instrument());
 		Quote paperQuote = inputs.paperQuote(userId, request.brokerCode(), data, request.instrument());
-		Contract contract = contracts.contract(request.brokerCode(), request.instrument());
+		Contract contract = contracts.contract(userId, request.brokerCode(), request.instrument()).struckAt(on.strike());
 		Margin margin = inputs.margin(userId, request, data, data == null ? paperQuote : data.quote());
 		return write.execute(status -> decide(userId, data == null ? accounts.locked(userId) : null, request, rules,
-				data, paperQuote, contract, margin));
+				data, paperQuote, contract, margin, on));
 	}
 
 	/**
@@ -119,33 +125,33 @@ public class PlanService {
 					"Kill switch is on: " + stopped));
 		}
 		PlanRequest request = resolve(asked);
-		InstrumentSnapshot snapshot = inputs.snapshot(request.brokerCode(), request.instrument(), clock.instant());
-		notExpired(request, snapshot);
+		PlanInstrument on = inputs.instrument(request.brokerCode(), request.instrument(), clock.instant());
+		expiries.requireTrading(on, clock.instant());
 		TradingRules rules = inputs.rules(userId, roles, request.brokerCode());
 		Live data = inputs.live(userId, request.brokerCode(), request.instrument());
 		BigDecimal judged = data == null || data.quote() == null ? null : data.quote().lastPrice();
 		BigDecimal tick = data != null && data.listing() instanceof Listing.Listed listed ? listed.tickSize() : null;
 		Quote paperQuote = inputs.paperQuote(userId, request.brokerCode(), data, request.instrument());
-		Contract contract = contracts.contract(request.brokerCode(), request.instrument());
+		Contract contract = contracts.contract(userId, request.brokerCode(), request.instrument()).struckAt(on.strike());
 		Margin margin = inputs.margin(userId, request, data, data == null ? paperQuote : data.quote());
-		long planId = manager.submit(userId, request, clientKey, judged, tick, snapshot,
-				account -> decide(userId, account, request, rules, data, paperQuote, contract, margin));
+		PlanFacts facts = new PlanFacts(judged, tick, on.snapshot(), on.sector(), rules.stopPlacementSeconds());
+		long planId = manager.submit(userId, request, clientKey, facts,
+				account -> decide(userId, account, request, rules, data, paperQuote, contract, margin, on));
 		return views.fresh(userId, planId);
 	}
 
-	/** A contract that has stopped trading takes no new plan: 409 CONTRACT_EXPIRED. */
-	private void notExpired(PlanRequest request, InstrumentSnapshot snapshot) {
-		if (snapshot != null && !clock.instant().isBefore(expiries.stopsTrading(request.instrument(), snapshot))) {
-			throw new TradingException(TradingError.CONTRACT_EXPIRED, request.instrument() + " expired on "
-					+ snapshot.expiry() + ": it takes no new plan.");
-		}
+	/** What new positions may still use at the broker: deployable capital less the margin in use. */
+	public BigDecimal availableMargin(long userId, Set<String> roles, String brokerCode) {
+		BrokerSides.requireSide(brokerCode);
+		TradingRules rules = inputs.rules(userId, roles, brokerCode);
+		Live data = inputs.live(userId, brokerCode, null);
+		return write.execute(status -> availableMargin(userId, brokerCode, rules,
+				data == null ? accounts.locked(userId).getCash() : data.funds()));
 	}
 
-	/** Money free for new positions: the paper account's cash, or the live broker's funds. */
-	public BigDecimal freeFunds(long userId, String brokerCode) {
-		BrokerSides.requireSide(brokerCode);
-		Live data = inputs.live(userId, brokerCode, null);
-		return data != null ? data.funds() : write.execute(status -> accounts.locked(userId).getCash());
+	private BigDecimal availableMargin(long userId, String brokerCode, TradingRules rules, BigDecimal cash) {
+		return DisciplineEngine.status(rules, inputs.state(userId, cash, brokerCode, rules, PlanInstrument.NONE), clock.instant())
+				.availableMargin();
 	}
 
 	/**
@@ -176,6 +182,7 @@ public class PlanService {
 		String note = can.simulated() ? can.name() + " simulates regular orders valid for the day. " + hours
 				: can.products().contains(Product.MIS) ? hours : null;
 		return new TradingDtos.BrokerChoices(broker.code(), can.simulated(), products, defaults,
+				Arrays.stream(EntryType.values()).filter(type -> can.orderTypes().contains(OrderType.of(type))).toList(),
 				Arrays.stream(Variety.values()).filter(can.varieties()::contains).toList(),
 				Arrays.stream(Validity.values()).filter(can.validities()::contains).toList(), note);
 	}
@@ -189,7 +196,8 @@ public class PlanService {
 	 *   <li>entry: REGULAR, AMO, ICEBERG or GTT (default REGULAR), validity DAY unless chosen. A GTT
 	 *       entry (a broker with GTTs) is a LIMIT, not intraday, and its order is valid for the day it
 	 *       fires; it waits at the broker for up to a year</li>
-	 *   <li>stop, target and exit: regular DAY orders in the plan's product</li>
+	 *   <li>stop, target and exit: regular DAY orders in the plan's product; the stop is SL-M, or SL where
+	 *       the exchange takes no SL-M ({@code BrokerRules#stopType})</li>
 	 * </ul>
 	 */
 	public PlanRequest resolve(PlanRequest request) {
@@ -230,15 +238,16 @@ public class PlanService {
 		}
 		EntryChoices resolved = new EntryChoices(product, variety, validity, asked.validityMinutes(),
 				variety == Variety.ICEBERG ? asked.icebergLegs() : null);
-		OrderType entryType = request.entryType() == EntryType.MARKET ? OrderType.MARKET : OrderType.LIMIT;
+		OrderType entryType = OrderType.of(request.entryType());
+		OrderType stopType = broker.rules().stopType(request.instrument());
 		// A GTT places a regular limit order for the day when it fires: that is what the broker must accept.
 		OrderOptions entry = variety == Variety.GTT ? OrderOptions.regular(product) : resolved.entryOptions(product);
 		OrderOptions closing = OrderOptions.regular(product);
 		Optional<String> refused = can.refusal(entryType, entry)
-				.or(() -> can.refusal(OrderType.SL_M, closing))
+				.or(() -> can.refusal(stopType, closing))
 				.or(() -> can.refusal(OrderType.LIMIT, closing))
 				.or(() -> broker.rules().refusal(request.instrument(), entryType, entry))
-				.or(() -> broker.rules().refusal(request.instrument(), OrderType.SL_M, closing));
+				.or(() -> broker.rules().refusal(request.instrument(), stopType, closing));
 		if (refused.isPresent()) {
 			throw new TradingException(TradingError.NOT_SUPPORTED_BY_BROKER, refused.get());
 		}
@@ -281,34 +290,54 @@ public class PlanService {
 	 */
 	public PlanView change(long userId, Set<String> roles, long planId, TradingDtos.ChangeBody body) {
 		TradePlan plan = views.read(userId, planId);
+		if (plan.isLeg()) {
+			throw new TradingException(TradingError.STRATEGY_LEG, plan.getInstrument() + " is a leg of a strategy: its"
+					+ " stop-loss and target are the strategy's.");
+		}
 		TradingRules rules = inputs.rules(userId, roles, plan.getBrokerCode());
 		Live data = inputs.live(userId, plan.getBrokerCode(), plan.getInstrument());
 		Quote quote = data == null ? inputs.paperQuote(userId, plan.getBrokerCode(), data, plan.getInstrument())
 				: data.quote();
 		Listing listing = data == null ? null : data.listing();
-		manager.change(userId, planId, body.entryPrice(), body.stopPrice(), body.targetPrice(), body.clientKey(),
-				quote == null ? null : quote.lastPrice(),
+		PlanPrices asked = body.prices();
+		Instant now = clock.instant();
+		MarketSession session = market.session(plan.getInstrument(), data == null, now).orElse(null);
+		manager.change(userId, planId, asked, body.clientKey(), quote == null ? null : quote.lastPrice(),
 				current -> DisciplineEngine.reviewChange(new PlanChange(current.getSide(), current.getEntryType(),
-						current.getStatus() == PlanStatus.OPEN, current.getEntryPrice(), current.getEntryFillPrice(),
-						current.getStopPrice(), current.getTargetPrice(), current.getQuantity(), current.getRiskAmount(),
-						body.entryPrice(), body.stopPrice(), body.targetPrice(),
-						current.isGttEntry(), current.units()),
-						rules, quote, listing, clock.instant()));
+						current.getStatus() == PlanStatus.OPEN, current.prices(), asked, current.getQuantity(),
+						current.getRiskAmount(), current.isGttEntry(), current.units()),
+						rules, quote, listing, session, now));
 		return views.fresh(userId, planId);
 	}
 
 	/**
 	 * Converts an open position's product: intraday (MIS) to the product it would be held overnight in
 	 * (CNC for shares, NRML for futures and options), or back to MIS on the day it was opened, before
-	 * intraday entries close. Its stop and target go back in the new product.
+	 * intraday entries close. Its stop and target go back in the new product. What the new product sets
+	 * aside beyond the old one must fit in the available margin (409 INSUFFICIENT_MARGIN).
 	 */
-	public PlanView convert(long userId, long planId, Product to) {
+	public PlanView convert(long userId, Set<String> roles, long planId, Product to) {
 		TradePlan plan = views.read(userId, planId);
 		TradingException blocked = conversions.blocked(plan, to, clock.instant());
 		if (blocked != null) {
 			throw blocked;
 		}
-		manager.convert(userId, planId, to);
+		TradingRules rules = inputs.rules(userId, roles, plan.getBrokerCode());
+		Live data = inputs.live(userId, plan.getBrokerCode(), plan.getInstrument());
+		Quote quote = data == null ? inputs.paperQuote(userId, plan.getBrokerCode(), null, plan.getInstrument())
+				: data.quote();
+		BigDecimal needed = inputs.marginIn(userId, plan, to, data, quote);
+		manager.convert(userId, planId, to, (current, account) -> {
+			BigDecimal more = needed.subtract(current.getBlockedAmount());
+			BigDecimal available = availableMargin(userId, current.getBrokerCode(), rules,
+					account == null ? data.funds() : account.getCash());
+			if (more.compareTo(available) > 0) {
+				throw new TradingException(TradingError.INSUFFICIENT_MARGIN, "Holding " + current.getInstrument() + " as " + to
+						+ " needs ₹" + needed + ", ₹" + more + " more than it uses now; the available margin is ₹"
+						+ available.setScale(2, RoundingMode.HALF_UP) + ".");
+			}
+			return needed;
+		});
 		return views.fresh(userId, planId);
 	}
 
@@ -319,17 +348,18 @@ public class PlanService {
 
 	/**
 	 * {@code data} null: the paper broker, judged on {@code paperQuote} (read before, outside the
-	 * transaction) and the paper account. {@code margin}: what the entry needs from the free funds.
+	 * transaction) and the paper account. {@code margin}: what the entry needs from the available margin.
+	 * {@code on}: what the plan trades.
 	 */
 	private Decision decide(long userId, PaperAccount account, PlanRequest request, TradingRules rules, Live data,
-			Quote paperQuote, Contract contract, Margin margin) {
+			Quote paperQuote, Contract contract, Margin margin, PlanInstrument on) {
 		BigDecimal cash = data == null ? account.getCash() : data.funds();
 		Quote quote = data == null ? paperQuote : data.quote();
-		AccountState state = inputs.state(userId, cash, request.brokerCode(), rules, request.instrument());
+		AccountState state = inputs.state(userId, cash, request.brokerCode(), rules, on);
 		Instant now = clock.instant();
 		Intraday hours = request.choices().product() == Product.MIS
 				? intraday.on(request.brokerCode(), request.instrument(), now).orElse(null) : null;
-		return DisciplineEngine.decide(request, rules, state, quote, data == null ? null : data.listing(), hours, contract,
-				margin, now);
+		return DisciplineEngine.decide(request, rules, state, quote, data == null ? null : data.listing(), hours,
+				market.session(request.instrument(), data == null, now).orElse(null), contract, margin, now);
 	}
 }

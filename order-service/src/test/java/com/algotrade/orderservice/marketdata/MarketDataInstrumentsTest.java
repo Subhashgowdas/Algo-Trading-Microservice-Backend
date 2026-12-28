@@ -30,7 +30,9 @@ import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.instruments.InstrumentCatalog.Found;
 import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
+import com.algotrade.orderservice.instruments.InstrumentDtos.SearchRequest;
 import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
+import com.algotrade.orderservice.instruments.InstrumentKind;
 import com.algotrade.orderservice.support.WireMocks;
 
 /** Instrument lists read from market-data-service's internal API, with the service key. */
@@ -41,7 +43,7 @@ class MarketDataInstrumentsTest {
 			+ "\"fresh\":true,\"loading\":false,\"problem\":null}";
 	static final String INFY = "{\"instrument\":\"NSE:INFY\",\"exchange\":\"NSE\",\"symbol\":\"INFY\",\"name\":\"INFOSYS\","
 			+ "\"instrumentType\":\"EQ\",\"segment\":\"NSE\",\"expiry\":null,\"strike\":null,\"tickSize\":0.05,\"lotSize\":1,"
-			+ "\"addedLater\":\"ignored\"}";
+			+ "\"kind\":\"A_LATER_KIND\",\"addedLater\":\"ignored\"}";
 	static WireMockServer marketData;
 
 	MarketDataInstruments catalog;
@@ -70,7 +72,8 @@ class MarketDataInstrumentsTest {
 		marketData.stubFor(get(urlPathEqualTo("/internal/v1/instruments/search"))
 				.willReturn(okJson("{\"items\":[" + INFY + "],\"list\":" + LIST + "}")));
 
-		SearchResult result = catalog.search(7, "ZERODHA", List.of("NIFTY", "24000", "CE"), "NFO", 20);
+		SearchResult result = catalog.search(7, "ZERODHA", new SearchRequest(List.of("NIFTY", "24000", "CE"), "NFO",
+				java.util.Set.of(InstrumentKind.OPTION), "FNO", 20));
 
 		assertThat(result.items()).singleElement().satisfies(i -> {
 			assertThat(i.instrument()).isEqualTo("NSE:INFY");
@@ -83,7 +86,18 @@ class MarketDataInstrumentsTest {
 				.withQueryParam("broker", equalTo("ZERODHA"))
 				.withQueryParam("exchange", equalTo("NFO"))
 				.withQueryParam("limit", equalTo("20"))
+				.withQueryParam("kind", equalTo("OPTION"))
+				.withQueryParam("group", equalTo("FNO"))
 				.withQueryParam("w", havingExactly("NIFTY", "24000", "CE")));
+	}
+
+	@Test
+	void theReadyMadeListsAreThoseItHasNow() {
+		marketData.stubFor(get(urlPathEqualTo("/internal/v1/instruments/groups"))
+				.willReturn(okJson("[{\"code\":\"BANK_NIFTY\",\"name\":\"Bank Nifty\",\"count\":14}]")));
+
+		assertThat(catalog.groups("ZERODHA")).singleElement()
+				.satisfies(g -> assertThat(g.name()).isEqualTo("Bank Nifty"));
 	}
 
 	@Test
@@ -102,7 +116,7 @@ class MarketDataInstrumentsTest {
 
 		marketData.stubFor(get(urlPathEqualTo("/internal/v1/instruments/search"))
 				.willReturn(okJson("{\"items\":[" + INFY + "],\"list\":" + LIST + "}")));
-		assertThat(catalog.search(7, "ZERODHA", List.of("INFY"), null, 20).items()).singleElement()
+		assertThat(catalog.search(7, "ZERODHA", new SearchRequest(List.of("INFY"), null, java.util.Set.of(), null, 20)).items()).singleElement()
 				.satisfies(i -> assertThat(i.settlement()).isNull());
 	}
 

@@ -20,13 +20,14 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.github.tomakehurst.wiremock.WireMockServer;
-
+import com.algotrade.orderservice.broker.http.BrokerCalls;
+import com.algotrade.orderservice.broker.http.DirectRoute;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.broker.model.BrokerPosition;
 import com.algotrade.orderservice.broker.model.ConvertRequest;
@@ -99,8 +100,9 @@ class ZerodhaPortfolioContractTest {
 			@Override
 			public void forget(long userId) {}
 		};
-		data = new ZerodhaAccount(new KiteCalls(new DirectKite(new ZerodhaProperties(true, URI.create(kite.baseUrl()),
-				"CNC", "-1", Duration.ofSeconds(1), Duration.ofMillis(800)), sessions)), clock);
+		data = new ZerodhaAccount(new BrokerCalls(new DirectRoute(new ZerodhaProperties(true, URI.create(kite.baseUrl()),
+				"CNC", "-1", Duration.ofSeconds(1), Duration.ofMillis(800)).address(), sessions,
+				new KiteAnswers()), new KiteAnswers()), clock);
 	}
 
 	static ConvertRequest misToCnc() {

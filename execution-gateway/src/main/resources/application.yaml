@@ -56,6 +56,22 @@ app:
           - { methods: [GET], path: "/portfolio/holdings" }
           - { methods: [GET], path: "/user/margins/(equity|commodity)" }
           - { methods: [POST], path: "/margins/(orders|basket)" }
+      FYERS:
+        base-url: https://api-t1.fyers.in/api/v3
+        authorization: "{apiKey}:{accessToken}"  # Fyers's app id is the key; the app must list this machine's static IP
+        connect-timeout: 2s
+        read-timeout: 7s
+        orders-per-second: 10                    # Fyers's limit
+        max-wait: 1s
+        allow:
+          - { methods: [POST, PATCH], path: "/orders/sync", order: true }
+          - { methods: [DELETE], path: "/orders/[0-9]{1,30}/sync", order: true }
+          - { methods: [GET], path: "/orders" }
+          - { methods: [POST, PATCH, DELETE], path: "/gtt/orders/sync" }
+          - { methods: [GET], path: "/gtt/orders" }
+          - { methods: [GET, POST], path: "/positions" }  # POST: a position into another product
+          - { methods: [GET], path: "/(holdings|funds)" }
+          - { methods: [POST], path: "/multiorder/margin" }
   broker-service:                                # where the day's broker sessions come from (internal API)
     url: ${BROKER_SERVICE_URL:http://localhost:8082}
     internal-api-key: ${INTERNAL_API_KEY:}       # required, at least 32 characters, the same in every service

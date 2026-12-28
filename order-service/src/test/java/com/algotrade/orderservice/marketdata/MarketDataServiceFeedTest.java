@@ -19,15 +19,14 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.github.tomakehurst.wiremock.WireMockServer;
-
-import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.DayQuote;
 import com.algotrade.orderservice.broker.model.PriceRead;
 import com.algotrade.orderservice.discipline.Quote;
@@ -61,7 +60,7 @@ class MarketDataServiceFeedTest {
 	@BeforeEach
 	void setUp() {
 		marketData.resetAll();
-		prices = new MarketDataPrices(new MarketDataServiceFeed(new MarketDataServiceProperties(
+		prices = new MarketDataPrices(new MarketDataServiceFeed("ZERODHA", new MarketDataServiceProperties(
 				URI.create(marketData.baseUrl()), KEY, Duration.ofSeconds(1)), clock), clock);
 	}
 
@@ -76,7 +75,7 @@ class MarketDataServiceFeedTest {
 
 	static void down() {
 		marketData.stubFor(get(urlPathEqualTo("/internal/v1/quotes")).willReturn(aResponse().withStatus(503)
-				.withHeader("Content-Type", "application/problem+json").withBody("{\"code\":\"ZERODHA_DATA_OFF\"}")));
+				.withHeader("Content-Type", "application/problem+json").withBody("{\"code\":\"MARKET_DATA_OFF\"}")));
 	}
 
 	int asked() {
@@ -96,9 +95,18 @@ class MarketDataServiceFeedTest {
 		marketData.verify(getRequestedFor(urlPathEqualTo("/internal/v1/quotes"))
 				.withHeader("X-Internal-Key", equalTo(KEY))
 				.withQueryParam("userId", equalTo("7"))
+				.withQueryParam("broker", equalTo("ZERODHA"))
 				.withQueryParam("i", equalTo("NSE:NIFTY 50"))
 				.withQueryParam("mode", equalTo("ltp")));
 		marketData.verify(getRequestedFor(urlPathEqualTo("/internal/v1/quotes")).withQueryParam("mode", equalTo("quote")));
+	}
+
+	@Test
+	void anInstrumentNotTradedForAWhileHasThePriceOfNowWhileItsStreamIsLive() {
+		answer(quotes("NFO:NIFTY26DEC26000CE", "4.5", "5", "2026-12-18T03:40:00Z").replace("\"at\":", "\"asOf\":\"2026-12-18T03:59:59Z\",\"at\":"));
+
+		assertThat(prices.quote(7, "NFO:NIFTY26DEC26000CE")).get().extracting(Quote::at)
+				.isEqualTo(Instant.parse("2026-12-18T03:59:59Z"));
 	}
 
 	@Test
@@ -211,7 +219,7 @@ class MarketDataServiceFeedTest {
 
 	@Test
 	void withoutTheServiceKeyItDoesNotStart() {
-		assertThatThrownBy(() -> new MarketDataServiceFeed(new MarketDataServiceProperties(URI.create(
+		assertThatThrownBy(() -> new MarketDataServiceFeed("ZERODHA", new MarketDataServiceProperties(URI.create(
 				marketData.baseUrl()), "short", Duration.ofSeconds(1)), clock))
 				.isInstanceOf(IllegalStateException.class).hasMessageContaining("INTERNAL_API_KEY");
 	}
@@ -238,7 +246,8 @@ class MarketDataServiceFeedTest {
 		assertThat(price.source()).isEqualTo("Kite day close of NSE:NIFTY 50 on 2026-12-29");
 		marketData.verify(getRequestedFor(urlPathEqualTo("/internal/v1/settlement-prices"))
 				.withHeader("X-Internal-Key", equalTo(KEY))
-				.withQueryParam("userId", equalTo("7")).withQueryParam("instrument", equalTo("NSE:NIFTY 50"))
+				.withQueryParam("userId", equalTo("7"))
+				.withQueryParam("broker", equalTo("ZERODHA")).withQueryParam("instrument", equalTo("NSE:NIFTY 50"))
 				.withQueryParam("day", equalTo("2026-12-29")));
 	}
 
@@ -264,7 +273,7 @@ class MarketDataServiceFeedTest {
 		assertThatThrownBy(() -> prices.settlementPrice(7, "NSE:NIFTY 50", EXPIRY))
 				.hasFieldOrPropertyWithValue("reason", Reason.NOT_LOGGED_IN);
 
-		settlement(503, "{\"code\":\"ZERODHA_DATA_OFF\"}");
+		settlement(503, "{\"code\":\"MARKET_DATA_OFF\"}");
 		assertThatThrownBy(() -> prices.settlementPrice(7, "NSE:NIFTY 50", EXPIRY))
 				.hasFieldOrPropertyWithValue("reason", Reason.UNAVAILABLE);
 	}

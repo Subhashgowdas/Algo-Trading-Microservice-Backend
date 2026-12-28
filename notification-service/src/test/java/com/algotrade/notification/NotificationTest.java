@@ -67,7 +67,7 @@ public abstract class NotificationTest {
 	@BeforeEach
 	void clean() {
 		Database.asDelivered();
-		List.of("DAILY_AUDIT", "WEEKLY_AUDIT", "GTT_ALERT").forEach(templates::forget);
+		List.of("DAILY_AUDIT", "WEEKLY_AUDIT", "GTT_ALERT", "PRICE_ALERT").forEach(templates::forget);
 		SERVICES.resetAll();
 		user(7, "owner@example.com");
 		mail.reset();

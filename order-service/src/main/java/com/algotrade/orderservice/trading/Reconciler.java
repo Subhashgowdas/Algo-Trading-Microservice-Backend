@@ -13,7 +13,7 @@ import org.springframework.data.domain.Limit;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import com.algotrade.orderservice.config.GttProperties;
+import com.algotrade.orderservice.config.ProtectionProperties;
 import com.algotrade.orderservice.mode.ModeContext;
 import com.algotrade.orderservice.mode.TradingMode;
 
@@ -26,8 +26,11 @@ import com.algotrade.orderservice.mode.TradingMode;
  *   <li><b>Every second</b>, UNKNOWN orders whose next lookup is due (2, 5, 15, 30 s after
  *       sending), sends abandoned for 30 s, and cancels not confirmed after 5 s.</li>
  *   <li><b>GTTs</b>: an active one is read every few seconds (it may have fired or ended); one
- *       whose send had no answer is looked for; a stop that a GTT placed and that has not filled in
- *       time is cancelled and the position closed at market.</li>
+ *       whose send had no answer is looked for.</li>
+ *   <li><b>Closing orders</b>: a stop at its limit, or an exit, that has not filled in time is cancelled
+ *       and the position closed at the price of then; on start-up, an exit not sent yet goes on.</li>
+ *   <li><b>Late stops</b>: a position whose stop is not at the broker in the time the trader's rules give it
+ *       is closed.</li>
  *   <li><b>Conversions</b>: one sent with no answer is settled from the broker's positions (2, 5,
  *       15, 30 s after sending); on start-up, one not sent yet goes on.</li>
  * </ul>
@@ -46,17 +49,17 @@ public class Reconciler {
 	private final OrderChangeRepository changes;
 	private final GttTriggerRepository gtts;
 	private final TradePlanRepository plans;
-	private final GttProperties gttSettings;
+	private final ProtectionProperties protectionSettings;
 	private final Clock clock;
 
 	public Reconciler(OrderManager manager, BrokerOrderRepository orders, OrderChangeRepository changes,
-			GttTriggerRepository gtts, TradePlanRepository plans, GttProperties gttSettings, Clock clock) {
+			GttTriggerRepository gtts, TradePlanRepository plans, ProtectionProperties protectionSettings, Clock clock) {
 		this.plans = plans;
 		this.manager = manager;
 		this.orders = orders;
 		this.changes = changes;
 		this.gtts = gtts;
-		this.gttSettings = gttSettings;
+		this.protectionSettings = protectionSettings;
 		this.clock = clock;
 	}
 
@@ -83,6 +86,9 @@ public class Reconciler {
 		for (Long id : plans.converting()) {
 			manager.verifyConvert(id, true);
 			manager.resumeConvert(id);
+		}
+		for (Long id : plans.closing()) {
+			manager.resumeExit(id);
 		}
 		if (!unsettled.isEmpty()) {
 			log.info("Recovered {} {} order(s) left unsettled before the restart", unsettled.size(), mode);
@@ -117,8 +123,11 @@ public class Reconciler {
 		for (Long id : gtts.dueForCheck(now, BATCH)) {
 			manager.checkGtt(id);
 		}
-		for (Long id : orders.gttStopsUnfilled(now.minus(gttSettings.stopFillWait()), BATCH)) {
-			manager.gttStopOverdue(id);
+		for (Long id : plans.stopsOverdue(now, BATCH)) {
+			manager.stopOverdue(id);
+		}
+		for (Long id : orders.closingUnfilled(now.minus(protectionSettings.fillWait()), BATCH)) {
+			manager.overdue(id);
 		}
 		for (Long id : plans.convertsDue(now, BATCH)) {
 			manager.verifyConvert(id, false);

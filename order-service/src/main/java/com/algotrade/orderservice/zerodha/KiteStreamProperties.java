@@ -7,8 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * Kite's order stream, {@code app.brokers.zerodha.stream.*}. ({@code check-every}, in ms, is read
- * by the scheduler directly.)
+ * Kite's order stream, {@code app.brokers.zerodha.stream.*}.
  *
  * @param url       Kite's WebSocket
  * @param pollEvery the order book is read at least this often while orders are live, and always

@@ -15,6 +15,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Layer;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.discipline.Side;
 
 /**
@@ -246,8 +247,8 @@ class OrderChangeTest {
 		long open = openLong();
 		assertThat(code(() -> h.change(open, "101", null, null, "change-0001"))).isEqualTo("ENTRY_FILLED");
 		assertThat(code(() -> h.change(open, null, "98", "104", "change-0002"))).isEqualTo("NOTHING_TO_CHANGE");
-		assertThat(code(() -> h.manager.change(TradingHarness.USER, open, null, new BigDecimal("99"), null, "change-0003",
-				plan -> List.of(new Check("STOP_TIGHTER", Layer.CAPITAL, false, "widening")))))
+		assertThat(code(() -> h.manager.change(TradingHarness.USER, open, PlanPrices.exits(new BigDecimal("99"), null),
+				"change-0003", null, plan -> List.of(new Check("STOP_TIGHTER", Layer.CAPITAL, false, "widening")))))
 				.isEqualTo("CHANGE_REFUSED");
 
 		h.manager.exit(TradingHarness.USER, open);

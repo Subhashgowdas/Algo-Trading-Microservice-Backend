@@ -19,6 +19,7 @@ import com.algotrade.authservice.service.otp.OtpService;
 import com.algotrade.authservice.service.ratelimit.AbuseProtectionService;
 import com.algotrade.authservice.service.token.RefreshTokenService;
 import com.algotrade.authservice.service.twofactor.TrustedDeviceService;
+import com.algotrade.authservice.service.twofactor.TwoFactorService;
 import com.algotrade.authservice.util.OpaqueTokens;
 import com.algotrade.common.cache.CacheService;
 
@@ -26,7 +27,7 @@ import com.algotrade.common.cache.CacheService;
  * Password reset in three steps: request a code (same answer whether or not the email has an
  * account), exchange the code for a short-lived reset token, then set the new password with it.
  * <pre>auth:reset:tk:{sha256(token)} = userId   (expires after {@value #TOKEN_MINUTES} minutes)</pre>
- * A reset signs out every session, forgets every trusted browser, clears the login lockout and
+ * A reset signs out every session, forgets every trusted browser and a two-factor setup left halfway, clears the login lockout and
  * emails the owner.
  */
 @Service
@@ -42,6 +43,7 @@ public class PasswordResetService {
 	private final PasswordService passwords;
 	private final RefreshTokenService refreshTokens;
 	private final TrustedDeviceService trustedDevices;
+	private final TwoFactorService twoFactor;
 	private final AbuseProtectionService abuseProtection;
 	private final AccountEmails emails;
 	private final CacheService cache;
@@ -49,19 +51,20 @@ public class PasswordResetService {
 
 	@Autowired
 	public PasswordResetService(UserRepository users, OtpService otp, PasswordService passwords,
-			RefreshTokenService refreshTokens, TrustedDeviceService trustedDevices,
+			RefreshTokenService refreshTokens, TrustedDeviceService trustedDevices, TwoFactorService twoFactor,
 			AbuseProtectionService abuseProtection, AccountEmails emails, CacheService cache) {
-		this(users, otp, passwords, refreshTokens, trustedDevices, abuseProtection, emails, cache, Clock.systemUTC());
+		this(users, otp, passwords, refreshTokens, trustedDevices, twoFactor, abuseProtection, emails, cache, Clock.systemUTC());
 	}
 
 	PasswordResetService(UserRepository users, OtpService otp, PasswordService passwords,
-			RefreshTokenService refreshTokens, TrustedDeviceService trustedDevices,
+			RefreshTokenService refreshTokens, TrustedDeviceService trustedDevices, TwoFactorService twoFactor,
 			AbuseProtectionService abuseProtection, AccountEmails emails, CacheService cache, Clock clock) {
 		this.users = users;
 		this.otp = otp;
 		this.passwords = passwords;
 		this.refreshTokens = refreshTokens;
 		this.trustedDevices = trustedDevices;
+		this.twoFactor = twoFactor;
 		this.abuseProtection = abuseProtection;
 		this.emails = emails;
 		this.cache = cache;
@@ -106,6 +109,7 @@ public class PasswordResetService {
 		cache.delete(key(token));
 		refreshTokens.revokeAllUserTokens(user, RevokeReason.PASSWORD_RESET);
 		trustedDevices.forgetAll(userId);
+		twoFactor.forgetSetup(userId);
 		abuseProtection.recordLoginSuccess(user.getEmail(), remoteAddr);
 		emails.passwordChanged(user.getEmail());
 	}

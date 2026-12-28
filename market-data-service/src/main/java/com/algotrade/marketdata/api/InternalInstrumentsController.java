@@ -1,9 +1,8 @@
 package com.algotrade.marketdata.api;
 
-import java.time.Clock;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.springframework.web.bind.annotation.GetMapping;
@@ -13,62 +12,80 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.algotrade.marketdata.api.InstrumentViews.Found;
+import com.algotrade.marketdata.api.InstrumentViews.GroupView;
 import com.algotrade.marketdata.api.InstrumentViews.Item;
 import com.algotrade.marketdata.api.InstrumentViews.ListStatus;
 import com.algotrade.marketdata.api.InstrumentViews.SearchResult;
+import com.algotrade.marketdata.broker.MarketDataException;
+import com.algotrade.marketdata.feed.BrokerFeed;
+import com.algotrade.marketdata.feed.BrokerFeeds;
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.instruments.InstrumentList;
-import com.algotrade.marketdata.kite.MarketDataException;
-import com.algotrade.marketdata.options.ExpirySettlements;
+import com.algotrade.marketdata.instruments.InstrumentKind;
+import com.algotrade.marketdata.instruments.InstrumentSearch;
+import com.algotrade.marketdata.instruments.ListState;
 import com.algotrade.marketdata.port.InstrumentCatalog;
+import com.algotrade.marketdata.reference.ReferenceLists;
 import com.algotrade.security.internal.InternalApiFilter;
 
 /**
  * The broker's instrument list for other AlgoTrade services (order-service), behind the service key
  * ({@link InternalApiFilter}), never from a browser. None of it waits for a load: a missing or old list
  * starts loading in the background with the named user's own login, and the old one answers meanwhile.
- * {@code broker} must be one whose list this service has (ZERODHA; PAPER trades on it).
+ * {@code broker} is the account's; PAPER, or none, is answered as {@link BrokerFeeds} says.
  */
 @RestController
 @RequestMapping("/internal/v1/instruments")
 public class InternalInstrumentsController {
 
-	static final int MAX_LIMIT = 50;
+	static final int MAX_LIMIT = 250;
 	static final int MAX_WORDS = 4;
 	private static final Pattern WORD = Pattern.compile("[A-Z0-9&_.\\-]{1,40}");
 	private static final Pattern EXCHANGE = Pattern.compile("[A-Z]{2,6}");
+	private static final Pattern GROUP = Pattern.compile("[A-Z0-9_]{2,40}");
 
-	private final InstrumentCatalog catalog;
-	private final ExpirySettlements settlements;
-	private final Clock clock;
+	private final BrokerFeeds feeds;
 
-	public InternalInstrumentsController(InstrumentCatalog catalog, ExpirySettlements settlements, Clock clock) {
-		this.catalog = catalog;
-		this.settlements = settlements;
-		this.clock = clock;
+	InternalInstrumentsController(BrokerFeeds feeds) {
+		this.feeds = feeds;
 	}
 
 	/**
 	 * Instruments matching every word ({@code w}, in capitals; at most 4) in the symbol or the name,
-	 * best first; expired contracts never show.
+	 * best first; expired contracts never show. {@code kind} (STOCK, ETF, INDEX, FUTURE, OPTION; repeatable)
+	 * and {@code group} (a ready-made list, see {@link #groups()}) narrow it, and with one of them the words
+	 * may be left out.
 	 */
 	@GetMapping("/search")
-	public SearchResult search(@RequestParam long userId, @RequestParam(name = "w") List<String> words,
+	public SearchResult search(@RequestParam long userId, @RequestParam(name = "w", required = false) List<String> words,
 			@RequestParam(required = false) String exchange, @RequestParam(defaultValue = "20") int limit,
-			@RequestParam(required = false) String broker) {
-		MarketDataController.broker(broker);
-		List<String> clean = words.stream().map(w -> w.trim().toUpperCase(Locale.ROOT)).filter(w -> !w.isEmpty()).toList();
-		if (clean.isEmpty() || clean.size() > MAX_WORDS || !clean.stream().allMatch(w -> WORD.matcher(w).matches())) {
+			@RequestParam(name = "kind", required = false) Set<InstrumentKind> kinds,
+			@RequestParam(required = false) String group, @RequestParam(required = false) String broker) {
+		BrokerFeed feed = feeds.of(broker, userId);
+		Set<InstrumentKind> only = kinds == null ? Set.of() : kinds;
+		String from = group == null || group.isBlank() ? null : group.trim().toUpperCase(Locale.ROOT);
+		if (from != null && !GROUP.matcher(from).matches()) {
+			throw MarketDataException.invalid("A ready-made list is named by its code, e.g. NIFTY_50.");
+		}
+		List<String> clean = words == null ? List.of() : words.stream().map(w -> w.trim().toUpperCase(Locale.ROOT)).filter(w -> !w.isEmpty()).toList();
+		boolean nothingAsked = clean.isEmpty() && only.isEmpty() && from == null;
+		if (nothingAsked || clean.size() > MAX_WORDS || !clean.stream().allMatch(w -> WORD.matcher(w).matches())) {
 			throw MarketDataException.invalid("Give 1 to " + MAX_WORDS + " words of letters, digits or &_.- .");
 		}
 		String on = exchange == null || exchange.isBlank() ? null : exchange.trim().toUpperCase(Locale.ROOT);
 		if (on != null && !EXCHANGE.matcher(on).matches()) {
 			throw MarketDataException.invalid("An exchange is 2-6 letters, e.g. NSE.");
 		}
-		InstrumentList.Query query = new InstrumentList.Query(clean, on, LocalDate.now(clock),
-				Math.clamp(limit, 1, MAX_LIMIT));
-		List<Item> items = catalog.search(userId, query).stream().map(i -> Item.of(i, settlements)).toList();
-		return new SearchResult(items, ListStatus.of(catalog.state()));
+		ReferenceLists reference = feed.search().reference();
+		List<Item> items = feed.search()
+				.search(userId, new InstrumentSearch.Request(clean, on, only, from, Math.clamp(limit, 1, MAX_LIMIT)))
+				.stream().map(i -> Item.of(i, feed.settlements(), reference)).toList();
+		return new SearchResult(items, status(feed, feed.instruments().state()));
+	}
+
+	/** The ready-made lists there are now: index members from the exchange, and the stocks with futures and options. */
+	@GetMapping("/groups")
+	public List<GroupView> groups(@RequestParam(required = false) String broker) {
+		return feeds.of(broker).search().groups().stream().map(g -> new GroupView(g.code(), g.name(), g.symbols().size())).toList();
 	}
 
 	/**
@@ -78,23 +95,28 @@ public class InternalInstrumentsController {
 	@GetMapping("/find")
 	public Found find(@RequestParam(name = "i") String instrument, @RequestParam(required = false) Long userId,
 			@RequestParam(required = false) String broker) {
-		MarketDataController.broker(broker);
-		ListStatus list = ListStatus.of(userId == null ? catalog.state() : catalog.state(userId));
-		return new Found(catalog.listed(Instrument.normalize(instrument)).map(i -> Item.of(i, settlements)).orElse(null),
-				list);
+		BrokerFeed feed = userId == null ? feeds.of(broker) : feeds.of(broker, userId);
+		InstrumentCatalog list = feed.instruments();
+		ListStatus status = status(feed, userId == null ? list.state() : list.state(userId));
+		return new Found(list.listed(Instrument.normalize(instrument))
+				.map(i -> Item.of(i, feed.settlements(), feed.search().reference())).orElse(null), status);
 	}
 
 	/** Where the list stands; an old one starts loading with the user's login. */
 	@GetMapping("/status")
 	public ListStatus status(@RequestParam long userId, @RequestParam(required = false) String broker) {
-		MarketDataController.broker(broker);
-		return ListStatus.of(catalog.state(userId));
+		BrokerFeed feed = feeds.of(broker, userId);
+		return status(feed, feed.instruments().state(userId));
 	}
 
 	/** "Load now": downloads the list again in the background, unless it is a few minutes old. */
 	@PostMapping("/refresh")
 	public ListStatus refresh(@RequestParam long userId, @RequestParam(required = false) String broker) {
-		MarketDataController.broker(broker);
-		return ListStatus.of(catalog.refresh(userId));
+		BrokerFeed feed = feeds.of(broker, userId);
+		return status(feed, feed.instruments().refresh(userId));
+	}
+
+	private static ListStatus status(BrokerFeed feed, ListState state) {
+		return ListStatus.of(feed.broker(), state);
 	}
 }

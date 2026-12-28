@@ -30,8 +30,10 @@ import com.algotrade.orderservice.broker.model.OrderOptions;
 import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.broker.model.Validity;
 import com.algotrade.orderservice.broker.model.Variety;
+import com.algotrade.orderservice.discipline.Contract;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Side;
 
@@ -53,6 +55,10 @@ public class TradePlan {
 	@Column(name = "user_id", nullable = false)
 	private long userId;
 
+	/** The option strategy it is a leg of ({@link OptionStrategy}); null: a plan of its own. */
+	@Column(name = "strategy_id")
+	private Long strategyId;
+
 	@Column(name = "broker_code", nullable = false, length = 30)
 	private String brokerCode;
 
@@ -70,10 +76,15 @@ public class TradePlan {
 	@Column(name = "entry_price", precision = 14, scale = 2)
 	private BigDecimal entryPrice;
 
-	@Column(name = "stop_price", nullable = false, precision = 14, scale = 2)
+	/** The trigger of an SL or SL_M entry; null for the others. */
+	@Column(name = "entry_trigger", precision = 14, scale = 2)
+	private BigDecimal entryTrigger;
+
+	/** Null for a leg of a strategy only, which has one stop-loss and target for all its legs; so is the target. */
+	@Column(name = "stop_price", precision = 14, scale = 2)
 	private BigDecimal stopPrice;
 
-	@Column(name = "target_price", nullable = false, precision = 14, scale = 2)
+	@Column(name = "target_price", precision = 14, scale = 2)
 	private BigDecimal targetPrice;
 
 	/** The product of every order of the plan: an exit must close the same position. */
@@ -175,6 +186,18 @@ public class TradePlan {
 	@Column(name = "settlement_spot", length = 60)
 	private String settlementSpot;
 
+	/** The company's sector, or the index a contract is on; null when nothing said. */
+	@Column(length = 60)
+	private String sector;
+
+	/** How soon after the entry fills its stop must be at the broker (the trader's rule then); null: no limit. */
+	@Column(name = "stop_within_seconds")
+	private Integer stopWithinSeconds;
+
+	/** The stop must be at the broker by then, or the position is closed; null once it is there (or was never due). */
+	@Column(name = "stop_due_at")
+	private Instant stopDueAt;
+
 	/** The client's idempotency key: the same key never makes a second plan. */
 	@Column(name = "client_key", length = 64)
 	private String clientKey;
@@ -194,6 +217,10 @@ public class TradePlan {
 	@Enumerated(EnumType.STRING)
 	@Column(name = "convert_to", length = 10)
 	private Product convertTo;
+
+	/** What the position sets aside once it is in {@link #convertTo}. */
+	@Column(name = "convert_margin", precision = 16, scale = 2)
+	private BigDecimal convertMargin;
 
 	@Column(name = "convert_requested_at")
 	private Instant convertRequestedAt;
@@ -245,7 +272,8 @@ public class TradePlan {
 		plan.instrument = request.instrument();
 		plan.side = request.side();
 		plan.entryType = request.entryType();
-		plan.entryPrice = request.entryType() == EntryType.LIMIT ? request.entryPrice() : null;
+		plan.entryPrice = request.entryPrice();
+		plan.entryTrigger = request.entryTrigger();
 		plan.stopPrice = request.stopPrice();
 		plan.targetPrice = request.targetPrice();
 		// PlanService resolves the choices first; a request without them is a regular CNC DAY entry.
@@ -267,17 +295,36 @@ public class TradePlan {
 		return plan;
 	}
 
-	/** What the market looked like when it was decided: kept for the GTTs it may place. */
-	public void marketAt(BigDecimal judgedPrice, BigDecimal tickSize) {
-		this.judgedPrice = judgedPrice;
-		this.tickSize = tickSize;
+	/** Makes it a leg of a strategy, opened and closed with the others. */
+	void partOf(long strategyId) {
+		this.strategyId = strategyId;
+	}
+
+	/** Its share of what its strategy risks. */
+	void riskShare(BigDecimal amount, Instant now) {
+		riskAmount = amount;
+		updatedAt = now;
+	}
+
+	/** Whether it is a leg of a strategy: it has no stop or target of its own. */
+	public boolean isLeg() {
+		return strategyId != null;
+	}
+
+	/** Keeps what was known when it was made. */
+	void keep(PlanFacts facts) {
+		judgedPrice = facts.judgedPrice();
+		tickSize = facts.tickSize();
+		sector = facts.sector();
+		stopWithinSeconds = facts.stopWithinSeconds();
+		snapshot(facts.snapshot());
 	}
 
 	/**
 	 * Keeps a future's or option's snapshot (null: shares) as the plan is made, so it is settled at expiry
 	 * from what the list said then. Taken once: a plan's snapshot never changes.
 	 */
-	void snapshot(InstrumentSnapshot snapshot) {
+	private void snapshot(InstrumentSnapshot snapshot) {
 		if (snapshot == null) {
 			return;
 		}
@@ -317,8 +364,12 @@ public class TradePlan {
 		return close(value, ExitReason.EXPIRED, now);
 	}
 
-	/** Starts converting the open position to {@code to}: its stop and target come off first. */
-	public void requestConvert(Product to, Instant now) {
+	/**
+	 * Starts converting the open position to {@code to}: its stop and target come off first.
+	 *
+	 * @param margin what the position sets aside in {@code to}
+	 */
+	public void requestConvert(Product to, BigDecimal margin, Instant now) {
 		if (status != PlanStatus.OPEN) {
 			throw new TradingException(TradingError.NOT_OPEN, "Only an open position can be converted; plan " + id + " is "
 					+ status + ".");
@@ -333,6 +384,7 @@ public class TradePlan {
 			throw new TradingException(TradingError.SAME_PRODUCT, "The position is " + product + " already.");
 		}
 		convertTo = to;
+		convertMargin = margin;
 		convertRequestedAt = now;
 		updatedAt = now;
 	}
@@ -364,10 +416,17 @@ public class TradePlan {
 		updatedAt = now;
 	}
 
-	/** The broker re-booked the position: it is in the new product now. */
-	public void converted(Instant now) {
+	/**
+	 * The broker re-booked the position: it is in the new product now, with that product's margin set aside.
+	 *
+	 * @return how much more is set aside (negative: less)
+	 */
+	public BigDecimal converted(Instant now) {
+		BigDecimal before = blockedAmount;
 		product = convertTo;
+		blockedAmount = convertMargin == null ? before : convertMargin; // null: asked for before margins were kept
 		clearConvert(now);
+		return blockedAmount.subtract(before);
 	}
 
 	/** The conversion did not happen (refused, dropped for an exit, or never arrived). */
@@ -377,11 +436,17 @@ public class TradePlan {
 
 	private void clearConvert(Instant now) {
 		convertTo = null;
+		convertMargin = null;
 		convertRequestedAt = null;
 		convertSentAt = null;
 		convertLookups = 0;
 		convertNextCheckAt = null;
 		updatedAt = now;
+	}
+
+	/** What the sector limit counts it under: its sector, or what its contract is on; null when neither is known. */
+	public String sectorOrUnderlying() {
+		return sector != null ? sector : underlying;
 	}
 
 	/** Its entry waits at the broker as a GTT. */
@@ -393,6 +458,13 @@ public class TradePlan {
 		move(PlanStatus.OPEN);
 		entryFillPrice = price;
 		entryFilledAt = now;
+		stopDueAt = stopWithinSeconds == null ? null : now.plusSeconds(stopWithinSeconds);
+		updatedAt = now;
+	}
+
+	/** Its stop is at the broker. */
+	void stopPlaced(Instant now) {
+		stopDueAt = null;
 		updatedAt = now;
 	}
 
@@ -400,6 +472,21 @@ public class TradePlan {
 	public void addCharges(BigDecimal amount, Instant now) {
 		charges = amount == null || charges == null ? null : charges.add(amount);
 		updatedAt = now;
+	}
+
+	/** Its full contract value at its entry (at the strike, for an option), whatever it sets aside; null without a price. */
+	public BigDecimal contractValue() {
+		BigDecimal price = entryFillPrice != null ? entryFillPrice : entryJudgedAt();
+		return price == null && strike == null ? null
+				: new Contract(units(), null, null, null, strike).contractValue(price).multiply(BigDecimal.valueOf(quantity))
+						.setScale(2, RoundingMode.HALF_UP);
+	}
+
+	/** What it was bought or sold for (a waiting entry: at the price it waits for), multiplier included. */
+	public BigDecimal entryValue() {
+		BigDecimal price = entryFillPrice != null ? entryFillPrice : entryJudgedAt();
+		return price == null ? blockedAmount
+				: price.multiply(BigDecimal.valueOf(quantity)).multiply(units()).setScale(2, RoundingMode.HALF_UP);
 	}
 
 	/** The multiplier to count with (1 for a row from before it was kept). */
@@ -412,13 +499,19 @@ public class TradePlan {
 		return realizedPnl == null || charges == null ? null : realizedPnl.subtract(charges);
 	}
 
+	/** What the filled position makes at {@code price}, before charges (negative: loses). */
+	public BigDecimal profitAt(BigDecimal price) {
+		BigDecimal move = side == Side.LONG ? price.subtract(entryFillPrice) : entryFillPrice.subtract(price);
+		return move.multiply(BigDecimal.valueOf(quantity)).multiply(units()).setScale(2, RoundingMode.HALF_UP);
+	}
+
 	/** @return the realized profit (negative: loss) */
 	public BigDecimal close(BigDecimal price, ExitReason why, Instant now) {
 		move(PlanStatus.CLOSED);
-		BigDecimal move = side == Side.LONG ? price.subtract(entryFillPrice) : entryFillPrice.subtract(price);
-		realizedPnl = move.multiply(BigDecimal.valueOf(quantity)).multiply(units()).setScale(2, RoundingMode.HALF_UP);
+		realizedPnl = profitAt(price);
 		exitPrice = price;
 		exitReason = why;
+		stopDueAt = null;
 		closedAt = now;
 		updatedAt = now;
 		return realizedPnl;
@@ -463,35 +556,45 @@ public class TradePlan {
 		updatedAt = now;
 	}
 
+	public PlanPrices prices() {
+		return new PlanPrices(entryPrice, entryTrigger, stopPrice, targetPrice);
+	}
+
+	/** Its entry still waits for a price of its own (a limit, a trigger). */
+	private boolean entryWaits() {
+		return status == PlanStatus.PENDING_ENTRY && entryType.waits();
+	}
+
+	/** The price a waiting entry is judged at; null for a market entry. */
+	private BigDecimal entryJudgedAt() {
+		return entryType.judgedAt(entryPrice, entryTrigger, null);
+	}
+
 	/**
-	 * New prices (null: unchanged). The risk follows the stop: from the fill once open, from the limit
-	 * while waiting (a market entry keeps the risk it was approved with); a waiting limit entry sets
-	 * aside what it set aside before, in proportion to its new price (a margin follows the price).
+	 * New prices (null: unchanged). The risk follows the stop: from the fill once open, from the entry's own
+	 * price while waiting (a market entry keeps the risk it was approved with); a waiting entry sets aside
+	 * what it set aside before, in proportion to its new price (a margin follows the price).
 	 *
 	 * @return the money set aside that is no longer needed (paper gives it back), never negative
 	 */
-	public BigDecimal changePrices(BigDecimal entry, BigDecimal stop, BigDecimal target, Instant now) {
-		BigDecimal entryBefore = entryPrice;
-		if (entry != null && entryType == EntryType.LIMIT && status == PlanStatus.PENDING_ENTRY) {
-			entryPrice = entry;
+	public BigDecimal changePrices(PlanPrices asked, Instant now) {
+		BigDecimal before = entryJudgedAt();
+		PlanPrices after = asked.over(prices());
+		if (entryWaits()) {
+			entryPrice = after.entry();
+			entryTrigger = after.trigger();
 		}
-		if (stop != null) {
-			stopPrice = stop;
-		}
-		if (target != null) {
-			targetPrice = target;
-		}
-		BigDecimal basis = status == PlanStatus.OPEN ? entryFillPrice
-				: entryType == EntryType.LIMIT ? entryPrice : null;
+		stopPrice = after.stop();
+		targetPrice = after.target();
+		BigDecimal basis = status == PlanStatus.OPEN ? entryFillPrice : entryJudgedAt();
 		if (basis != null) {
 			BigDecimal perUnit = side == Side.LONG ? basis.subtract(stopPrice) : stopPrice.subtract(basis);
 			riskAmount = perUnit.max(BigDecimal.ZERO).multiply(BigDecimal.valueOf(quantity)).multiply(units())
 					.setScale(2, RoundingMode.HALF_UP);
 		}
 		BigDecimal freed = BigDecimal.ZERO;
-		if (status == PlanStatus.PENDING_ENTRY && entryType == EntryType.LIMIT && entryBefore != null
-				&& entryBefore.signum() > 0 && entryPrice.compareTo(entryBefore) < 0) {
-			BigDecimal kept = blockedAmount.multiply(entryPrice).divide(entryBefore, 2, RoundingMode.HALF_UP);
+		if (entryWaits() && before != null && before.signum() > 0 && entryJudgedAt().compareTo(before) < 0) {
+			BigDecimal kept = blockedAmount.multiply(entryJudgedAt()).divide(before, 2, RoundingMode.HALF_UP);
 			freed = blockedAmount.subtract(kept).max(BigDecimal.ZERO);
 			blockedAmount = blockedAmount.subtract(freed);
 		}
@@ -511,7 +614,7 @@ public class TradePlan {
 
 	/** The side of the entry order. */
 	public OrderSide entrySide() {
-		return side == Side.LONG ? OrderSide.BUY : OrderSide.SELL;
+		return OrderSide.entering(side);
 	}
 
 	private void move(PlanStatus next) {

@@ -95,7 +95,7 @@ class ExpirySettlementTest {
 	void aPlansSnapshotNeverChanges() {
 		long id = open(NIFTY_CE, CALL, Side.LONG, "100");
 
-		assertThatThrownBy(() -> h.plan(id).snapshot(FUTURE)).isInstanceOf(IllegalStateException.class);
+		assertThatThrownBy(() -> h.plan(id).keep(new PlanFacts(null, null, FUTURE, null, null))).isInstanceOf(IllegalStateException.class);
 		assertThat(h.plan(id).snapshot()).contains(CALL);
 	}
 

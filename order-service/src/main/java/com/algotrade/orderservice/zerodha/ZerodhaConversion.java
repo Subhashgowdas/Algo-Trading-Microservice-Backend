@@ -2,11 +2,15 @@ package com.algotrade.orderservice.zerodha;
 
 import java.util.Optional;
 
+import org.springframework.http.HttpMethod;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
-
 import tools.jackson.databind.JsonNode;
 
+import com.algotrade.orderservice.broker.InstrumentName;
+import com.algotrade.orderservice.broker.http.BrokerCalls;
+import com.algotrade.orderservice.broker.http.BrokerJson;
+import com.algotrade.orderservice.broker.http.BrokerRequest;
 import com.algotrade.orderservice.broker.model.ConvertRequest;
 import com.algotrade.orderservice.broker.model.OrderOptions;
 import com.algotrade.orderservice.broker.model.Product;
@@ -19,9 +23,9 @@ final class ZerodhaConversion implements PositionConversion {
 
 	private static final String POSITIONS = "/portfolio/positions";
 
-	private final KiteCalls calls;
+	private final BrokerCalls calls;
 
-	ZerodhaConversion(KiteCalls calls) {
+	ZerodhaConversion(BrokerCalls calls) {
 		this.calls = calls;
 	}
 
@@ -31,22 +35,22 @@ final class ZerodhaConversion implements PositionConversion {
 	 */
 	@Override
 	public SendResult convert(ConvertRequest request) {
-		String[] name;
+		InstrumentName name;
 		try {
-			name = ZerodhaRules.split(request.instrument());
-			ZerodhaRules.check(name[0], OrderType.LIMIT, OrderOptions.regular(request.to()), request.quantity());
+			name = ZerodhaRules.name(request.instrument());
+			ZerodhaRules.check(name.exchange(), OrderType.LIMIT, OrderOptions.regular(request.to()), request.quantity());
 		} catch (IllegalArgumentException e) {
-			return ZerodhaOrders.notSent(e);
+			return BrokerCalls.notSent(e);
 		}
 		MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
-		form.add(Kite.EXCHANGE, name[0]);
-		form.add(Kite.TRADINGSYMBOL, name[1]);
+		form.add(Kite.EXCHANGE, name.exchange().name());
+		form.add(Kite.TRADINGSYMBOL, name.symbol());
 		form.add(Kite.TRANSACTION_TYPE, request.side().name());
 		form.add("position_type", request.overnight() ? "overnight" : "day");
 		form.add(Kite.QUANTITY, String.valueOf(request.quantity()));
 		form.add("old_product", request.from().name());
 		form.add("new_product", request.to().name());
-		return calls.send(request.userId(), KiteRequest.put(POSITIONS, form),
+		return calls.send(request.userId(), BrokerRequest.form(HttpMethod.PUT, POSITIONS, form),
 				data -> new SendResult.Accepted(request.instrument()),
 				"convert " + request.instrument() + " to " + request.to());
 	}
@@ -54,13 +58,13 @@ final class ZerodhaConversion implements PositionConversion {
 	/** GET /portfolio/positions: the net quantity in that product (0 when there is none). */
 	@Override
 	public Optional<Integer> positionQuantity(long userId, String instrument, Product product) {
-		String[] name = ZerodhaRules.split(instrument);
-		JsonNode data = calls.read(userId, KiteRequest.get(POSITIONS), "positions");
+		InstrumentName name = ZerodhaRules.name(instrument);
+		JsonNode data = calls.read(userId, BrokerRequest.get(POSITIONS), "positions");
 		int quantity = 0;
 		for (JsonNode p : data.path("net")) {
-			if (name[0].equals(KiteClient.text(p.path(Kite.EXCHANGE)))
-					&& name[1].equals(KiteClient.text(p.path(Kite.TRADINGSYMBOL)))
-					&& product.name().equals(KiteClient.text(p.path(Kite.PRODUCT)))) {
+			if (name.exchange().name().equals(BrokerJson.text(p.path(Kite.EXCHANGE)))
+					&& name.symbol().equals(BrokerJson.text(p.path(Kite.TRADINGSYMBOL)))
+					&& product.name().equals(BrokerJson.text(p.path(Kite.PRODUCT)))) {
 				quantity += p.path(Kite.QUANTITY).asInt();
 			}
 		}

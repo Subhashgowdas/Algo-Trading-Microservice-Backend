@@ -16,7 +16,7 @@ public record Audit(long userId, TradingMode mode, LocalDate from, LocalDate to,
 			BigDecimal returnBeforePercent, BigDecimal returnAfterPercent, Shares ofWinnings) {}
 
 	public record Costs(BigDecimal brokerage, BigDecimal exchangeFee, BigDecimal sebiFee, BigDecimal ipft,
-			BigDecimal dpCharge, BigDecimal fees, BigDecimal stt, BigDecimal stampDuty, BigDecimal gst, BigDecimal taxes,
+			BigDecimal dpCharge, BigDecimal pledge, BigDecimal interest, BigDecimal fees, BigDecimal stt, BigDecimal stampDuty, BigDecimal gst, BigDecimal taxes,
 			BigDecimal total, int notRecorded) {}
 
 	public record Shares(BigDecimal lossesPercent, BigDecimal feesPercent, BigDecimal taxesPercent, BigDecimal keptPercent) {}

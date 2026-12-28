@@ -60,7 +60,7 @@ public class TwoFactorController {
 	@PostMapping("/enroll/confirm")
 	public BackupCodesView confirmEnrollment(@AuthenticationPrincipal AuthenticatedUser caller,
 			@Valid @RequestBody CodeRequest request) {
-		return new BackupCodesView(twoFactor.finishEnrollment(caller.userId(), request.code()));
+		return new BackupCodesView(twoFactor.enable(caller.userId(), request.code()));
 	}
 
 	/** New backup codes; the old ones stop working. */

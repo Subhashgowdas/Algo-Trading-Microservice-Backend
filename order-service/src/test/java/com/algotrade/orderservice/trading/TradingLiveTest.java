@@ -34,19 +34,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.algotrade.orderservice.broker.Broker;
 import com.algotrade.orderservice.broker.BrokerRegistry;
-import com.algotrade.orderservice.broker.port.BrokerAccount;
-import com.algotrade.orderservice.broker.port.BrokerPrices;
-import com.algotrade.orderservice.paper.PaperBroker;
-import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.BrokerPosition;
 import com.algotrade.orderservice.broker.model.DayQuote;
 import com.algotrade.orderservice.broker.model.EntryChoices;
 import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.broker.model.Validity;
 import com.algotrade.orderservice.broker.model.Variety;
-import com.algotrade.orderservice.zerodha.ZerodhaBroker;
-import com.algotrade.orderservice.zerodha.ZerodhaProperties;
+import com.algotrade.orderservice.broker.port.BrokerAccount;
+import com.algotrade.orderservice.broker.port.BrokerPrices;
 import com.algotrade.orderservice.charges.ChargesService;
 import com.algotrade.orderservice.config.IntradayProperties;
 import com.algotrade.orderservice.config.TradingProperties;
@@ -66,6 +63,7 @@ import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.paper.PaperAccount;
 import com.algotrade.orderservice.paper.PaperAccountService;
 import com.algotrade.orderservice.paper.PaperAccounts;
+import com.algotrade.orderservice.paper.PaperBroker;
 import com.algotrade.orderservice.paper.PaperExchange;
 import com.algotrade.orderservice.paper.PaperPeriods;
 import com.algotrade.orderservice.paper.PaperPriceBook;
@@ -76,6 +74,8 @@ import com.algotrade.orderservice.support.DefaultRules;
 import com.algotrade.orderservice.trading.TradingDtos.BrokerChoices;
 import com.algotrade.orderservice.trading.TradingDtos.PlanView;
 import com.algotrade.orderservice.trading.TradingDtos.StatusView;
+import com.algotrade.orderservice.zerodha.ZerodhaBroker;
+import com.algotrade.orderservice.zerodha.ZerodhaProperties;
 
 /**
  * A ZERODHA plan judged on Zerodha's price and funds, with the real rules, account state and
@@ -113,6 +113,8 @@ class TradingLiveTest {
 	PortfolioService portfolio;
 	StatusService statusService;
 	PaperAccountService paperAccount;
+	MarginCalculator margins;
+	final com.algotrade.orderservice.charges.MtfRates mtf = mock(com.algotrade.orderservice.charges.MtfRates.class);
 	KillSwitchService killSwitches;
 	final InstrumentService instruments = mock(InstrumentService.class);
 	/** What Zerodha's instrument list says about NSE:INFY. */
@@ -204,13 +206,11 @@ class TradingLiveTest {
 			}
 		};
 
-		when(manager.submit(anyLong(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+		when(manager.submit(anyLong(), any(), any(), any(), any())).thenAnswer(call -> {
 			// As the order manager does: the user's lock first; the paper account only for a paper plan.
 			calls.add("lock");
-			Function<PaperAccount, Decision> decider = call.getArgument(6);
-			judged = call.getArgument(3);
-			tick = call.getArgument(4);
-			snapshot = call.getArgument(5);
+			Function<PaperAccount, Decision> decider = call.getArgument(4);
+			facts = call.getArgument(3);
 			PlanRequest asked = call.getArgument(1);
 			submitted = decider.apply("PAPER".equals(asked.brokerCode()) ? accounts.locked(USER) : null);
 			TradePlan plan = TradePlan.decided(USER, call.getArgument(1), submitted, call.getArgument(2), NOW);
@@ -239,22 +239,23 @@ class TradingLiveTest {
 		GttTriggerRepository gtts = mock(GttTriggerRepository.class);
 		PlanViews views = new PlanViews(plans, orders, gtts, tx);
 		ConversionCheck conversions = new ConversionCheck(brokers, hours, clock);
-		planning = new PlanService(sides, inputs, views, conversions, accounts, manager,
-				mock(com.algotrade.orderservice.contracts.ContractSpecs.class), hours,
+		ContractSpecs contracts = mock(ContractSpecs.class);
+		when(contracts.contract(anyLong(), anyString(), anyString())).thenReturn(com.algotrade.orderservice.discipline.Contract.PLAIN);
+		planning = new PlanService(sides, inputs, views, conversions, accounts, manager, contracts, hours,
+				new MarketHours(com.algotrade.orderservice.config.MarketHoursProperties.defaults(), new TradingProperties(ZoneId.of("Asia/Kolkata"))),
 				new ExpiryHours(com.algotrade.orderservice.config.ExpiryProperties.defaults(), new TradingProperties(ZoneId.of("Asia/Kolkata"))),
 				killSwitches, clock, tx);
 		portfolio = new PortfolioService(sides, views, conversions, plans, orders, gtts, events,
 				mock(com.algotrade.orderservice.charges.ChargesService.class), clock);
 		statusService = new StatusService(sides, inputs, accounts, killSwitches, settings, manager, clock, tx);
+		margins = new MarginCalculator(sides, inputs, accounts, contracts, mtf, clock, tx);
 		paperAccount = new PaperAccountService(mock(AccountLocks.class), accounts, plans,
 				mock(com.algotrade.orderservice.paper.PaperPeriods.class), paperFeed, paper, clock);
 		when(instruments.listing(anyLong(), anyString(), anyString())).thenAnswer(call -> infy);
 	}
 
-	BigDecimal judged;
-	BigDecimal tick;
-	/** The instrument snapshot the plan was submitted with (null: shares). */
-	InstrumentSnapshot snapshot;
+	/** What the plan was submitted with: the price it was judged at, its tick, its contract (none for shares). */
+	PlanFacts facts;
 
 	static PlanRequest zerodhaPlan(Integer quantity) {
 		return new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.MARKET, null, new BigDecimal("1490"),
@@ -441,7 +442,7 @@ class TradingLiveTest {
 	static com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView option(String symbol, String expiry) {
 		return new com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView("NFO:" + symbol, "NFO", symbol,
 				"NIFTY", "CE", "NFO-OPT", java.time.LocalDate.parse(expiry), new BigDecimal("24100"), new BigDecimal("0.05"), 1,
-				"CASH", "NSE:NIFTY 50");
+				"CASH", "NSE:NIFTY 50", null, null, null, null, null);
 	}
 
 	static PlanRequest optionPlan(String instrument) {
@@ -457,7 +458,7 @@ class TradingLiveTest {
 		ModeContext.call(TradingMode.LIVE, () -> planning.submit(USER, ROLES, optionPlan("NFO:NIFTY26D2424100CE"),
 				"ticket-0101"));
 
-		assertThat(snapshot).isEqualTo(new InstrumentSnapshot("ZERODHA", NOW, "NIFTY", "CE",
+		assertThat(facts.snapshot()).isEqualTo(new InstrumentSnapshot("ZERODHA", NOW, "NIFTY", "CE",
 				java.time.LocalDate.parse("2026-12-24"), new BigDecimal("24100"), 1, SettlementType.CASH, "NSE:NIFTY 50"));
 	}
 
@@ -471,16 +472,54 @@ class TradingLiveTest {
 				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("INSTRUMENT_UNKNOWN"));
 
 		assertThat(calls).isEmpty(); // refused before Zerodha is asked anything
-		org.mockito.Mockito.verify(manager, org.mockito.Mockito.never()).submit(anyLong(), any(), any(), any(), any(),
-				any(), any());
+		org.mockito.Mockito.verify(manager, org.mockito.Mockito.never()).submit(anyLong(), any(), any(), any(), any());
 	}
 
 	@Test
 	void sharesNeedNoSnapshot() {
 		ModeContext.call(TradingMode.LIVE, () -> planning.submit(USER, ROLES, zerodhaPlan(null), "ticket-0103"));
 
-		assertThat(snapshot).isNull();
-		org.mockito.Mockito.verify(instruments, org.mockito.Mockito.never()).find(anyString(), anyString(), anyString());
+		assertThat(facts.snapshot()).isNull();
+	}
+
+	@Test
+	void theMarginCalculatorGivesEachProductItsMarginAndTheMostTheLimitsAllow() {
+		zerodhaMargin = new BigDecimal("3000"); // for 10 at ₹1,500: ₹300 a share, 5x
+		when(mtf.interest(eq("ZERODHA"), eq("NSE"), any(), any())).thenReturn(Optional.of(
+				new com.algotrade.orderservice.charges.MtfRates.Cost(new BigDecimal("4.80"), BigDecimal.ZERO, List.of())));
+
+		MarginTable bought = ModeContext.call(TradingMode.LIVE,
+				() -> margins.table(USER, ROLES, null, "NSE:INFY", Side.LONG, 10, null));
+
+		assertThat(bought.brokerCode()).isEqualTo("ZERODHA");
+		assertThat(bought.price()).isEqualByComparingTo("1500");
+		assertThat(bought.value()).isEqualByComparingTo("15000");
+		assertThat(bought.availableMargin()).isEqualByComparingTo("400000"); // 80% of ₹5,00,000
+		assertThat(bought.products()).extracting(MarginTable.ProductMargin::product)
+				.containsExactlyInAnyOrder(Product.CNC, Product.MIS, Product.MTF);
+		assertThat(bought.products()).allSatisfy(p -> {
+			assertThat(p.margin()).isEqualByComparingTo("3000");
+			assertThat(p.leverage()).isEqualByComparingTo("5");
+			assertThat(p.maxQuantity()).isEqualTo(53); // the position size, ₹80,000 of shares whatever the margin
+			assertThat(p.borrowed() != null).isEqualTo(p.product() == Product.MTF);
+		});
+		MarginTable.ProductMargin mtfRow = bought.products().stream().filter(p -> p.product() == Product.MTF).findFirst().orElseThrow();
+		assertThat(mtfRow.borrowed()).isEqualByComparingTo("12000");
+		assertThat(mtfRow.interestPerDay()).isEqualByComparingTo("4.80");
+
+		MarginTable sold = ModeContext.call(TradingMode.LIVE,
+				() -> margins.table(USER, ROLES, "ZERODHA", "NSE:INFY", Side.SHORT, null, new BigDecimal("1400")));
+		assertThat(sold.quantity()).isEqualTo(1);
+		assertThat(sold.products()).extracting(MarginTable.ProductMargin::product).containsExactly(Product.MIS);
+	}
+
+	@Test
+	void theMarginCalculatorNeedsAPrice() {
+		zerodhaPrice = null;
+
+		assertThatThrownBy(() -> ModeContext.call(TradingMode.LIVE,
+				() -> margins.table(USER, ROLES, null, "NSE:INFY", Side.LONG, 10, null)))
+				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("NO_PRICE"));
 	}
 
 	@Test
@@ -496,8 +535,9 @@ class TradingLiveTest {
 				new Decision(true, 1, new BigDecimal("1500"), BigDecimal.TEN, List.of()), NOW.minus(Duration.ofDays(2)));
 		ReflectionTestUtils.setField(open, "id", 9L);
 		open.entryFilled(new BigDecimal("1500"), NOW.minus(Duration.ofDays(2)));
-		open.snapshot(new InstrumentSnapshot("ZERODHA", NOW.minus(Duration.ofDays(2)), "NIFTY", "CE",
-				java.time.LocalDate.parse("2026-12-17"), new BigDecimal("24100"), 1, SettlementType.CASH, "NSE:NIFTY 50"));
+		open.keep(new PlanFacts(null, null, new InstrumentSnapshot("ZERODHA", NOW.minus(Duration.ofDays(2)), "NIFTY", "CE",
+				java.time.LocalDate.parse("2026-12-17"), new BigDecimal("24100"), 1, SettlementType.CASH, "NSE:NIFTY 50"),
+				null, null));
 		when(plans.findByIdAndUserId(9L, USER)).thenReturn(Optional.of(open));
 
 		assertThatThrownBy(() -> planning.exit(USER, 9L)).isInstanceOfSatisfying(TradingException.class,
@@ -529,7 +569,7 @@ class TradingLiveTest {
 		Decision decision = planning.check(USER, ROLES, zerodhaPlan(40)); // ₹60,000
 
 		assertThat(decision.approved()).isFalse();
-		assertThat(failed(decision)).contains("POSITION_SIZE");
+		assertThat(failed(decision)).contains("FUNDS");
 	}
 
 	@Test
@@ -541,7 +581,7 @@ class TradingLiveTest {
 		assertThat(decision.approved()).as(decision.failures().toString()).isTrue();
 		assertThat(decision.blockedAmount()).isEqualByComparingTo("3000");
 		assertThat(decision.checks()).filteredOn(c -> c.code().equals("FUNDS")).singleElement()
-				.satisfies(c -> assertThat(c.message()).contains("margin of ₹3000.00 (Zerodha's margin)"));
+				.satisfies(c -> assertThat(c.message()).contains("Required margin ₹3000.00 (Zerodha's margin)"));
 		assertThat(marginAsked.quantity()).isEqualTo(10);
 		assertThat(marginAsked.side()).isEqualTo(OrderSide.BUY);
 		assertThat(marginAsked.type()).isEqualTo(OrderType.MARKET);
@@ -698,12 +738,12 @@ class TradingLiveTest {
 		TradePlan plan = TradePlan.decided(USER, request, new Decision(true, 10, new BigDecimal("1500"),
 				new BigDecimal("100"), List.of()), NOW);
 		ReflectionTestUtils.setField(plan, "id", 3L);
-		BrokerOrder entry = BrokerOrder.pending(plan, OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null,
+		BrokerOrder entry = BrokerOrder.pending(plan, OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, plan.getQuantity(), null, null,
 				plan.entryOptions(), NOW);
 		ReflectionTestUtils.setField(entry, "id", 11L);
 		entry.moveTo(OrderStatus.OPEN, null, null, null, NOW);
 		entry.moveTo(OrderStatus.FILLED, new BigDecimal("1500.5"), "COMPLETE", null, NOW);
-		BrokerOrder stop = BrokerOrder.pending(plan, OrderRole.STOP, OrderSide.SELL, OrderType.SL_M, null,
+		BrokerOrder stop = BrokerOrder.pending(plan, OrderRole.STOP, OrderSide.SELL, OrderType.SL_M, plan.getQuantity(), null,
 				new BigDecimal("1490"), plan.closingOptions(), NOW);
 		ReflectionTestUtils.setField(stop, "id", 12L);
 		// Midnight in the trading zone (IST), as an instant: 18:30 UTC the day before.
@@ -748,17 +788,17 @@ class TradingLiveTest {
 
 	@Test
 	void aGttEntryMayBeFarFromThePriceAndIsSentWithIt() {
-		PlanRequest regular = new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.LIMIT, new BigDecimal("1400"),
-				new BigDecimal("1380"), new BigDecimal("1460"), null, new EntryChoices(Product.CNC, Variety.REGULAR,
+		PlanRequest regular = new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.LIMIT, new BigDecimal("1600"),
+				new BigDecimal("1580"), new BigDecimal("1660"), null, new EntryChoices(Product.CNC, Variety.REGULAR,
 						Validity.DAY, null, null));
-		assertThat(failed(planning.check(USER, ROLES, regular))).contains("PRICE_BAND"); // 6.67% from 1500
+		assertThat(failed(planning.check(USER, ROLES, regular))).contains("PRICE_BAND"); // 6.67% above 1500
 
 		Decision gtt = planning.check(USER, ROLES, gttPlan("ZERODHA", EntryType.LIMIT, Product.CNC, Validity.DAY));
 		assertThat(gtt.approved()).as(gtt.failures().toString()).isTrue();
 
 		planning.submit(USER, ROLES, gttPlan("ZERODHA", EntryType.LIMIT, Product.CNC, Validity.DAY), null);
-		assertThat(judged).isEqualByComparingTo("1500");
-		assertThat(tick).isEqualByComparingTo("0.05");
+		assertThat(facts.judgedPrice()).isEqualByComparingTo("1500");
+		assertThat(facts.tickSize()).isEqualByComparingTo("0.05");
 	}
 
 	@Test
@@ -918,30 +958,57 @@ class TradingLiveTest {
 	void anIntradayPositionConvertsToTheProductItIsHeldOvernightIn() {
 		openAtZerodha(Product.MIS, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
 
-		planning.convert(USER, 5L, Product.CNC);
+		planning.convert(USER, ROLES, 5L, Product.CNC);
 
-		org.mockito.Mockito.verify(manager).convert(USER, 5L, Product.CNC);
-		assertThatThrownBy(() -> planning.convert(USER, 5L, Product.NRML)) // shares are held as CNC
+		org.mockito.Mockito.verify(manager).convert(eq(USER), eq(5L), eq(Product.CNC), any());
+		assertThatThrownBy(() -> planning.convert(USER, ROLES, 5L, Product.NRML)) // shares are held as CNC
 				.hasFieldOrPropertyWithValue("code", "CONVERT_NOT_ALLOWED");
-		assertThatThrownBy(() -> planning.convert(USER, 5L, Product.MIS))
+		assertThatThrownBy(() -> planning.convert(USER, ROLES, 5L, Product.MIS))
 				.hasFieldOrPropertyWithValue("code", "SAME_PRODUCT");
+	}
+
+	/** What converting plan 5 to {@code to} sets aside, asked as the order manager asks it: under the lock. */
+	private BigDecimal marginToConvert(TradePlan plan, Product to) {
+		planning.convert(USER, ROLES, 5L, to);
+		@SuppressWarnings("unchecked")
+		org.mockito.ArgumentCaptor<java.util.function.BiFunction<TradePlan, PaperAccount, BigDecimal>> asked =
+				org.mockito.ArgumentCaptor.forClass(java.util.function.BiFunction.class);
+		org.mockito.Mockito.verify(manager).convert(eq(USER), eq(5L), eq(to), asked.capture());
+		return asked.getValue().apply(plan, null);
+	}
+
+	@Test
+	void holdingAnIntradayPositionNeedsItsDeliveryMarginToBeAvailable() {
+		TradePlan plan = openAtZerodha(Product.MIS, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
+		zerodhaMargin = new BigDecimal("15000"); // CNC: the full value of 10 x ₹1,500
+
+		assertThat(marginToConvert(plan, Product.CNC)).isEqualByComparingTo("15000");
+	}
+
+	@Test
+	void holdingAnIntradayPositionBeyondTheAvailableMarginIsRefused() {
+		TradePlan plan = openAtZerodha(Product.MIS, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
+		zerodhaMargin = new BigDecimal("900000"); // far more than 80% of the ₹5,00,000 there
+
+		assertThatThrownBy(() -> marginToConvert(plan, Product.CNC))
+				.hasFieldOrPropertyWithValue("code", "INSUFFICIENT_MARGIN").hasMessageContaining("available margin");
 	}
 
 	@Test
 	void onlyIntradayConvertsToOrFromAHoldingProduct() {
 		openAtZerodha(Product.CNC, "NSE:INFY", NOW.minus(Duration.ofHours(1)));
 
-		assertThatThrownBy(() -> planning.convert(USER, 5L, Product.NRML))
+		assertThatThrownBy(() -> planning.convert(USER, ROLES, 5L, Product.NRML))
 				.hasFieldOrPropertyWithValue("code", "CONVERT_NOT_ALLOWED");
-		planning.convert(USER, 5L, Product.MIS); // opened today, intraday entries still open
-		org.mockito.Mockito.verify(manager).convert(USER, 5L, Product.MIS);
+		planning.convert(USER, ROLES, 5L, Product.MIS); // opened today, intraday entries still open
+		org.mockito.Mockito.verify(manager).convert(eq(USER), eq(5L), eq(Product.MIS), any());
 	}
 
 	@Test
 	void aPositionFromAnEarlierDayCannotBecomeIntraday() {
 		openAtZerodha(Product.CNC, "NSE:INFY", NOW.minus(Duration.ofDays(1)));
 
-		assertThatThrownBy(() -> planning.convert(USER, 5L, Product.MIS))
+		assertThatThrownBy(() -> planning.convert(USER, ROLES, 5L, Product.MIS))
 				.hasFieldOrPropertyWithValue("code", "CONVERT_NOT_ALLOWED");
 		org.mockito.Mockito.verifyNoInteractions(manager);
 	}

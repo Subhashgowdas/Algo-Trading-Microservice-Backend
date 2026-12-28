@@ -135,16 +135,6 @@ class OtpServiceImplTest {
 	}
 
 	@Test
-	void anAccountExistsNoticeCountsLikeACodeAndCarriesNone() {
-		for (int i = 0; i < 5; i++) {
-			service.sendAccountExistsNotice(EMAIL);
-		}
-
-		assertThat(cache.get(CacheKeyPrefix.AUTH_OTP + OWNER_KEY)).as("no code to guess").isEmpty();
-		assertThatThrownBy(() -> service.sendOtp(EMAIL)).isInstanceOf(TooManyRequestsException.class);
-	}
-
-	@Test
 	void throttlingAResetForAnUnknownEmailSendsNothing() {
 		service.throttleResetSend(EMAIL);
 

@@ -7,7 +7,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -18,12 +17,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
+import com.algotrade.marketdata.broker.Broker;
+import com.algotrade.marketdata.broker.MarketDataException;
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.instruments.Exchange;
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.kite.KiteAccess;
-import com.algotrade.marketdata.kite.MarketDataException;
 import com.algotrade.marketdata.port.InstrumentCatalog;
+import com.algotrade.marketdata.port.OpenInterest;
 import com.algotrade.marketdata.port.QuoteSnapshot;
 import com.algotrade.marketdata.ticks.Mode;
 import com.algotrade.marketdata.ticks.Numbers;
@@ -45,8 +45,6 @@ import com.algotrade.marketdata.ticks.Tick;
  */
 public class OptionChainService {
 
-	private static final LocalTime DEFAULT_CLOSE = LocalTime.of(15, 30);
-	private static final double YEAR_SECONDS = 365 * 24 * 3600.0;
 	/** A parity forward this far from the spot is bad data, not carry. */
 	private static final double MAX_FORWARD_GAP = 0.05;
 
@@ -64,12 +62,14 @@ public class OptionChainService {
 	 * A chain.
 	 *
 	 * @param daysToExpiry calendar days to the expiry-day close, with fractions
+	 * @param contractSize what a price is multiplied by for one of the quantity (CRUDEOIL: 100 barrels); null when the
+	 *                     broker's list does not say
 	 * @param pcr          put open interest / call open interest, over the strikes shown
 	 * @param maxPain      the strike where option writers pay least at expiry, over the strikes shown
 	 * @param callOiChange today's change of the calls' OI over the strikes shown (null until every one is known)
 	 */
 	public record Chain(String broker, String exchange, String underlying, LocalDate expiry, String spotInstrument,
-			BigDecimal spot, BigDecimal forward, BigDecimal atmStrike, Double daysToExpiry, int lotSize,
+			BigDecimal spot, BigDecimal forward, BigDecimal atmStrike, Double daysToExpiry, int lotSize, BigDecimal contractSize,
 			BigDecimal tickSize, double riskFreeRate, Long callOi, Long putOi, Long callOiChange, Long putOiChange,
 			Double pcr, BigDecimal maxPain,
 			List<Row> rows, List<String> notes, Instant at) {}
@@ -86,28 +86,32 @@ public class OptionChainService {
 		}
 	}
 
+	private final Broker broker;
 	private final InstrumentCatalog index;
 	private final QuoteSnapshot quotes;
 	private final MarketDataProperties.Options settings;
+	private final Mode legMode;
 	private final Clock clock;
-	private final PreviousOi previousOi;
+	private final OpenInterest openInterest;
 
-	public OptionChainService(InstrumentCatalog index, QuoteSnapshot quotes, MarketDataProperties.Options settings, Clock clock) {
-		this(index, quotes, settings, clock, null);
-	}
-
-	/** @param previousOi the last close's OI of each leg, for the day's change; null: no change shown */
-	public OptionChainService(InstrumentCatalog index, QuoteSnapshot quotes, MarketDataProperties.Options settings, Clock clock,
-			PreviousOi previousOi) {
+	/**
+	 * @param legMode      the lightest mode of the broker with the best bid and ask in it
+	 * @param openInterest the last close's OI of each leg, for the day's change
+	 */
+	public OptionChainService(Broker broker, InstrumentCatalog index, QuoteSnapshot quotes, MarketDataProperties.Options settings,
+			Mode legMode, Clock clock, OpenInterest openInterest) {
+		this.broker = broker;
 		this.index = index;
 		this.quotes = quotes;
 		this.settings = settings;
 		this.clock = clock;
-		this.previousOi = previousOi;
+		this.legMode = legMode;
+		this.openInterest = openInterest;
 	}
 
-	public List<String> underlyings(long userId, String exchange) {
-		return index.underlyings(userId, exchange(exchange));
+	/** How each leg is streamed. */
+	public Mode legMode() {
+		return legMode;
 	}
 
 	public List<LocalDate> expiries(long userId, String exchange, String underlying) {
@@ -117,7 +121,7 @@ public class OptionChainService {
 	/** A chain read now, with the window it shows (a stream keeps the window and rebuilds the chain). */
 	public record Read(Window window, Chain chain) {}
 
-	/** The chain now, read with the user's login (the stream if live, else Kite's quote API). */
+	/** The chain now, read with the user's login (the stream if live, else the broker's quote API). */
 	public Chain chain(long userId, String exchange, String underlying, LocalDate expiry, Integer strikes) {
 		return read(userId, exchange, underlying, expiry, strikes).chain();
 	}
@@ -131,9 +135,19 @@ public class OptionChainService {
 		Map<Long, Tick> spotTick = quotes.read(userId, List.of(spot), Mode.QUOTE);
 		BigDecimal spotPrice = price(spotTick.get(spot.token()));
 		Window window = window(userId, ex, name, exp, n, spotPrice);
-		Map<Long, Tick> ticks = new HashMap<>(quotes.read(userId, window.legs(), Mode.FULL));
+		Map<Long, Tick> ticks = new HashMap<>(quotes.read(userId, window.legs(), legMode));
 		ticks.putAll(spotTick);
 		return new Read(window, build(userId, window, ticks));
+	}
+
+	/** The instruments a chain shows now, without its prices. */
+	public Window window(long userId, String exchange, String underlying, LocalDate expiry, Integer strikes) {
+		String ex = exchange(exchange);
+		String name = name(underlying);
+		LocalDate exp = expiry != null ? expiry : nearestExpiry(userId, ex, name);
+		Instrument spot = spotOf(userId, ex, name, exp);
+		return window(userId, ex, name, exp, strikes(strikes),
+				price(quotes.read(userId, List.of(spot), Mode.QUOTE).get(spot.token())));
 	}
 
 	/** The instruments to show around {@code reference} (the spot), n strikes each side. */
@@ -155,24 +169,29 @@ public class OptionChainService {
 
 	/** The chain from ticks already read, with the OI change known for {@code userId}'s legs (read in the background). */
 	public Chain build(long userId, Window w, Map<Long, Tick> ticks) {
-		return build(w, ticks, previousOi == null ? Map.of()
-				: previousOi.of(userId, w.legs().stream().map(Instrument::instrument).toList()));
+		Map<Long, Long> oi = w.legs().stream().anyMatch(i -> ticks.containsKey(i.token()) && ticks.get(i.token()).oi() == null)
+				? openInterest.now(userId, w) : Map.of();
+		return build(w, ticks, openInterest.of(userId, w.legs().stream().map(Instrument::instrument).toList()), oi);
 	}
 
 	/** The chain from ticks already read, without the OI change. */
 	public Chain build(Window w, Map<Long, Tick> ticks) {
-		return build(w, ticks, Map.of());
+		return build(w, ticks, Map.of(), Map.of());
 	}
 
-	/** The chain from ticks already read (a stream builds it from the book every push). */
-	public Chain build(Window w, Map<Long, Tick> ticks, Map<String, Long> previous) {
+	/**
+	 * The chain from ticks already read (a stream builds it from the book every push).
+	 *
+	 * @param previous the last close's OI, by instrument
+	 * @param oiNow    the OI of contracts whose ticks have none, by token
+	 */
+	private Chain build(Window w, Map<Long, Tick> ticks, Map<String, Long> previous, Map<Long, Long> oiNow) {
 		Instant now = clock.instant();
 		List<String> notes = new ArrayList<>();
 		double r = settings.riskFreeRate();
-		LocalTime close = settings.expiryClose().getOrDefault(w.exchange(), DEFAULT_CLOSE);
-		Instant expiresAt = w.expiry().atTime(close).atZone(clock.getZone()).toInstant();
+		Instant expiresAt = settings.expiresAt(w.exchange(), w.underlying(), w.expiry(), clock.getZone());
 		double seconds = Duration.between(now, expiresAt).toSeconds();
-		double t = seconds / YEAR_SECONDS;
+		double t = Black76.years(now, expiresAt);
 		boolean priced = seconds >= 60;
 		if (!priced) {
 			notes.add("The expiry is over or under a minute away: no IV or Greeks.");
@@ -203,8 +222,8 @@ public class OptionChainService {
 		for (Map.Entry<BigDecimal, Instrument[]> e : byStrike.entrySet()) {
 			double k = e.getKey().doubleValue();
 			Instrument[] pair = e.getValue();
-			Leg call = leg(pair[0], ticks, previous, true, forward, k, t, r, priced);
-			Leg put = leg(pair[1], ticks, previous, false, forward, k, t, r, priced);
+			Leg call = leg(pair[0], ticks, previous, oiNow, true, forward, k, t, r, priced);
+			Leg put = leg(pair[1], ticks, previous, oiNow, false, forward, k, t, r, priced);
 			callChange = call == null ? callChange : add(callChange, call.oiChange());
 			putChange = put == null ? putChange : add(putChange, put.oiChange());
 			if (call != null && call.oi() != null) {
@@ -220,9 +239,9 @@ public class OptionChainService {
 		Double pcr = anyOi && callOi > 0 ? round((double) putOi / callOi, 2) : null;
 		BigDecimal maxPain = anyOi ? maxPain(rows) : null;
 		Instrument any = w.legs().isEmpty() ? null : w.legs().getFirst();
-		return new Chain(KiteAccess.BROKER, w.exchange(), w.underlying(), w.expiry(), w.spot().instrument(), spot,
+		return new Chain(broker.code(), w.exchange(), w.underlying(), w.expiry(), w.spot().instrument(), spot,
 				forward == null ? null : Numbers.plain(BigDecimal.valueOf(forward).setScale(2, RoundingMode.HALF_UP)), atm,
-				round(seconds / 86400.0, 3), any == null ? 0 : any.lotSize(), any == null ? null : any.tickSize(), r,
+				round(seconds / 86400.0, 3), any == null ? 0 : any.lotSize(), any == null ? null : any.contractSize(), any == null ? null : any.tickSize(), r,
 				anyOi ? callOi : null, anyOi ? putOi : null, anyOi ? callChange : null, anyOi ? putChange : null, pcr,
 				maxPain, rows, notes, now);
 	}
@@ -257,8 +276,8 @@ public class OptionChainService {
 		return sum == null || part == null ? null : sum + part;
 	}
 
-	private Leg leg(Instrument i, Map<Long, Tick> ticks, Map<String, Long> previous, boolean call, Double forward,
-			double k, double t, double r, boolean priced) {
+	private Leg leg(Instrument i, Map<Long, Tick> ticks, Map<String, Long> previous, Map<Long, Long> oiNow, boolean call,
+			Double forward, double k, double t, double r, boolean priced) {
 		if (i == null) {
 			return null;
 		}
@@ -283,15 +302,25 @@ public class OptionChainService {
 				g = Black76.greeks(call, forward, k, t, r, iv);
 			}
 		}
+		Long oi = tick.oi() != null ? tick.oi() : oiNow.get(i.token());
+		Long before = previous.get(i.instrument());
 		return new Leg(i.instrument(), last, change == null ? null : Numbers.plain(change), changePct,
-				bid == null || bid.price().signum() <= 0 ? null : bid.price(), bid == null || bid.price().signum() <= 0 ? null : bid.quantity(),
-				ask == null || ask.price().signum() <= 0 ? null : ask.price(), ask == null || ask.price().signum() <= 0 ? null : ask.quantity(),
-				tick.volume(), tick.oi(), tick.oiDayHigh(), tick.oiDayLow(), previous.get(i.instrument()),
-				tick.oi() == null || previous.get(i.instrument()) == null ? null : tick.oi() - previous.get(i.instrument()),
+				price(bid), quantity(bid),
+				price(ask), quantity(ask),
+				tick.volume(), oi, tick.oiDayHigh(), tick.oiDayLow(), before, oi == null || before == null ? null : oi - before,
 				iv == null ? null : round(iv * 100, 2),
 				g == null ? null : round(g.delta(), 4), g == null ? null : round(g.gamma(), 6),
 				g == null ? null : round(g.theta(), 2), g == null ? null : round(g.vega(), 2),
 				g == null ? null : round(g.rho(), 2), tick.at());
+	}
+
+	private static BigDecimal price(Tick.Depth best) {
+		return best == null || best.price().signum() <= 0 ? null : best.price();
+	}
+
+	/** Null when there is no such order, or the broker gave only its price. */
+	private static Long quantity(Tick.Depth best) {
+		return price(best) == null || best.quantity() <= 0 ? null : best.quantity();
 	}
 
 	/** The price IV is solved from: the mid of the best bid and ask when both are there, else the last price. */
@@ -307,25 +336,14 @@ public class OptionChainService {
 		return tick.lastPrice() != null && tick.lastPrice().signum() > 0 ? tick.lastPrice().doubleValue() : null;
 	}
 
-	/** Σ over strikes of what writers pay if the underlying settles at X; the X where it is least. */
 	static BigDecimal maxPain(List<Row> rows) {
-		BigDecimal best = null;
-		double least = Double.MAX_VALUE;
-		for (Row candidate : rows) {
-			double x = candidate.strike().doubleValue();
-			double pain = 0;
-			for (Row r : rows) {
-				double k = r.strike().doubleValue();
-				long co = r.call() == null || r.call().oi() == null ? 0 : r.call().oi();
-				long po = r.put() == null || r.put().oi() == null ? 0 : r.put().oi();
-				pain += co * Math.max(0, x - k) + po * Math.max(0, k - x);
-			}
-			if (pain < least) {
-				least = pain;
-				best = candidate.strike();
-			}
-		}
-		return best;
+		Map<BigDecimal, long[]> oi = new HashMap<>();
+		rows.forEach(r -> oi.put(r.strike(), new long[] { oi(r.call()), oi(r.put()) }));
+		return MaxPain.of(oi);
+	}
+
+	private static long oi(Leg leg) {
+		return leg == null || leg.oi() == null ? 0 : leg.oi();
 	}
 
 	private Instrument spotOf(long userId, String exchange, String underlying, LocalDate expiry) {
@@ -398,7 +416,7 @@ public class OptionChainService {
 		return tick == null || tick.lastPrice() == null || tick.lastPrice().signum() <= 0 ? null : tick.lastPrice();
 	}
 
-	private static Double round(double value, int places) {
+	static Double round(double value, int places) {
 		if (Double.isNaN(value) || Double.isInfinite(value)) {
 			return null;
 		}

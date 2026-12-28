@@ -2,11 +2,13 @@ package com.algotrade.authservice.controller;
 
 import java.util.List;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.algotrade.authservice.auth.config.OtpProperties;
@@ -28,8 +30,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 
 /**
- * Sign-up: the form ({@code /initiate}), more codes ({@code /resend}), the email code
- * ({@code /complete}). Completing answers like a login: usually {@code next: 2fa-setup}.
+ * Sign-up: is the email new ({@code /check}), the form ({@code /initiate}), more codes ({@code /resend}), the email
+ * code ({@code /complete}). Completing answers like a login: usually {@code next: 2fa-setup}.
  */
 @RestController
 @RequestMapping("/api/auth/register")
@@ -58,7 +60,15 @@ public class RegistrationController {
 		return access.signupRoles();
 	}
 
-	/** The same answer whether or not the email already has an account (its owner is emailed instead). */
+	/** 204: the email can sign up. 409 EMAIL_ALREADY_REGISTERED: it has an account, to be signed in to. */
+	@PostMapping("/check")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void check(@Valid @RequestBody EmailRequest request, HttpServletRequest httpRequest) {
+		abuseProtection.checkCodeEndpointAllowed(httpRequest.getRemoteAddr());
+		registration.requireNew(request.email());
+	}
+
+	/** Sends the code. 409 EMAIL_ALREADY_REGISTERED as in {@link #check}; nothing is sent then. */
 	@PostMapping("/initiate")
 	public CodeSentResponse initiate(@Valid @RequestBody RegisterInitiateRequest request,
 			HttpServletRequest httpRequest) {

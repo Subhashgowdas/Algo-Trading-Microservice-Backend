@@ -3,7 +3,6 @@ package com.algotrade.orderservice.instruments;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -20,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,8 +28,10 @@ import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.discipline.Listing;
 import com.algotrade.orderservice.instruments.InstrumentCatalog.Found;
+import com.algotrade.orderservice.instruments.InstrumentDtos.GroupView;
 import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
 import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
+import com.algotrade.orderservice.instruments.InstrumentDtos.SearchRequest;
 import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
 import com.algotrade.orderservice.support.MutableClock;
 import com.algotrade.orderservice.trading.TradingError;
@@ -53,7 +55,7 @@ class InstrumentServiceTest {
 	@BeforeEach
 	void setUp() {
 		service = new InstrumentService(catalog, clock);
-		when(catalog.search(anyLong(), anyString(), any(), any(), anyInt())).thenReturn(new SearchResult(List.of(), TODAYS));
+		when(catalog.search(anyLong(), anyString(), any())).thenReturn(new SearchResult(List.of(), TODAYS));
 		when(catalog.find(any(), anyString(), anyString())).thenReturn(new Found(null, TODAYS));
 	}
 
@@ -61,44 +63,64 @@ class InstrumentServiceTest {
 
 	@Test
 	void everyWordGoesToTheListAndTheExchangeCanBeTyped() {
-		service.search(7, "zerodha", "nse:infy", null, null);
-		verify(catalog).search(7, "ZERODHA", List.of("INFY"), "NSE", 20);
-		service.search(7, "ZERODHA", "nifty 24000 ce", "nfo", 5);
-		verify(catalog).search(7, "ZERODHA", List.of("NIFTY", "24000", "CE"), "NFO", 5);
+		service.search(7, "zerodha", "nse:infy", null, null, null, null);
+		verify(catalog).search(7, "ZERODHA", words("NSE", 20, "INFY"));
+		service.search(7, "ZERODHA", "nifty 24000 ce", "nfo", null, null, 5);
+		verify(catalog).search(7, "ZERODHA", words("NFO", 5, "NIFTY", "24000", "CE"));
+	}
+
+	private static SearchRequest words(String exchange, int limit, String... words) {
+		return new SearchRequest(List.of(words), exchange, Set.of(), null, limit);
+	}
+
+	@Test
+	void aKindOrAReadyMadeListNeedsNoWords() {
+		service.search(7, "ZERODHA", null, null, Set.of(InstrumentKind.ETF), null, 100);
+		verify(catalog).search(7, "ZERODHA", new SearchRequest(List.of(), null, Set.of(InstrumentKind.ETF), null, 100));
+		service.search(7, "ZERODHA", "axis", null, null, "bank_nifty", null);
+		verify(catalog).search(7, "ZERODHA", new SearchRequest(List.of("AXIS"), null, Set.of(), "BANK_NIFTY", 20));
+		assertThatThrownBy(() -> service.search(7, "ZERODHA", "", null, null, "a b", null)).isInstanceOfSatisfying(
+				TradingException.class, e -> assertThat(e.getError()).isEqualTo(TradingError.INVALID_QUERY));
+
+		when(catalog.groups("ZERODHA")).thenReturn(List.of(new GroupView("BANK_NIFTY", "Bank Nifty", 14)))
+				.thenThrow(new BrokerDataException(Reason.UNAVAILABLE, "market-data-service did not answer."));
+		assertThat(service.groups("ZERODHA")).hasSize(1);
+		assertThat(service.groups("ZERODHA")).isEmpty();
+		assertThat(service.groups(null)).isEmpty();
 	}
 
 	@Test
 	void oddCharactersAreDroppedAndTheLimitIsCapped() {
-		service.search(7, "ZERODHA", "in%fy 'x' a b c d", null, 500);
-		verify(catalog).search(7, "ZERODHA", List.of("INFY", "X", "A", "B"), null, 50);
+		service.search(7, "ZERODHA", "in%fy 'x' a b c d", null, null, null, 500);
+		verify(catalog).search(7, "ZERODHA", words(null, 250, "INFY", "X", "A", "B"));
 	}
 
 	@Test
 	void nothingToSearchForOrABadExchangeIs400() {
-		assertThatThrownBy(() -> service.search(7, "ZERODHA", " %% ", null, null)).isInstanceOfSatisfying(
+		assertThatThrownBy(() -> service.search(7, "ZERODHA", " %% ", null, null, null, null)).isInstanceOfSatisfying(
 				TradingException.class, e -> assertThat(e.getError()).isEqualTo(TradingError.INVALID_QUERY));
-		assertThatThrownBy(() -> service.search(7, "ZERODHA", "infy", "N1", null)).isInstanceOfSatisfying(
+		assertThatThrownBy(() -> service.search(7, "ZERODHA", "infy", "N1", null, null, null)).isInstanceOfSatisfying(
 				TradingException.class, e -> assertThat(e.getError()).isEqualTo(TradingError.INVALID_EXCHANGE));
-		verify(catalog, never()).search(anyLong(), anyString(), any(), any(), anyInt());
+		verify(catalog, never()).search(anyLong(), anyString(), any());
 	}
 
 	@Test
 	void anAccountWithNoListSearchesNothing() {
-		SearchResult result = service.search(7, null, "infy", null, null);
+		SearchResult result = service.search(7, null, "infy", null, null, null, null);
 		assertThat(result.items()).isEmpty();
 		assertThat(result.list().problem()).contains("No broker gives an instrument list");
 		assertThatThrownBy(() -> service.refresh(7, null)).isInstanceOfSatisfying(TradingException.class,
 				e -> assertThat(e.getError()).isEqualTo(TradingError.NO_INSTRUMENT_SOURCE));
-		verify(catalog, never()).search(anyLong(), anyString(), any(), any(), anyInt());
+		verify(catalog, never()).search(anyLong(), anyString(), any());
 	}
 
 	@Test
 	void whenMarketDataServiceCannotAnswerTheStatusSaysWhy() {
 		BrokerDataException down = new BrokerDataException(Reason.UNAVAILABLE, "market-data-service did not answer.");
-		when(catalog.search(anyLong(), anyString(), any(), any(), anyInt())).thenThrow(down);
+		when(catalog.search(anyLong(), anyString(), any())).thenThrow(down);
 		when(catalog.status(anyLong(), anyString())).thenThrow(down);
 		when(catalog.refresh(anyLong(), anyString())).thenThrow(down);
-		assertThat(service.search(7, "ZERODHA", "infy", null, null).list().problem()).contains("did not answer");
+		assertThat(service.search(7, "ZERODHA", "infy", null, null, null, null).list().problem()).contains("did not answer");
 		assertThat(service.status(7, "ZERODHA").problem()).contains("did not answer");
 		assertThatThrownBy(() -> service.refresh(7, "ZERODHA")).isInstanceOfSatisfying(TradingException.class,
 				e -> assertThat(e.getError()).isEqualTo(TradingError.NO_INSTRUMENT_SOURCE));
@@ -122,6 +144,15 @@ class InstrumentServiceTest {
 		when(catalog.find(7L, "ZERODHA", "NFO:NIFTY26D1624000CE")).thenReturn(new Found(expired, TODAYS));
 		assertThat(service.listing(7, "ZERODHA", "NFO:NIFTY26D1624000CE")).isInstanceOfSatisfying(Listing.NotListed.class,
 				n -> assertThat(n.reason()).contains("expired on 2026-12-16"));
+	}
+
+	@Test
+	void aCommodityIsTradedThroughTheContractItStandsFor() {
+		InstrumentView crude = new InstrumentView("MCX:CRUDEOIL", "MCX", "CRUDEOIL", "CRUDEOIL", "COM", "COMMODITIES", null, null,
+				BigDecimal.ONE, 1, null, null, InstrumentKind.COMMODITY, null, null, new BigDecimal("100"), "MCX:CRUDEOIL27JANFUT");
+		when(catalog.find(7L, "ZERODHA", "MCX:CRUDEOIL")).thenReturn(new Found(crude, TODAYS));
+		assertThat(service.listing(7, "ZERODHA", "MCX:CRUDEOIL")).isInstanceOfSatisfying(Listing.NotListed.class,
+				n -> assertThat(n.reason()).contains("MCX:CRUDEOIL27JANFUT"));
 	}
 
 	@Test

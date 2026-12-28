@@ -2,31 +2,26 @@ package com.algotrade.marketdata.candles;
 
 import java.util.Locale;
 
-/**
- * Kite's candle intervals, each with the most days one historical request may cover
- * (kite.trade/docs/connect/v3/historical).
- */
+/** The candle intervals, named as the API and the database write them. */
 public enum Interval {
-	MINUTE("minute", 1, 60),
-	THREE_MINUTE("3minute", 3, 100),
-	FIVE_MINUTE("5minute", 5, 100),
-	TEN_MINUTE("10minute", 10, 100),
-	FIFTEEN_MINUTE("15minute", 15, 200),
-	THIRTY_MINUTE("30minute", 30, 200),
-	SIXTY_MINUTE("60minute", 60, 400),
-	DAY("day", 0, 2000);
+	MINUTE("minute", 1),
+	THREE_MINUTE("3minute", 3),
+	FIVE_MINUTE("5minute", 5),
+	TEN_MINUTE("10minute", 10),
+	FIFTEEN_MINUTE("15minute", 15),
+	THIRTY_MINUTE("30minute", 30),
+	SIXTY_MINUTE("60minute", 60),
+	DAY("day", 0);
 
 	private final String wire;
 	private final int minutes;
-	private final int maxDaysPerRequest;
 
-	Interval(String wire, int minutes, int maxDaysPerRequest) {
+	Interval(String wire, int minutes) {
 		this.wire = wire;
 		this.minutes = minutes;
-		this.maxDaysPerRequest = maxDaysPerRequest;
 	}
 
-	/** Kite's name, e.g. 5minute. */
+	/** The name, e.g. 5minute. */
 	public String wire() {
 		return wire;
 	}
@@ -36,15 +31,11 @@ public enum Interval {
 		return minutes;
 	}
 
-	public int maxDaysPerRequest() {
-		return maxDaysPerRequest;
-	}
-
 	public boolean isDay() {
 		return this == DAY;
 	}
 
-	/** Kite's name (5minute) or ours (FIVE_MINUTE). */
+	/** 5minute or FIVE_MINUTE. */
 	public static Interval parse(String text) {
 		if (text == null || text.isBlank()) {
 			throw new IllegalArgumentException("interval is required");

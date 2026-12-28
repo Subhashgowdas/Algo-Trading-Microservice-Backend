@@ -16,6 +16,8 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import com.algotrade.orderservice.discipline.PlanPrices;
+
 /**
  * A change of one order's prices at the broker, tracked like an order: stored before it is sent,
  * never sent twice, and confirmed only when the broker's order book shows the new price. When it
@@ -70,6 +72,9 @@ public class OrderChange {
 	@Column(name = "plan_entry_price", precision = 14, scale = 2)
 	private BigDecimal planEntryPrice;
 
+	@Column(name = "plan_entry_trigger", precision = 14, scale = 2)
+	private BigDecimal planEntryTrigger;
+
 	@Column(name = "plan_stop_price", precision = 14, scale = 2)
 	private BigDecimal planStopPrice;
 
@@ -95,9 +100,9 @@ public class OrderChange {
 	@Column(name = "updated_at", nullable = false)
 	private Instant updatedAt;
 
-	/** A change of {@code order}, and the plan prices it brings (null: unchanged). */
+	/** A change of {@code order}, and the plan prices it brings. */
 	static OrderChange of(BrokerOrder order, String clientKey, BigDecimal newLimit, BigDecimal newTrigger,
-			BigDecimal planEntry, BigDecimal planStop, BigDecimal planTarget, Instant now) {
+			PlanPrices plan, Instant now) {
 		OrderChange change = new OrderChange();
 		change.userId = order.getUserId();
 		change.planId = order.getPlanId();
@@ -105,14 +110,20 @@ public class OrderChange {
 		change.clientKey = clientKey;
 		change.newLimitPrice = newLimit;
 		change.newTriggerPrice = newTrigger;
-		change.planEntryPrice = planEntry;
-		change.planStopPrice = planStop;
-		change.planTargetPrice = planTarget;
+		change.planEntryPrice = plan.entry();
+		change.planEntryTrigger = plan.trigger();
+		change.planStopPrice = plan.stop();
+		change.planTargetPrice = plan.target();
 		change.state = State.SENT;
 		change.nextCheckAt = now.plus(ABANDONED_AFTER);
 		change.createdAt = now;
 		change.updatedAt = now;
 		return change;
+	}
+
+	/** The plan's new prices once it is done (null: unchanged). */
+	PlanPrices planPrices() {
+		return new PlanPrices(planEntryPrice, planEntryTrigger, planStopPrice, planTargetPrice);
 	}
 
 	/** The broker's order shows these prices (null: the broker did not say). */

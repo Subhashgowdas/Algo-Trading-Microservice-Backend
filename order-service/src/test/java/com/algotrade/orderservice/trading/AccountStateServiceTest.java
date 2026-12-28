@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import com.algotrade.orderservice.discipline.AccountState;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.OptionUse;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Side;
 
@@ -24,7 +25,7 @@ class AccountStateServiceTest {
 
 	@Test
 	void anEmptyAccountHasOnlyItsCash() {
-		AccountState state = AccountStateService.of(List.of(), CASH, DAY, WEEK, null, null, "NSE:INFY");
+		AccountState state = AccountStateService.of(List.of(), CASH, DAY, WEEK, null, null, new PlanInstrument("NSE:INFY", null, null));
 
 		assertThat(state.capital()).isEqualByComparingTo("900000");
 		assertThat(state.openPositions()).isZero();
@@ -38,7 +39,7 @@ class AccountStateServiceTest {
 		TradePlan open = plan("PAPER", "NSE:TCS", DAY.plusSeconds(120));
 		open.entryFilled(new BigDecimal("100"), DAY.plusSeconds(130));
 
-		AccountState state = AccountStateService.of(List.of(waiting, open), CASH, DAY, WEEK, null, null, null);
+		AccountState state = AccountStateService.of(List.of(waiting, open), CASH, DAY, WEEK, null, null, PlanInstrument.NONE);
 
 		assertThat(state.capital()).isEqualByComparingTo("920000"); // two plans of 100 × ₹100 set aside
 		assertThat(state.cash()).isEqualByComparingTo("900000");
@@ -52,7 +53,7 @@ class AccountStateServiceTest {
 		TradePlan zerodha = plan("ZERODHA", "NSE:INFY", DAY.plusSeconds(60));
 		TradePlan paper = plan("PAPER", "NSE:TCS", DAY.plusSeconds(120));
 
-		AccountState state = AccountStateService.of(List.of(zerodha, paper), CASH, DAY, WEEK, "ZERODHA", null, null);
+		AccountState state = AccountStateService.of(List.of(zerodha, paper), CASH, DAY, WEEK, "ZERODHA", null, PlanInstrument.NONE);
 
 		assertThat(state.capital()).isEqualByComparingTo("910000"); // only the Zerodha plan's ₹10,000 added back
 		assertThat(state.openPositions()).isEqualTo(1);
@@ -68,8 +69,8 @@ class AccountStateServiceTest {
 		TradePlan zerodhaToday = closed("ZERODHA", "NSE:INFY", DAY.plusSeconds(1200), "-100");
 
 		List<TradePlan> recent = List.of(lastWeek, monday, paperToday, zerodhaToday);
-		AccountState all = AccountStateService.of(recent, CASH, DAY, WEEK, null, null, "NSE:INFY");
-		AccountState paperOnly = AccountStateService.of(recent, CASH, DAY, WEEK, null, "PAPER", "NSE:INFY");
+		AccountState all = AccountStateService.of(recent, CASH, DAY, WEEK, null, null, new PlanInstrument("NSE:INFY", null, null));
+		AccountState paperOnly = AccountStateService.of(recent, CASH, DAY, WEEK, null, "PAPER", new PlanInstrument("NSE:INFY", null, null));
 
 		assertThat(all.realizedToday()).isEqualByComparingTo("-300");
 		assertThat(paperOnly.realizedToday()).isEqualByComparingTo("-200");
@@ -86,12 +87,133 @@ class AccountStateServiceTest {
 		TradePlan rejected = TradePlan.decided(7, request("PAPER", "NSE:INFY"),
 				new Decision(false, 100, new BigDecimal("100"), new BigDecimal("200"), List.of()), DAY.plusSeconds(1300));
 
-		AccountState state = AccountStateService.of(List.of(loss, win, rejected), CASH, DAY, WEEK, null, null, "NSE:TCS");
+		AccountState state = AccountStateService.of(List.of(loss, win, rejected), CASH, DAY, WEEK, null, null, new PlanInstrument("NSE:TCS", null, null));
 
 		assertThat(state.lossStreakToday()).isZero();
 		assertThat(state.lastLossAt()).isEqualTo(DAY.plusSeconds(600));
 		assertThat(state.entriesToday()).isEqualTo(2);
 		assertThat(state.lastExitOfInstrument()).isNull();
+	}
+
+	// ---------------------------------------------------------------- options
+
+	private static final InstrumentSnapshot CALL_31 = option("CE", "2026-12-31", "24100");
+
+	@Test
+	void premiumCountsTodaysOptionsBoughtFilledOrStillWaiting() {
+		TradePlan filled = optionPlan(Side.LONG, CALL_31, DAY.plusSeconds(60));
+		filled.entryFilled(new BigDecimal("90"), DAY.plusSeconds(70)); // filled below its ₹100
+		TradePlan waiting = optionPlan(Side.LONG, CALL_31, DAY.plusSeconds(120));
+		TradePlan yesterday = optionPlan(Side.LONG, CALL_31, DAY.minusSeconds(60));
+		yesterday.entryFilled(new BigDecimal("100"), DAY.minusSeconds(50));
+		TradePlan sold = optionPlan(Side.SHORT, CALL_31, DAY.plusSeconds(180));
+		TradePlan shares = plan("PAPER", "NSE:INFY", DAY.plusSeconds(240));
+
+		assertThat(use(List.of(filled, waiting, yesterday, sold, shares), null).premiumToday())
+				.isEqualByComparingTo("19000"); // 100 x ₹90 and 100 x ₹100
+	}
+
+	@Test
+	void anOptionHeldCoversASaleOfTheSameTypeExpiringNoLater() {
+		TradePlan held = optionPlan(Side.LONG, CALL_31, DAY);
+		held.entryFilled(new BigDecimal("100"), DAY.plusSeconds(10));
+
+		assertThat(use(List.of(held), option("CE", "2026-12-31", "24300")).cover()).isEqualByComparingTo("100");
+		assertThat(use(List.of(held), option("CE", "2026-12-24", "24300")).cover()).isEqualByComparingTo("100");
+		assertThat(use(List.of(held), option("CE", "2027-01-07", "24300")).cover()).as("outlives the cover")
+				.isEqualByComparingTo("0");
+		assertThat(use(List.of(held), option("PE", "2026-12-31", "24000")).cover()).as("a call covers no put")
+				.isEqualByComparingTo("0");
+		assertThat(use(List.of(held), null).cover()).as("no option in the plan").isNull();
+	}
+
+	@Test
+	void anOptionAlreadySoldUsesUpTheCover() {
+		TradePlan held = optionPlan(Side.LONG, CALL_31, DAY);
+		held.entryFilled(new BigDecimal("100"), DAY.plusSeconds(10));
+		TradePlan sold = optionPlan(Side.SHORT, option("CE", "2026-12-31", "24300"), DAY.plusSeconds(20));
+
+		assertThat(use(List.of(held, sold), CALL_31).cover()).isEqualByComparingTo("0");
+	}
+
+	// ---------------------------------------------------------------- strategies
+
+	@Test
+	void theLegsOfAStrategyAreOneTradeForTheLimitsThatCountTrades() {
+		TradePlan bought = leg(1, Side.LONG, DAY.plusSeconds(60));
+		TradePlan sold = leg(1, Side.SHORT, DAY.plusSeconds(60));
+		TradePlan alone = plan("PAPER", "NSE:INFY", DAY.plusSeconds(90));
+
+		AccountState state = AccountStateService.of(List.of(bought, sold, alone), CASH, DAY, WEEK, "PAPER", null,
+				PlanInstrument.NONE);
+
+		assertThat(state.openPositions()).isEqualTo(2);
+		assertThat(state.entriesToday()).isEqualTo(2);
+		assertThat(state.capital().subtract(state.cash())).isEqualByComparingTo("30000"); // every leg's margin counts
+	}
+
+	@Test
+	void aStrategyWinsOrLosesAsAWholeOnceItsLastLegIsClosed() {
+		TradePlan won = closedLeg(1, "104", DAY.plusSeconds(100));
+		TradePlan lost = closedLeg(1, "98", DAY.plusSeconds(110));
+		assertThat(streak(List.of(won, lost))).as("+400 and -200: a win").isZero();
+
+		TradePlan stillOpen = leg(2, Side.LONG, DAY.plusSeconds(120));
+		stillOpen.entryFilled(new BigDecimal("100"), DAY.plusSeconds(121));
+		TradePlan lostFirst = closedLeg(2, "98", DAY.plusSeconds(130));
+		assertThat(streak(List.of(stillOpen, lostFirst))).as("not over yet").isZero();
+
+		stillOpen.close(new BigDecimal("99"), ExitReason.MANUAL, DAY.plusSeconds(140));
+		assertThat(streak(List.of(stillOpen, lostFirst))).as("one loss, not two").isEqualTo(1);
+	}
+
+	@Test
+	void theLegsOfAStrategyCoverNothingSoldBesideIt() {
+		TradePlan bought = leg(1, Side.LONG, DAY);
+		bought.entryFilled(new BigDecimal("100"), DAY.plusSeconds(10));
+
+		assertThat(use(List.of(bought), option("CE", "2026-12-31", "24300")).cover()).isEqualByComparingTo("0");
+	}
+
+	private static int streak(List<TradePlan> recent) {
+		return AccountStateService.of(recent, CASH, DAY, WEEK, "PAPER", null, PlanInstrument.NONE).lossStreakToday();
+	}
+
+	/** As a strategy's legs are entered: with a limit, no stop and no target of its own. */
+	private static TradePlan leg(long strategyId, Side side, Instant at) {
+		TradePlan plan = TradePlan.decided(7, new PlanRequest("PAPER", "NFO:NIFTY24100CE", side, EntryType.LIMIT,
+				new BigDecimal("100"), null, null, 100), new Decision(true, 100, new BigDecimal("100"), new BigDecimal("200"),
+						List.of(), BigDecimal.ONE, null, new BigDecimal("10000"), null), at);
+		plan.keep(new PlanFacts(null, null, CALL_31, null, null));
+		plan.partOf(strategyId);
+		return plan;
+	}
+
+	private static TradePlan closedLeg(long strategyId, String exit, Instant closedAt) {
+		TradePlan plan = leg(strategyId, Side.LONG, closedAt.minusSeconds(50));
+		plan.entryFilled(new BigDecimal("100"), closedAt.minusSeconds(40));
+		plan.close(new BigDecimal(exit), ExitReason.MANUAL, closedAt);
+		return plan;
+	}
+
+	private static OptionUse use(List<TradePlan> recent, InstrumentSnapshot contract) {
+		return AccountStateService.of(recent, CASH, DAY, WEEK, "PAPER", null, new PlanInstrument(null, contract, null)).options();
+	}
+
+	private static InstrumentSnapshot option(String type, String expiry, String strike) {
+		return new InstrumentSnapshot("ZERODHA", DAY, "NIFTY", type, java.time.LocalDate.parse(expiry),
+				new BigDecimal(strike), 75, SettlementType.CASH, "NSE:NIFTY 50");
+	}
+
+	/** An accepted plan of 100 units of {@code contract} at ₹100. */
+	private static TradePlan optionPlan(Side side, InstrumentSnapshot contract, Instant at) {
+		TradePlan plan = TradePlan.decided(7, new PlanRequest("PAPER", "NFO:NIFTY" + contract.strike() + contract.instrumentType(),
+				side, EntryType.MARKET, null, new BigDecimal(side == Side.LONG ? "98" : "102"),
+				new BigDecimal(side == Side.LONG ? "104" : "96"), 100),
+				new Decision(true, 100, new BigDecimal("100"), new BigDecimal("200"), List.of(), BigDecimal.ONE, null,
+						new BigDecimal("10000"), null), at);
+		plan.keep(new PlanFacts(null, null, contract, null, null));
+		return plan;
 	}
 
 	// ---------------------------------------------------------------- helpers

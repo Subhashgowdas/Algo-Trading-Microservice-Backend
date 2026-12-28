@@ -21,7 +21,7 @@ public interface InstrumentCatalog {
 	/** The list as loaded, without loading. */
 	Optional<InstrumentList> loaded();
 
-	/** @throws com.algotrade.marketdata.kite.MarketDataException NOT_FOUND when the list has no {@code name} */
+	/** @throws com.algotrade.marketdata.broker.MarketDataException NOT_FOUND when the list has no {@code name} */
 	Instrument require(long userId, String name);
 
 	Optional<Instrument> byToken(long token);

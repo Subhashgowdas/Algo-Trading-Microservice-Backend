@@ -1,8 +1,9 @@
 package com.algotrade.marketdata.api;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -13,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -21,7 +23,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.algotrade.marketdata.kite.MarketDataException;
+import com.algotrade.marketdata.broker.MarketDataException;
+import com.algotrade.marketdata.feed.BrokerFeeds;
+import com.algotrade.marketdata.feed.TestFeeds;
 import com.algotrade.marketdata.options.ExpirySettlements;
 import com.algotrade.marketdata.options.ExpirySettlements.Close;
 import com.algotrade.marketdata.security.MarketDataSecurityConfig;
@@ -42,7 +46,13 @@ class InternalSettlementsControllerTest {
 	static final LocalDate DAY = LocalDate.parse("2026-12-29");
 
 	@Autowired private MockMvc mockMvc;
-	@MockitoBean private ExpirySettlements settlements;
+	@MockitoBean private BrokerFeeds feeds;
+	final ExpirySettlements settlements = mock(ExpirySettlements.class);
+
+	@BeforeEach
+	void setUp() {
+		TestFeeds.answer(feeds, TestFeeds.zerodha().settlements(settlements).feed());
+	}
 
 	@Test
 	void theServiceKeyIsRequired() throws Exception {

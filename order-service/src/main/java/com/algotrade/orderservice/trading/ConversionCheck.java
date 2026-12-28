@@ -38,6 +38,10 @@ class ConversionCheck {
 			return new TradingException(TradingError.NOT_OPEN, "Only an open position can be converted; this one is "
 					+ plan.getStatus() + ".");
 		}
+		if (plan.isLeg()) {
+			return new TradingException(TradingError.STRATEGY_LEG, plan.getInstrument() + " is a leg of a strategy: its"
+					+ " product changes only with the others.");
+		}
 		if (to == plan.getProduct()) {
 			return new TradingException(TradingError.SAME_PRODUCT, "The position is " + to + " already.");
 		}

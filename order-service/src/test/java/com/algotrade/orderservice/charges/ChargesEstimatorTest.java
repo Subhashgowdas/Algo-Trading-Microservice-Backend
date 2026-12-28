@@ -2,6 +2,7 @@ package com.algotrade.orderservice.charges;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -49,6 +50,7 @@ class ChargesEstimatorTest {
 		table.addAll(Rates.intraday());
 		table.addAll(Rates.delivery());
 		table.addAll(Rates.options());
+		table.addAll(Rates.mtf());
 		table.add(Rates.rate(Segment.OPT_EXERCISE, "*", ChargeRate.Component.STT, ChargeRate.Side.BUY, "0.15", "0", null,
 				false, Rates.FROM));
 		table.add(Rates.rate(Segment.COM_FUT, "*", ChargeRate.Component.BROKERAGE, ChargeRate.Side.BOTH, "0.03", "0", "20",
@@ -56,18 +58,18 @@ class ChargesEstimatorTest {
 		table.add(Rates.rate(Segment.COM_FUT, "*", ChargeRate.Component.STT, ChargeRate.Side.SELL, "0.01", "0", null,
 				false, Rates.FROM));
 		when(rates.findAll()).thenAnswer(call -> List.copyOf(table));
-		when(contracts.contract(anyString(), anyString())).thenReturn(Contract.PLAIN);
+		when(contracts.contract(anyLong(), anyString(), anyString())).thenReturn(Contract.PLAIN);
 		when(instruments.find(eq("ZERODHA"), eq("NFO"), anyString())).thenAnswer(call -> {
 			String symbol = call.getArgument(2);
 			return Optional.of(new InstrumentView("NFO:" + symbol, "NFO", symbol, "NIFTY", symbol.substring(symbol.length() - 2),
 					"NFO-OPT", null, new BigDecimal("24100"), new BigDecimal("0.05"), 75));
 		});
-		estimator = new ChargesEstimator(book, brokers, contracts, instruments, clock);
+		estimator = new ChargesEstimator(book, new MtfRates(book), brokers, contracts, instruments, clock);
 	}
 
 	private Estimate estimate(String broker, String instrument, Product product, OrderSide side, int qty, String entry,
 			String exit, boolean sameDay) {
-		return estimator.estimate(new Request(broker, instrument, product, side, qty, new BigDecimal(entry),
+		return estimator.estimate(1, new Request(broker, instrument, product, side, qty, new BigDecimal(entry),
 				exit == null ? null : new BigDecimal(exit), sameDay));
 	}
 
@@ -141,6 +143,23 @@ class ChargesEstimatorTest {
 	}
 
 	@Test
+	void sharesHeldWithMtfAddTheirInterestAndPledging() {
+		// 10 at ₹1,500 = ₹15,000, of which ₹5,000 is the trader's own: 0.04% of ₹10,000 is ₹4 a day
+		Estimate e = estimator.estimate(1, new Request("ZERODHA", "NSE:INFY", Product.MTF, OrderSide.BUY, 10,
+				new BigDecimal("1500"), new BigDecimal("1550"), false, null, 5, new BigDecimal("5000")));
+		Estimate delivery = estimate("ZERODHA", "NSE:INFY", Product.MTF, OrderSide.BUY, 10, "1500", "1550", false);
+
+		assertThat(e.segment()).isEqualTo(Segment.EQ_MTF);
+		assertThat(e.entry().brokerage()).isEqualByComparingTo("20"); // 0.3% is ₹45: capped
+		assertThat(e.holding().borrowed()).isEqualByComparingTo("10000");
+		assertThat(e.holding().interest()).isEqualByComparingTo("20.00");
+		assertThat(e.holding().pledge()).isEqualByComparingTo("35.40"); // ₹15 + GST, there and back
+		assertThat(e.total()).isEqualByComparingTo(e.entry().total().add(e.exit().total()).add(new BigDecimal("55.40")));
+		assertThat(e.netPnl()).isEqualByComparingTo(e.grossPnl().subtract(e.total()));
+		assertThat(delivery.holding().interest()).isEqualByComparingTo("0"); // the days were not said
+	}
+
+	@Test
 	void misIsIntradayAndPaperUsesItsFeedRates() {
 		Estimate e = estimate("paper", "NSE:INFY", Product.MIS, OrderSide.BUY, 10, "1500", "1510", false);
 
@@ -148,12 +167,12 @@ class ChargesEstimatorTest {
 		assertThat(e.ratesBroker()).isEqualTo("ZERODHA");
 		assertThat(e.segment()).isEqualTo(Segment.EQ_INTRADAY);
 		assertThat(e.sameDay()).isTrue();
-		assertThat(e.notes()).anyMatch(n -> n.contains("Paper is charged with ZERODHA"));
+		assertThat(e.notes()).anyMatch(n -> n.contains("Paper is charged with Zerodha"));
 	}
 
 	private Estimate expiry(OrderSide side, String instrument, String entry, String settle) {
-		return estimator.estimate(new Request("ZERODHA", instrument, null, side, 75, new BigDecimal(entry), null, false,
-				new BigDecimal(settle)));
+		return estimator.estimate(1, new Request("ZERODHA", instrument, null, side, 75, new BigDecimal(entry), null, false,
+				new BigDecimal(settle), null, null));
 	}
 
 	@Test
@@ -189,7 +208,7 @@ class ChargesEstimatorTest {
 
 	@Test
 	void commodityValuesCountTheMultiplier() {
-		when(contracts.contract("ZERODHA", "MCX:CRUDEOIL26JANFUT"))
+		when(contracts.contract(1, "ZERODHA", "MCX:CRUDEOIL26JANFUT"))
 				.thenReturn(new Contract(new BigDecimal("100"), 10, "CRUDEOIL on MCX", null));
 		Estimate e = estimate("ZERODHA", "MCX:CRUDEOIL26JANFUT", null, OrderSide.BUY, 12, "6000", "6010", false);
 
@@ -200,7 +219,7 @@ class ChargesEstimatorTest {
 		assertThat(e.grossPnl()).isEqualByComparingTo("12000.00");
 		assertThat(e.notes()).anyMatch(n -> n.contains("100 units")).anyMatch(n -> n.contains("freeze limit of 10"));
 
-		when(contracts.contract("ZERODHA", "MCX:GOLDM26FEBFUT"))
+		when(contracts.contract(1, "ZERODHA", "MCX:GOLDM26FEBFUT"))
 				.thenReturn(new Contract(null, null, null, "No contract multiplier for GOLDM on MCX."));
 		assertThatThrownBy(() -> estimate("ZERODHA", "MCX:GOLDM26FEBFUT", null, OrderSide.BUY, 1, "70000", null, false))
 				.hasFieldOrPropertyWithValue("code", "NO_MULTIPLIER");
@@ -208,8 +227,8 @@ class ChargesEstimatorTest {
 
 	@Test
 	void refusesWhatItCannotPrice() {
-		assertThatThrownBy(() -> estimator.estimate(new Request("ZERODHA", "NSE:INFY", null, OrderSide.BUY, 1,
-				BigDecimal.TEN, null, false, new BigDecimal("1500")))).hasFieldOrPropertyWithValue("code", "INVALID_REQUEST");
+		assertThatThrownBy(() -> estimator.estimate(1, new Request("ZERODHA", "NSE:INFY", null, OrderSide.BUY, 1,
+				BigDecimal.TEN, null, false, new BigDecimal("1500"), null, null))).hasFieldOrPropertyWithValue("code", "INVALID_REQUEST");
 		assertThatThrownBy(() -> estimate("ZERODHA", "NFO:NIFTY26DECFUT", null, OrderSide.BUY, 75, "24000", null, false))
 				.isInstanceOf(TradingException.class).hasFieldOrPropertyWithValue("code", "NO_CHARGE_RATES");
 		assertThatThrownBy(() -> estimate("ZERODHA", "NFO:NIFTY26D3124100CE", Product.CNC, OrderSide.BUY, 75, "100",
@@ -220,7 +239,7 @@ class ChargesEstimatorTest {
 				.hasFieldOrPropertyWithValue("code", "INVALID_REQUEST");
 		assertThatThrownBy(() -> estimate("ZERODHA", "NSE:INFY", null, OrderSide.BUY, 1, "0", null, false))
 				.hasFieldOrPropertyWithValue("code", "INVALID_REQUEST");
-		estimator = new ChargesEstimator(book, TestBrokers.registry(TestBrokers.paper(null)), contracts, instruments, clock);
+		estimator = new ChargesEstimator(book, new MtfRates(book), TestBrokers.registry(TestBrokers.paper(null)), contracts, instruments, clock);
 		assertThatThrownBy(() -> estimate("PAPER", "NSE:INFY", null, OrderSide.BUY, 1, "100", null, false))
 				.hasFieldOrPropertyWithValue("code", "NO_CHARGE_RATES");
 	}

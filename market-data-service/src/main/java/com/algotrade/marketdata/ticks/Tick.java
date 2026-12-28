@@ -5,12 +5,12 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * The latest market state of one instrument, from the Kite ticker or the quote API. Fields a mode
+ * The latest market state of one instrument, from the broker's live stream or its quote API. Fields a mode
  * does not carry are null (see {@link Mode}).
  *
- * @param close       the previous day's close (Kite's "close" during the day)
- * @param bids        best five buy levels, best first (FULL only)
- * @param asks        best five sell levels, best first (FULL only)
+ * @param close       the previous day's close (what brokers call "close" during the day)
+ * @param bids        the best buy levels, best first: five in FULL, only the first in QUOTE where the broker has it
+ * @param asks        the best sell levels, best first, likewise
  * @param source      STREAM (ticker) or REST (quote API)
  * @param receivedAt  when this service got it
  */
@@ -24,6 +24,18 @@ public record Tick(long token, BigDecimal lastPrice, Long lastQuantity, BigDecim
 
 	/** One depth level. */
 	public record Depth(BigDecimal price, long quantity, int orders) {}
+
+	/** An order book and nothing else, from the broker's own stream of them. */
+	public static Tick depth(long token, List<Depth> bids, List<Depth> asks, Instant receivedAt) {
+		return new Tick(token, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, bids, asks,
+				Mode.FULL, STREAM, receivedAt);
+	}
+
+	/** This tick with another order book. */
+	public Tick withDepth(List<Depth> bids, List<Depth> asks) {
+		return new Tick(token, lastPrice, lastQuantity, averagePrice, volume, buyQuantity, sellQuantity, open, high, low, close,
+				lastTradeTime, oi, oiDayHigh, oiDayLow, exchangeTime, bids, asks, mode, source, receivedAt);
+	}
 
 	/** This tick's fields over {@code older}'s: a lighter mode does not erase what a fuller one gave. */
 	public Tick over(Tick older) {

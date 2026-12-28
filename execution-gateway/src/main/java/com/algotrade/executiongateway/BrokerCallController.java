@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -24,8 +25,6 @@ import com.algotrade.security.internal.InternalHeaders;
 import com.algotrade.security.internal.InternalHeaders.BrokerCall;
 import com.algotrade.security.web.ProblemDetails;
 
-import jakarta.servlet.http.HttpServletRequest;
-
 /**
  * {@code /internal/v1/brokers/{broker}/...}: the rest of the path, the query and the body are the
  * broker's own call, made for the user in {@value InternalHeaders#USER_ID}. Every answer says in
@@ -44,7 +43,8 @@ class BrokerCallController {
 	}
 
 	@RequestMapping(path = PREFIX + "{broker}/**",
-			method = { RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.DELETE })
+			method = { RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH,
+					RequestMethod.DELETE })
 	ResponseEntity<byte[]> call(@PathVariable String broker, @RequestHeader(InternalHeaders.USER_ID) long userId,
 			HttpServletRequest request) throws IOException {
 		BrokerLink link = links.get(broker);

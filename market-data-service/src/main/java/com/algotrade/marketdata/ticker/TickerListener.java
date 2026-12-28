@@ -4,45 +4,39 @@ import java.io.ByteArrayOutputStream;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.time.Clock;
-import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.ticks.Tick;
-import com.algotrade.marketdata.ticks.TickParser;
+import com.algotrade.marketdata.port.TickerChannel;
+import com.algotrade.marketdata.port.TickerChannel.Message;
 
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
-
-/**
- * One user's Kite ticker socket. Binary messages are ticks (or a 1-byte heartbeat) and may come in
- * pieces; text messages are JSON: errors and notices are logged, order updates ignored (order-service
- * has its own socket for those).
- */
+/** Puts one socket's messages together (they may come in pieces) and has the broker's {@link TickerChannel} read them. */
 class TickerListener implements WebSocket.Listener {
 
 	private static final Logger log = LoggerFactory.getLogger(TickerListener.class);
-	/** 3000 instruments in FULL mode is about 560 KB; more is a fault. */
-	private static final int MAX_MESSAGE = 1 << 20;
+	/** 3000 instruments of Kite in FULL mode are about 560 KB; more than this is a fault. */
+	private static final int MAX_BINARY = 1 << 20;
+	private static final int MAX_TEXT = 64 * 1024;
 
-	private final long userId;
-	private final Consumer<List<Tick>> onTicks;
+	private final String of;
+	private final TickerChannel channel;
+	private final Consumer<Message> onMessage;
 	private final Runnable onAlive;
 	private final Consumer<String> onClosed;
 	private final Clock clock;
-	private final JsonMapper json = JsonMapper.builder().build();
 	private final ByteArrayOutputStream binary = new ByteArrayOutputStream();
 	private final StringBuilder text = new StringBuilder();
 	private boolean tooLong;
 
-	TickerListener(long userId, Consumer<List<Tick>> onTicks, Runnable onAlive, Consumer<String> onClosed, Clock clock) {
-		this.userId = userId;
-		this.onTicks = onTicks;
+	/** @param of whose socket, for the log */
+	TickerListener(String of, TickerChannel channel, Consumer<Message> onMessage, Runnable onAlive, Consumer<String> onClosed,
+			Clock clock) {
+		this.of = of;
+		this.channel = channel;
+		this.onMessage = onMessage;
 		this.onAlive = onAlive;
 		this.onClosed = onClosed;
 		this.clock = clock;
@@ -57,7 +51,7 @@ class TickerListener implements WebSocket.Listener {
 	@Override
 	public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
 		onAlive.run();
-		if (binary.size() + data.remaining() > MAX_MESSAGE) {
+		if (binary.size() + data.remaining() > MAX_BINARY) {
 			tooLong = true;
 		} else if (!tooLong) {
 			byte[] bytes = new byte[data.remaining()];
@@ -66,12 +60,9 @@ class TickerListener implements WebSocket.Listener {
 		}
 		if (last) {
 			if (tooLong) {
-				log.warn("Kite ticker for user {}: a message over {} bytes was dropped", userId, MAX_MESSAGE);
-			} else if (binary.size() > 1) {
-				List<Tick> ticks = TickParser.parse(ByteBuffer.wrap(binary.toByteArray()), clock.instant());
-				if (!ticks.isEmpty()) {
-					onTicks.accept(ticks);
-				}
+				log.warn("{}: a message over {} bytes was dropped", of, MAX_BINARY);
+			} else {
+				hear(() -> channel.read(ByteBuffer.wrap(binary.toByteArray()), clock.instant()));
 			}
 			binary.reset();
 			tooLong = false;
@@ -83,12 +74,13 @@ class TickerListener implements WebSocket.Listener {
 	@Override
 	public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
 		onAlive.run();
-		if (text.length() + data.length() <= 64 * 1024) {
+		if (text.length() + data.length() <= MAX_TEXT) {
 			text.append(data);
 		}
 		if (last) {
-			handle(text.toString());
+			String whole = text.toString();
 			text.setLength(0);
+			hear(() -> channel.read(whole));
 		}
 		webSocket.request(1);
 		return null;
@@ -97,13 +89,18 @@ class TickerListener implements WebSocket.Listener {
 	@Override
 	public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
 		onAlive.run();
-		webSocket.request(1);
 		return WebSocket.Listener.super.onPing(webSocket, message);
 	}
 
 	@Override
+	public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
+		onAlive.run();
+		return WebSocket.Listener.super.onPong(webSocket, message);
+	}
+
+	@Override
 	public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-		onClosed.accept("closed by Kite (" + statusCode + (reason == null || reason.isBlank() ? "" : " " + reason) + ")");
+		onClosed.accept("was closed by the broker (" + statusCode + (reason == null || reason.isBlank() ? "" : " " + reason) + ")");
 		return null;
 	}
 
@@ -112,16 +109,12 @@ class TickerListener implements WebSocket.Listener {
 		onClosed.accept("failed: " + error.getClass().getSimpleName());
 	}
 
-	private void handle(String message) {
-		JsonNode root;
+	/** One message that cannot be read never stops the ones after it. */
+	private void hear(java.util.function.Supplier<Message> read) {
 		try {
-			root = json.readTree(message);
-		} catch (JacksonException e) {
-			return;
-		}
-		String type = KiteHttp.text(root.path("type"));
-		if ("error".equals(type) || "message".equals(type)) {
-			log.warn("Kite ticker for user {} says: {}", userId, KiteHttp.text(root.path("data")));
+			onMessage.accept(read.get());
+		} catch (RuntimeException e) {
+			log.warn("{}: a message could not be read", of, e);
 		}
 	}
 }

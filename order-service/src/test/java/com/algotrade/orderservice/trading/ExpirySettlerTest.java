@@ -120,7 +120,7 @@ class ExpirySettlerTest {
 						new BigDecimal("750"), List.of()), Instant.parse("2026-12-26T05:00:00Z"));
 		ReflectionTestUtils.setField(plan, "id", id);
 		plan.entryFilled(new BigDecimal("100"), Instant.parse("2026-12-26T05:00:01Z"));
-		plan.snapshot(snapshot);
+		plan.keep(new PlanFacts(null, null, snapshot, null, null));
 		plans.add(plan);
 		return plan;
 	}
@@ -229,7 +229,7 @@ class ExpirySettlerTest {
 				EntryType.LIMIT, new BigDecimal("95"), new BigDecimal("90"), new BigDecimal("110"), 75),
 				new Decision(true, 75, new BigDecimal("95"), new BigDecimal("375"), List.of()), clock.instant());
 		ReflectionTestUtils.setField(waiting, "id", 3L);
-		waiting.snapshot(CALL);
+		waiting.keep(new PlanFacts(null, null, CALL, null, null));
 		plans.add(waiting);
 		job.tick();
 		verify(manager, never()).expireWaiting(anyLong(), anyLong());

@@ -1,8 +1,8 @@
 package com.algotrade.authservice.service.signin;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.function.Supplier;
 
 import org.springframework.stereotype.Service;
 
@@ -97,39 +97,44 @@ public class SignInService {
 
 	/** Step two: a code from the authenticator app, or a backup code. */
 	public SignedIn verify(String token, Method method, String code, boolean trustBrowser, ClientInfo client) {
-		Challenge challenge = open(token, Purpose.VERIFY);
-		User user = users.findById(challenge.userId()).orElseThrow(ChallengeExpiredException::new);
-		guardRun(token, () -> twoFactor.verify(user.getId(), method, code));
+		User user = userOf(open(token, Purpose.VERIFY));
+		try {
+			twoFactor.verify(user.getId(), method, code);
+		} catch (TooManyRequestsException ex) {
+			challenges.consume(token); // the password has to be entered again
+			throw ex;
+		}
 		challenges.consume(token);
 		return new SignedIn(user, trustBrowser ? trustedDevices.trust(user.getId(), client) : null);
 	}
 
-	/** Setup during sign-in: the secret and QR link to show. The same until the challenge ends. */
+	/** Setup during sign-in: the secret and QR link to show, the same as when an earlier setup was left. */
 	public Enrollment setup(String token) {
-		Challenge challenge = open(token, Purpose.SETUP);
-		User user = users.findById(challenge.userId()).orElseThrow(ChallengeExpiredException::new);
-		String pending = challenge.pendingSecret();
-		if (pending == null) {
-			pending = twoFactor.newPendingSecret(user.getId());
-			challenges.attachPendingSecret(token, challenge, pending);
-		}
-		return twoFactor.enrollment(user.getId(), pending, user.getEmail());
+		User user = settingUp(token);
+		return twoFactor.enrollment(user.getId(), user.getEmail());
 	}
 
 	/** The first code from the newly added app: two-factor is on, and the user is signed in. */
 	public SetupDone confirmSetup(String token, String code, boolean trustBrowser, ClientInfo client) {
-		Challenge challenge = open(token, Purpose.SETUP);
-		if (challenge.pendingSecret() == null) {
-			throw new ChallengeExpiredException(); // setup was never shown for this challenge
-		}
-		User user = users.findById(challenge.userId()).orElseThrow(ChallengeExpiredException::new);
-		List<String> codes = guard(token, () -> twoFactor.enable(user.getId(), challenge.pendingSecret(), code));
+		User user = settingUp(token);
+		List<String> codes = twoFactor.enable(user.getId(), code);
 		challenges.consume(token);
 		return new SetupDone(new SignedIn(user, trustBrowser ? trustedDevices.trust(user.getId(), client) : null),
 				codes);
 	}
 
+	private User settingUp(String token) {
+		User user = userOf(open(token, Purpose.SETUP));
+		if (twoFactor.isEnabled(user.getId())) {
+			throw new ChallengeExpiredException(); // finished in another tab: sign in with the code
+		}
+		return user;
+	}
+
 	private ChallengeIssued challenge(User user, Purpose purpose) {
+		if (purpose == Purpose.SETUP) {
+			twoFactor.prepareSetup(user.getId());
+		}
 		LoginChallenges.Issued issued = challenges.create(user.getId(), purpose);
 		return new ChallengeIssued(purpose, issued.token(), issued.expiresAt());
 	}
@@ -138,20 +143,13 @@ public class SignInService {
 		return challenges.find(token).filter(c -> c.purpose() == purpose).orElseThrow(ChallengeExpiredException::new);
 	}
 
-	/** Too many wrong codes end the sign-in attempt: the password has to be entered again. */
-	private <T> T guard(String token, Supplier<T> step) {
-		try {
-			return step.get();
-		} catch (TooManyRequestsException ex) {
-			challenges.consume(token);
-			throw ex;
+	/** A challenge proves the password it was issued for: one from before a password change is worth nothing. */
+	private User userOf(Challenge challenge) {
+		User user = users.findById(challenge.userId()).orElseThrow(ChallengeExpiredException::new);
+		Instant changedAt = user.getPasswordChangedAt();
+		if (changedAt != null && challenge.issuedAt().isBefore(changedAt.truncatedTo(ChronoUnit.MILLIS))) {
+			throw new ChallengeExpiredException();
 		}
-	}
-
-	private void guardRun(String token, Runnable step) {
-		guard(token, () -> {
-			step.run();
-			return null;
-		});
+		return user;
 	}
 }

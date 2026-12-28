@@ -42,11 +42,14 @@ class LoginResponses {
 	ResponseEntity<LoginResponse> of(Outcome outcome, HttpServletRequest request, HttpServletResponse response) {
 		return switch (outcome) {
 			case SignedIn signedIn -> signedIn(signedIn, null, request, response);
-			case ChallengeIssued challenge -> ResponseEntity.ok(LoginResponse.challenge(
-					challenge.purpose() == Purpose.SETUP ? LoginResponse.NEXT_TWO_FACTOR_SETUP
-							: LoginResponse.NEXT_TWO_FACTOR,
-					challenge.token(), challenge.expiresAt()));
+			case ChallengeIssued challenge -> ResponseEntity.ok(challenge(challenge));
 		};
+	}
+
+	/** The step that is left before a session. */
+	static LoginResponse challenge(ChallengeIssued challenge) {
+		return LoginResponse.challenge(challenge.purpose() == Purpose.SETUP ? LoginResponse.NEXT_TWO_FACTOR_SETUP
+				: LoginResponse.NEXT_TWO_FACTOR, challenge.token(), challenge.expiresAt());
 	}
 
 	/** Starts the session: access token in the body, refresh token in the HttpOnly cookie. */

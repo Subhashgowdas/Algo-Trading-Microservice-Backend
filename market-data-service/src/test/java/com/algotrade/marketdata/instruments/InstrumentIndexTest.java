@@ -22,10 +22,15 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
+import com.algotrade.marketdata.broker.BrokerAccess;
+import com.algotrade.marketdata.broker.BrokerHttp;
+import com.algotrade.marketdata.broker.MarketDataException;
 import com.algotrade.marketdata.config.MarketDataProperties;
-import com.algotrade.marketdata.kite.KiteAccess;
+import com.algotrade.marketdata.kite.InstrumentCsv;
+import com.algotrade.marketdata.kite.KiteFeed;
 import com.algotrade.marketdata.kite.KiteHttp;
-import com.algotrade.marketdata.kite.MarketDataException;
+import com.algotrade.marketdata.kite.KiteInstruments;
+import com.algotrade.marketdata.port.InstrumentSource;
 import com.algotrade.security.brokersession.BrokerSession;
 
 /** Kite's instrument list: parsed, indexed for the option chain, and loaded once a day. */
@@ -35,7 +40,7 @@ class InstrumentIndexTest {
 
 	@Test
 	void theListKeepsIndicesStocksFuturesAndOptionsAndSkipsWhatItCannotRead() throws Exception {
-		InstrumentCsv.Parsed parsed = InstrumentCsv.parse(new StringReader(Csv.TEXT));
+		InstrumentSource.Rows parsed = InstrumentCsv.parse(new StringReader(Csv.TEXT));
 		assertThat(parsed.skipped()).isEqualTo(1);
 		InstrumentList s = Csv.snapshot();
 		Instrument nifty = s.byName().get("NSE:NIFTY 50");
@@ -72,6 +77,22 @@ class InstrumentIndexTest {
 	}
 
 	@Test
+	void aCommodityGoesByItsOwnNameAndStandsForTheContractNextToExpire() {
+		String rows = Csv.TEXT + "30000009,9,CRUDEOIL27FEBFUT,CRUDEOIL,0,2027-02-18,0,1,100,FUT,MCX-FUT,MCX\n";
+		InstrumentIndex index = index(loader(rows), at("2027-01-19T10:00:00"));
+		Instrument crude = index.require(1, "mcx:crudeoil");
+		assertThat(crude.isCommodity()).isTrue();
+		assertThat(crude.contract()).as("until the evening it expires").isEqualTo("MCX:CRUDEOIL27JANFUT");
+		assertThat(crude.token()).isEqualTo(30000001L);
+		assertThat(crude.expiry()).isNull();
+		assertThat(index.byToken(30000001L)).as("the number stays the contract's").map(Instrument::isFuture).contains(true);
+		assertThat(index.listed("NFO:NIFTY")).as("an index has its own instrument").isEmpty();
+
+		InstrumentIndex nextDay = index(loader(rows), at("2027-01-20T10:00:00"));
+		assertThat(nextDay.require(1, "MCX:CRUDEOIL").contract()).isEqualTo("MCX:CRUDEOIL27FEBFUT");
+	}
+
+	@Test
 	void theListIsLoadedOnceADayAfterItIsOut() {
 		KiteHttp http = loader(Csv.TEXT);
 		AtomicReference<Instant> now = new AtomicReference<>(at("2026-12-23T07:00:00"));
@@ -96,7 +117,7 @@ class InstrumentIndexTest {
 		InstrumentIndex index = index(http, new MovingClock(now));
 		index.ensure(1);
 		KiteHttp broken = loader(Csv.HEADER + "\n");
-		InstrumentIndex second = new InstrumentIndex(access(), broken, settings(), new MovingClock(now));
+		InstrumentIndex second = new InstrumentIndex(access(), source(broken), settings(), new MovingClock(now));
 		assertThatThrownBy(() -> second.ensure(1)).isInstanceOf(MarketDataException.class)
 				.hasMessageContaining("looks broken");
 		assertThat(index.ensure(1).count()).isEqualTo(21);
@@ -105,21 +126,25 @@ class InstrumentIndexTest {
 	// ---------------------------------------------------------------- helpers
 
 	static InstrumentIndex index(KiteHttp http, Clock clock) {
-		return new InstrumentIndex(access(), http, settings(), clock);
+		return new InstrumentIndex(access(), source(http), settings(), clock);
 	}
 
 	static MarketDataProperties.Instruments settings() {
 		return new MarketDataProperties.Instruments(LocalTime.of(8, 30), 5, Duration.ofMinutes(5));
 	}
 
-	static KiteAccess access() {
-		return new KiteAccess(true, userId -> Optional.of(new BrokerSession("key", "token")));
+	static BrokerAccess access() {
+		return new BrokerAccess(KiteFeed.BROKER, true, userId -> Optional.of(new BrokerSession("key", "token")));
+	}
+
+	static KiteInstruments source(KiteHttp http) {
+		return new KiteInstruments(access(), http);
 	}
 
 	static KiteHttp loader(String csv) {
 		KiteHttp http = mock(KiteHttp.class);
 		doAnswer(inv -> {
-			KiteHttp.BodyReader reader = inv.getArgument(1);
+			BrokerHttp.BodyReader reader = inv.getArgument(1);
 			reader.read(new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8)));
 			return null;
 		}).when(http).instruments(any(), any());

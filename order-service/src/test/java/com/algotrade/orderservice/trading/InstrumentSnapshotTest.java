@@ -19,7 +19,8 @@ class InstrumentSnapshotTest {
 
 	static InstrumentView listed(String symbol, String name, String type, String strike, String settlement, String spot) {
 		return new InstrumentView("NFO:" + symbol, "NFO", symbol, name, type, "NFO-OPT", EXPIRY,
-				strike == null ? null : new BigDecimal(strike), new BigDecimal("0.05"), 75, settlement, spot);
+				strike == null ? null : new BigDecimal(strike), new BigDecimal("0.05"), 75, settlement, spot,
+				null, null, null, null, null);
 	}
 
 	@Test

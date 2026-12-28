@@ -2,8 +2,10 @@ package com.algotrade.orderservice.instruments;
 
 import java.util.List;
 
+import com.algotrade.orderservice.instruments.InstrumentDtos.GroupView;
 import com.algotrade.orderservice.instruments.InstrumentDtos.InstrumentView;
 import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
+import com.algotrade.orderservice.instruments.InstrumentDtos.SearchRequest;
 import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
 
 /**
@@ -16,11 +18,11 @@ public interface InstrumentCatalog {
 	/** One instrument by name (null when the list does not have it), and the state of the list. */
 	record Found(InstrumentView item, ListStatus list) {}
 
-	/**
-	 * @param words in capitals, 1 to 4
-	 * @throws com.algotrade.orderservice.broker.model.BrokerDataException UNAVAILABLE when the list cannot be read
-	 */
-	SearchResult search(long userId, String brokerCode, List<String> words, String exchange, int limit);
+	/** @throws com.algotrade.orderservice.broker.model.BrokerDataException UNAVAILABLE when the list cannot be read */
+	SearchResult search(long userId, String brokerCode, SearchRequest request);
+
+	/** The ready-made lists there are now (Nifty 50, Bank Nifty, F&O stocks). */
+	List<GroupView> groups(String brokerCode);
 
 	ListStatus status(long userId, String brokerCode);
 
@@ -38,8 +40,13 @@ public interface InstrumentCatalog {
 			}
 
 			@Override
-			public SearchResult search(long userId, String brokerCode, List<String> words, String exchange, int limit) {
+			public SearchResult search(long userId, String brokerCode, SearchRequest request) {
 				return new SearchResult(List.of(), status(brokerCode));
+			}
+
+			@Override
+			public List<GroupView> groups(String brokerCode) {
+				return List.of();
 			}
 
 			@Override

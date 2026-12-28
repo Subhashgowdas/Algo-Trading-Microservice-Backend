@@ -5,9 +5,11 @@ import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.algotrade.orderservice.broker.model.BrokerOrderReport;
@@ -16,6 +18,7 @@ import com.algotrade.orderservice.broker.model.SendResult;
 import com.algotrade.orderservice.broker.model.Variety;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanPrices;
 
 /**
  * New prices for a waiting or open plan: each order's change is a row of its own, sent once, and the
@@ -30,8 +33,8 @@ final class OrderAmendments extends OrderPart {
 		super(tools);
 	}
 
-	void change(long userId, long planId, BigDecimal entry, BigDecimal stop, BigDecimal target, String clientKey,
-			BigDecimal lastPrice, Function<TradePlan, List<Check>> reviewer) {
+	void change(long userId, long planId, PlanPrices asked, String clientKey, BigDecimal lastPrice,
+			Function<TradePlan, List<Check>> reviewer) {
 		drive(() -> {
 			locks.lock(userId);
 			if (!changes.findByUserIdAndClientKey(userId, clientKey).isEmpty()) {
@@ -53,17 +56,12 @@ final class OrderAmendments extends OrderPart {
 				throw new TradingException(TradingError.CHANGE_IN_PROGRESS, "A change of this plan is still on its way to the"
 						+ " broker; wait for it.");
 			}
-			boolean entryChanged = entry != null && plan.getEntryType() == EntryType.LIMIT
-					&& plan.getEntryPrice().compareTo(entry) != 0;
-			boolean stopChanged = stop != null && plan.getStopPrice().compareTo(stop) != 0;
-			boolean targetChanged = target != null && plan.getTargetPrice().compareTo(target) != 0;
-			if (entry != null && plan.getStatus() == PlanStatus.OPEN) {
+			if (asked.movesEntry() && plan.getStatus() == PlanStatus.OPEN) {
 				throw new TradingException(TradingError.ENTRY_FILLED, "The entry has filled: only the stop and target can change.");
 			}
-			if (entry != null && plan.getEntryType() == EntryType.MARKET) {
-				throw new TradingException(TradingError.MARKET_ENTRY, "A market entry has no price to change.");
-			}
-			if (!entryChanged && !stopChanged && !targetChanged) {
+			hasSuchPrices(plan.getEntryType(), asked);
+			PlanPrices changed = asked.changesTo(plan.prices());
+			if (changed.isEmpty()) {
 				throw new TradingException(TradingError.NOTHING_TO_CHANGE, "These are the prices the plan already has.");
 			}
 			List<Check> failed = reviewer.apply(plan).stream().filter(c -> !c.passed()).toList();
@@ -72,49 +70,52 @@ final class OrderAmendments extends OrderPart {
 						failed.stream().map(Check::message).collect(Collectors.joining(" ")));
 			}
 			Instant now = clock.instant();
-			BigDecimal newStop = stopChanged ? stop : null;
-			BigDecimal newTarget = targetChanged ? target : null;
-			if (plan.getStatus() == PlanStatus.PENDING_ENTRY && plan.isGttEntry()) {
-				if (!entryChanged) {
-					lifecycle.changePlan(plan, null, newStop, newTarget, now);
+			if (plan.getStatus() == PlanStatus.PENDING_ENTRY) {
+				if (!changed.movesEntry()) {
+					lifecycle.changePlan(plan, changed, now); // placed with these prices when the entry fills
+				} else if (plan.isGttEntry()) {
+					protection.startGttChange(plan, protection.changeableGtt(plan, GttTrigger.Role.ENTRY), changed, lastPrice);
 				} else {
-					protection.startGttChange(plan, protection.changeableGtt(plan, GttTrigger.Role.ENTRY), entry, newStop, newTarget, lastPrice);
+					startChange(modifiable(plan, OrderRole.ENTRY), clientKey, changed.entry(), changed.trigger(), changed, now);
 				}
 				return null;
 			}
-			if (plan.getStatus() == PlanStatus.OPEN
-					&& orders.findByPlanIdAndStatusIn(planId, LIVE).stream().anyMatch(o -> o.getGttId() != null)) {
+			if (orders.findByPlanIdAndStatusIn(planId, LIVE).stream().anyMatch(o -> o.getGttId() != null)) {
 				throw new TradingException(TradingError.GTT_FIRED, "The GTT has fired and its order is at the exchange;"
 						+ " it cannot be changed now. Exit instead if needed.");
 			}
-			if (plan.getStatus() == PlanStatus.OPEN && protection.hasGttProtection(plan)) {
-				protection.startGttChange(plan, protection.changeableGtt(plan, GttTrigger.Role.PROTECT), null, newStop, newTarget, lastPrice);
-				return null;
-			}
-			if (plan.getStatus() == PlanStatus.PENDING_ENTRY) {
-				if (!entryChanged) {
-					lifecycle.changePlan(plan, null, newStop, newTarget, now); // placed with these prices when the entry fills
-				} else {
-					startChange(modifiable(plan, OrderRole.ENTRY), clientKey, entry, null, entry, newStop, newTarget, now);
-				}
+			if (protection.hasGttProtection(plan)) {
+				protection.startGttChange(plan, protection.changeableGtt(plan, GttTrigger.Role.PROTECT), changed, lastPrice);
 				return null;
 			}
 			// Both orders must be changeable before either is sent.
-			BrokerOrder stopOrder = stopChanged ? modifiable(plan, OrderRole.STOP) : null;
-			BrokerOrder targetOrder = targetChanged ? modifiable(plan, OrderRole.TARGET) : null;
+			BrokerOrder stopOrder = changed.stop() == null ? null : modifiable(plan, OrderRole.STOP);
+			BrokerOrder targetOrder = changed.target() == null ? null : modifiable(plan, OrderRole.TARGET);
 			if (stopOrder != null) {
-				startChange(stopOrder, clientKey, null, stop, null, stop, null, now);
+				startChange(stopOrder, clientKey, stopLimit(plan, stopOrder.getType(), changed.stop()), changed.stop(),
+						PlanPrices.exits(changed.stop(), null), now);
 			}
 			if (targetOrder != null) {
-				startChange(targetOrder, clientKey, target, null, null, null, target, now);
+				startChange(targetOrder, clientKey, changed.target(), null, PlanPrices.exits(null, changed.target()), now);
 			}
 			return null;
 		});
 	}
 
+	/** Refuses a new price the entry's type does not have. */
+	private static void hasSuchPrices(EntryType type, PlanPrices asked) {
+		if (asked.movesEntry() && !type.waits()) {
+			throw new TradingException(TradingError.MARKET_ENTRY, "A market entry has no price to change.");
+		}
+		if (asked.entry() != null && !type.hasLimit() || asked.trigger() != null && !type.hasTrigger()) {
+			throw new TradingException(TradingError.INVALID_CHOICES, type.hasLimit() ? "A limit entry has no trigger to change."
+					: "An SL-M entry has no limit to change, only its trigger.");
+		}
+	}
+
 	/** The live order of {@code role}, if it can be changed now. */
 	private BrokerOrder modifiable(TradePlan plan, OrderRole role) {
-		String what = role.name().toLowerCase(java.util.Locale.ROOT);
+		String what = role.name().toLowerCase(Locale.ROOT);
 		BrokerOrder order = live(plan, EnumSet.of(role)).stream().findFirst().orElse(null);
 		if (order == null || order.getStatus() != OrderStatus.OPEN || order.getBrokerOrderId() == null) {
 			throw new TradingException(TradingError.ORDER_NOT_SETTLED, "The " + what + " order is not open at the broker yet;"
@@ -137,14 +138,19 @@ final class OrderAmendments extends OrderPart {
 	}
 
 	private void startChange(BrokerOrder order, String clientKey, BigDecimal limit, BigDecimal trigger,
-			BigDecimal planEntry, BigDecimal planStop, BigDecimal planTarget, Instant now) {
-		OrderChange change = changes.save(OrderChange.of(order, clientKey, limit, trigger, planEntry, planStop,
-				planTarget, now));
+			PlanPrices planPrices, Instant now) {
+		OrderChange change = changes.save(OrderChange.of(order, clientKey, limit, trigger, planPrices, now));
 		order.changeRequested(now);
 		journal.order(order, JournalEvent.CHANGE_REQUESTED, order.getRole() + " " + order.getTag() + " to "
-				+ (limit != null ? "price " + limit : "trigger " + trigger) + ".");
+				+ named(limit, trigger) + ".");
 		long id = change.getId();
 		later(() -> sendModify(id));
+	}
+
+	/** "price 101, trigger 100": the prices an order takes, for the journal. */
+	private static String named(BigDecimal limit, BigDecimal trigger) {
+		return Stream.of(limit == null ? null : "price " + limit, trigger == null ? null : "trigger " + trigger)
+				.filter(Objects::nonNull).collect(Collectors.joining(", "));
 	}
 
 	private void sendModify(long changeId) {
@@ -222,7 +228,7 @@ final class OrderAmendments extends OrderPart {
 				if (change.shownIn(report.limitPrice(), report.triggerPrice())) {
 					changeDone(change, order); // before the fill below, so a filled entry places the new stop
 				}
-				lookups.alertPartialFill(order, report);
+				lookups.noteProgress(order, report);
 				lifecycle.apply(order, report.status(), report.fillPrice(), report.brokerStatus(), report.message());
 				if (change.getState().isSettled()) {
 					return null;
@@ -263,14 +269,13 @@ final class OrderAmendments extends OrderPart {
 		order.repriced(change.getNewLimitPrice(), change.getNewTriggerPrice(), now);
 		change.done(now);
 		journal.order(order, JournalEvent.ORDER_CHANGED, order.getRole() + " " + order.getTag() + " now at "
-				+ (change.getNewLimitPrice() != null ? "price " + change.getNewLimitPrice()
-						: "trigger " + change.getNewTriggerPrice())
+				+ named(change.getNewLimitPrice(), change.getNewTriggerPrice())
 				+ " (" + order.getModifyCount() + " of " + maxModifications(order.getBrokerCode()) + " changes).");
 		TradePlan plan = plans.findById(change.getPlanId()).orElseThrow();
 		boolean stillFor = order.getRole() == OrderRole.ENTRY ? plan.getStatus() == PlanStatus.PENDING_ENTRY
 				: plan.getStatus() == PlanStatus.OPEN;
 		if (stillFor) {
-			lifecycle.changePlan(plan, change.getPlanEntryPrice(), change.getPlanStopPrice(), change.getPlanTargetPrice(), now);
+			lifecycle.changePlan(plan, change.planPrices(), now);
 		} else if (order.getRole() == OrderRole.ENTRY && plan.getStatus() == PlanStatus.OPEN
 				&& (change.getPlanStopPrice() != null || change.getPlanTargetPrice() != null)) {
 			journal.alert(plan.getUserId(), plan.getId(), order.getId(), JournalEvent.CHANGE_AFTER_FILL, "The entry filled before"

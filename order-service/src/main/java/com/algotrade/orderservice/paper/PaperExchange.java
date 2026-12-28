@@ -65,22 +65,23 @@ public class PaperExchange implements BrokerOrders, PositionConversion {
 	}
 
 	private SendResult placeNow(OrderRequest request) {
-		PaperOrder order = transactions.execute(status -> {
+		record Placed(PaperOrder order, boolean news) {}
+		Placed placing = transactions.execute(status -> {
 			PaperOrder placed = book.save(PaperOrder.of(request, clock.instant()));
 			BigDecimal last = prices.quote(request.userId(), request.instrument()).map(q -> q.lastPrice()).orElse(null);
 			if (last == null) {
 				if (request.type() == OrderType.MARKET) {
 					placed.rejected("No price for " + request.instrument() + ".", clock.instant());
 				}
-				return placed;
+				return new Placed(placed, false);
 			}
-			placed.fillOn(last, accounts.slippagePercent(request.userId()), clock.instant());
-			return placed;
+			return new Placed(placed, placed.fillOn(last, accounts.slippagePercent(request.userId()), clock.instant()));
 		});
+		PaperOrder order = placing.order();
 		if (order.getStatus() == PaperOrder.Status.REJECTED) {
 			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, order.getMessage());
 		}
-		if (order.getStatus() == PaperOrder.Status.FILLED) {
+		if (placing.news()) {
 			publish(order);
 		}
 		return new SendResult.Accepted(order.brokerOrderId());
@@ -142,19 +143,17 @@ public class PaperExchange implements BrokerOrders, PositionConversion {
 		if (id == null) {
 			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER, "No paper order " + request.brokerOrderId() + ".");
 		}
-		record Changed(PaperOrder order, boolean wasOpen) {}
+		record Changed(PaperOrder order, boolean wasOpen, boolean news) {}
 		Changed changed = transactions.execute(status -> book.lock(id)
 				.filter(o -> o.getUserId() == request.userId())
 				.map(o -> {
 					if (o.getStatus() != PaperOrder.Status.OPEN) {
-						return new Changed(o, false);
+						return new Changed(o, false, false);
 					}
 					o.repriced(request.limitPrice(), request.triggerPrice(), clock.instant());
 					BigDecimal last = prices.quote(o.getUserId(), o.getInstrument()).map(q -> q.lastPrice()).orElse(null);
-					if (last != null) {
-						o.fillOn(last, accounts.slippagePercent(o.getUserId()), clock.instant());
-					}
-					return new Changed(o, true);
+					return new Changed(o, true, last != null
+							&& o.fillOn(last, accounts.slippagePercent(o.getUserId()), clock.instant()));
 				})
 				.orElse(null));
 		if (changed == null) {
@@ -165,7 +164,7 @@ public class PaperExchange implements BrokerOrders, PositionConversion {
 			return new SendResult.Rejected(ErrorCategory.REJECTED_BY_BROKER,
 					"Order " + request.brokerOrderId() + " is " + changed.order().getStatus() + ".");
 		}
-		if (changed.order().getStatus() == PaperOrder.Status.FILLED) {
+		if (changed.news()) {
 			publish(changed.order());
 		}
 		return new SendResult.Accepted(changed.order().brokerOrderId());
@@ -179,7 +178,7 @@ public class PaperExchange implements BrokerOrders, PositionConversion {
 
 	/**
 	 * A new last price for one trader: every open order of theirs on the instrument that it reaches
-	 * fills, each in its own transaction, and is reported at once (so the stop and target of a fill
+	 * fills (or triggers), each in its own transaction, and is reported at once (so the stop and target of a fill
 	 * exist before the next order is looked at). Paper's book only: the price reaches no live order,
 	 * and no other trader's.
 	 */
@@ -196,14 +195,12 @@ public class PaperExchange implements BrokerOrders, PositionConversion {
 
 	private void fillAt(long userId, String instrument, BigDecimal last) {
 		for (Long id : book.openOn(instrument, userId)) {
-			PaperOrder filled = transactions.execute(status -> book.lock(id)
+			PaperOrder reached = transactions.execute(status -> book.lock(id)
 					.filter(o -> o.getStatus() == PaperOrder.Status.OPEN)
-					.map(o -> {
-						return o.fillOn(last, accounts.slippagePercent(userId), clock.instant()) ? o : null;
-					})
+					.filter(o -> o.fillOn(last, accounts.slippagePercent(userId), clock.instant()))
 					.orElse(null));
-			if (filled != null) {
-				publish(filled);
+			if (reached != null) {
+				publish(reached);
 			}
 		}
 	}
@@ -220,7 +217,8 @@ public class PaperExchange implements BrokerOrders, PositionConversion {
 			case REJECTED -> OrderStatus.REJECTED;
 		};
 		return new BrokerOrderReport(order.brokerOrderId(), order.getTag(), status, order.getFillPrice(),
-				order.getStatus().name(), order.getMessage(), null, order.getLimitPrice(), order.getTriggerPrice());
+				order.getStatus().name(), order.getMessage(), null, order.getLimitPrice(), order.getTriggerPrice(),
+				status == OrderStatus.OPEN && order.isTriggered());
 	}
 
 	private static Long parse(String brokerOrderId) {

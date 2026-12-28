@@ -31,7 +31,7 @@ public class MarketController {
 		this.sides = sides;
 	}
 
-	/** E.g. {@code ?i=NSE:INFY&i=NSE:NIFTY 50} (or comma-separated), at most 60; in the order asked. */
+	/** E.g. {@code ?i=NSE:INFY&i=NSE:NIFTY 50} (or comma-separated), at most {@code app.market.max-instruments}; in the order asked. */
 	@GetMapping("/quotes")
 	public MarketQuotes quotes(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(name = "i", required = false) List<String> instruments,

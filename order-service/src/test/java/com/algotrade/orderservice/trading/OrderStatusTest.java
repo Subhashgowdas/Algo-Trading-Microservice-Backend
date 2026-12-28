@@ -14,6 +14,7 @@ import com.algotrade.orderservice.broker.model.OrderOptions;
 import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Side;
 
@@ -50,7 +51,7 @@ class OrderStatusTest {
 
 	@Test
 	void anOrderRefusesAnIllegalMoveAndChangesNothing() {
-		BrokerOrder order = BrokerOrder.pending(plan(), OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, null, null,
+		BrokerOrder order = BrokerOrder.pending(plan(), OrderRole.ENTRY, OrderSide.BUY, OrderType.MARKET, 10, null, null,
 				com.algotrade.orderservice.broker.model.OrderOptions.regular(com.algotrade.orderservice.broker.model.Product.CNC), NOW);
 		assertThat(order.moveTo(OrderStatus.FILLED, new BigDecimal("100"), "COMPLETE", null, NOW)).isTrue();
 
@@ -100,7 +101,7 @@ class OrderStatusTest {
 		assertThat(crude.getMultiplier()).isEqualByComparingTo("100");
 		assertThat(crude.getBlockedAmount()).isEqualByComparingTo("20000.00"); // 100 x 2 x 100
 		crude.entryFilled(new BigDecimal("100"), NOW);
-		crude.changePrices(null, new BigDecimal("99"), null, NOW);
+		crude.changePrices(PlanPrices.exits(new BigDecimal("99"), null), NOW);
 		assertThat(crude.getRiskAmount()).isEqualByComparingTo("200.00"); // 1 x 2 x 100
 		assertThat(crude.close(new BigDecimal("103"), ExitReason.TARGET, NOW)).isEqualByComparingTo("600.00");
 	}

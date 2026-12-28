@@ -1,8 +1,12 @@
 package com.algotrade.orderservice.trading;
 
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -32,6 +36,7 @@ import com.algotrade.orderservice.broker.port.BrokerPrices;
 import com.algotrade.orderservice.broker.port.BrokerRules;
 import com.algotrade.orderservice.broker.port.OrderUpdates;
 import com.algotrade.orderservice.broker.port.PositionConversion;
+import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.support.TestBrokers;
 
 /**
@@ -69,6 +74,12 @@ public class ScriptedBroker implements BrokerOrders, BrokerRules, PositionConver
 	public boolean lookupsFail;
 	public boolean cancelsTimeOut;
 	private int sequence;
+	/** How this broker takes a stop. */
+	public OrderType stopType = OrderType.SL_M;
+	/** Its last price of every instrument (null: it gives none). */
+	public BigDecimal last;
+	/** Takes no MARKET order, as Zerodha for stock options. */
+	public boolean noMarketOrders;
 
 	public ScriptedBroker then(Next... next) {
 		script.addAll(List.of(next));
@@ -93,7 +104,19 @@ public class ScriptedBroker implements BrokerOrders, BrokerRules, PositionConver
 
 	protected Broker.Builder builder() {
 		return Broker.builder(profile()).orders(this).rules(this).conversion(this)
-				.account(mock(BrokerAccount.class)).prices(mock(BrokerPrices.class));
+				.account(mock(BrokerAccount.class)).prices(prices());
+	}
+
+	private BrokerPrices prices() {
+		BrokerPrices feed = mock(BrokerPrices.class);
+		when(feed.quote(anyLong(), anyString())).thenAnswer(call -> Optional.ofNullable(last)
+				.map(price -> new Quote(call.getArgument(1), price, Instant.now())));
+		return feed;
+	}
+
+	@Override
+	public OrderType stopType(String instrument) {
+		return stopType;
 	}
 
 	@Override
@@ -110,7 +133,8 @@ public class ScriptedBroker implements BrokerOrders, BrokerRules, PositionConver
 	public SendResult place(OrderRequest request) {
 		placed.add(request);
 		prices.put(request.tag(), new BigDecimal[] { request.limitPrice(), request.triggerPrice() });
-		Next next = script.isEmpty() ? Next.ACCEPT : script.poll();
+		Next next = noMarketOrders && request.type() == OrderType.MARKET ? Next.REJECT
+				: script.isEmpty() ? Next.ACCEPT : script.poll();
 		String id = "B" + (++sequence);
 		return switch (next) {
 			case ACCEPT -> {
@@ -214,6 +238,21 @@ public class ScriptedBroker implements BrokerOrders, BrokerRules, PositionConver
 	/** The broker fills the order with this tag and reports it. */
 	public void fill(String tag, String price) {
 		push(tag, OrderStatus.FILLED, new BigDecimal(price));
+	}
+
+	/** The price reached the trigger of the stop order with this tag; its limit is not met yet. */
+	public void trigger(String tag) {
+		BrokerOrderReport now = book.get(tag);
+		listener.onUpdate(CODE, TradingHarness.USER, new BrokerOrderReport(now.brokerOrderId(), tag, OrderStatus.OPEN, null,
+				"OPEN", null, null, prices.get(tag)[0], prices.get(tag)[1], true));
+	}
+
+	/** The broker cancelled the order with this tag after {@code filled} units of it had filled. */
+	public void cancelledAfter(String tag, int filled) {
+		BrokerOrderReport now = new BrokerOrderReport(book.get(tag).brokerOrderId(), tag, OrderStatus.CANCELLED, null,
+				"CANCELLED", "Cancelled", filled);
+		book.put(tag, now);
+		listener.onUpdate(CODE, TradingHarness.USER, now);
 	}
 
 	/** Changes the book and reports it (once). */

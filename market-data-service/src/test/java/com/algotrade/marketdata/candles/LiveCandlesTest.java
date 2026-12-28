@@ -67,7 +67,7 @@ class LiveCandlesTest {
 		assertThat(mid.low()).isEqualByComparingTo("99");
 		assertThat(mid.close()).isEqualByComparingTo("102");
 		assertThat(mid.volume()).isEqualTo(350);
-		assertThat(live.forming(INFY, "NSE", Interval.FIFTEEN_MINUTE)).get().extracting(Candle::close)
+		assertThat(live.since(INFY, "NSE", Interval.FIFTEEN_MINUTE, null)).singleElement().extracting(Candle::close)
 				.isEqualTo(new BigDecimal("103"));
 	}
 
@@ -81,7 +81,7 @@ class LiveCandlesTest {
 				.isEqualTo(new BigDecimal("105"));
 		clock.set("2026-12-25T10:00:00");
 		live.evictOldDays();
-		assertThat(live.forming(INFY, "NSE", Interval.MINUTE)).isEmpty();
+		assertThat(live.since(INFY, "NSE", Interval.MINUTE, null)).isEmpty();
 	}
 
 	@Test

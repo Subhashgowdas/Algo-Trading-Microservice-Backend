@@ -12,6 +12,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *                         up during their next sign-in. False makes it optional (Settings, Security).
  * @param issuer           the name the authenticator app shows next to the account
  * @param challengeTtl     how long the step between password and code may take
+ * @param setupTtl         the same while adding the authenticator app, which may first have to be installed
+ * @param setupSecretTtl   how long a setup that was left keeps its secret: coming back shows the same QR
+ *                         code, so the entry already in the user's app still works
  * @param trustedDeviceTtl how long "Trust this browser" skips the code
  * @param backupCodes      how many single-use backup codes a user gets
  * @param encryptionKey    32 random bytes, base64 ({@code openssl rand -base64 32}): encrypts the
@@ -25,6 +28,8 @@ public record TwoFactorProperties(
 		@DefaultValue("true") boolean required,
 		@DefaultValue("AlgoTrade") String issuer,
 		@DefaultValue("10m") Duration challengeTtl,
+		@DefaultValue("30m") Duration setupTtl,
+		@DefaultValue("2h") Duration setupSecretTtl,
 		@DefaultValue("30d") Duration trustedDeviceTtl,
 		@DefaultValue("10") int backupCodes,
 		String encryptionKey,

@@ -3,6 +3,8 @@ package com.algotrade.marketdata.instruments;
 import java.io.StringReader;
 import java.util.List;
 
+import com.algotrade.marketdata.kite.InstrumentCsv;
+
 /** A small Kite instrument list for tests: indices, stocks, NIFTY futures and two NIFTY expiries, a CRUDEOIL chain. */
 public final class Csv {
 
@@ -50,6 +52,6 @@ public final class Csv {
 
 	/** An index snapshot of these rows. */
 	public static InstrumentList snapshot() {
-		return InstrumentIndex.index(rows(), java.time.Instant.parse("2026-12-23T03:30:00Z"));
+		return InstrumentIndex.index(rows(), java.time.Instant.parse("2026-12-23T03:30:00Z"), java.time.LocalDate.of(2026, 12, 23));
 	}
 }

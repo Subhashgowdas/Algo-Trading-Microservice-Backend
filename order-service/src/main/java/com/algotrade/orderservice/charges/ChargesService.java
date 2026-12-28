@@ -34,11 +34,11 @@ import com.algotrade.orderservice.trading.TradePlan;
  * The one charges engine, for paper and live alike: when an order fills, its brokerage, taxes and
  * fees are worked out with the rates in force at the fill ({@link ChargeRate}) and saved with it
  * ({@link FillCharge}), once. A live fill is priced with its broker's rates; a paper fill with the
- * rates of paper's price feed broker (Zerodha), so paper pays what the same trade would live.
+ * rates of the broker the trader is logged in to, so paper pays what the same trade would live.
  * <p>
  * Shares bought and sold on the same day (CNC or MTF) are not delivered, and pay intraday charges,
  * as on a contract note. Each delivery fill meets the day's earlier opposite delivery fills of the
- * same scrip and account, oldest first: the quantity it meets is charged as intraday, the rest as
+ * same scrip, product and account, oldest first: the quantity it meets is charged as intraday, the rest as
  * delivery. The earlier fills met were charged as delivery; each gets a {@link ChargeAdjustment}
  * (intraday minus delivery, at the rates of its own time), never a change to its row. DP is charged
  * once per scrip a day on a sell that takes shares out of the demat, and given back when the day's
@@ -52,6 +52,8 @@ import com.algotrade.orderservice.trading.TradePlan;
  * ({@link Segment#OPT_EXERCISE}); one that expires worthless, is sold and assigned, or a future settled
  * in cash pays nothing more; shares delivered by a stock contract, and commodity or currency
  * settlements, are not modelled (not recorded).
+ * <p>
+ * Shares held with margin (MTF) also cost interest and pledge charges ({@link #recordHolding}).
  * <p>
  * Runs inside the fill's own transaction, on its side, under the trader's lock.
  */
@@ -79,16 +81,19 @@ public class ChargesService {
 	private final FillChargeRepository fills;
 	private final ChargeAdjustmentRepository adjustments;
 	private final ExpirySettlementRepository settlements;
+	private final HoldingCosts holding;
 	private final BrokerRegistry brokers;
 	private final ZoneId zone;
 	private final Clock clock;
 
 	public ChargesService(ChargeRateBook rates, FillChargeRepository fills, ChargeAdjustmentRepository adjustments,
-			ExpirySettlementRepository settlements, BrokerRegistry brokers, TradingProperties trading, Clock clock) {
+			ExpirySettlementRepository settlements, HoldingCosts holding, BrokerRegistry brokers, TradingProperties trading,
+			Clock clock) {
 		this.rates = rates;
 		this.fills = fills;
 		this.adjustments = adjustments;
 		this.settlements = settlements;
+		this.holding = holding;
 		this.brokers = brokers;
 		this.zone = trading.zone();
 		this.clock = clock;
@@ -113,7 +118,7 @@ public class ChargesService {
 		Instant now = clock.instant();
 		Instant at = order.getFilledAt() != null ? order.getFilledAt() : now;
 		BigDecimal price = order.getFillPrice();
-		String ratesBroker = brokers.marketCode(order.getBrokerCode());
+		String ratesBroker = brokers.marketCode(order.getBrokerCode(), order.getUserId());
 		Segment segment = Segment.of(order.getInstrument(), order.getProduct());
 		String why = null;
 		if (price == null) {
@@ -122,8 +127,8 @@ public class ChargesService {
 			why = "Paper has no price feed broker (app.paper.price-feed), so no rates price its fills.";
 		} else if (segment == null) {
 			why = "No charge segment for " + order.getInstrument() + ".";
-		} else if (segment == Segment.EQ_DELIVERY) {
-			return delivery(order, ratesBroker, price, at, now);
+		} else if (segment.isDelivery()) {
+			return delivery(order, segment, ratesBroker, price, at, now);
 		}
 		if (why == null) {
 			Map<Component, ChargeRate> picked = rates(ratesBroker, segment, at, order.getSide(), order.getInstrument());
@@ -138,6 +143,18 @@ public class ChargesService {
 				turnover(price, order.getQuantity()).multiply(units).setScale(2, RoundingMode.HALF_UP), 0, why, at, now)
 				.multiplied(units));
 		return new Recorded(null, List.of());
+	}
+
+	/**
+	 * Records what holding the plan's shares has cost by now and was not recorded yet: MTF interest and pledge
+	 * charges ({@link HoldingCosts}). Nothing for any other product.
+	 */
+	public List<HoldingCost> recordHolding(TradePlan plan) {
+		return holding.recordDue(plan);
+	}
+
+	public List<HoldingCost> holdingOfPlan(long planId) {
+		return holding.ofPlan(planId);
 	}
 
 	public List<FillCharge> ofPlan(long planId) {
@@ -183,7 +200,7 @@ public class ChargesService {
 				: type == SettlementType.PHYSICAL ? Outcome.DELIVERED
 				: !snapshot.isOption() ? Outcome.SETTLED
 				: plan.getSide() == Side.LONG ? Outcome.EXERCISED : Outcome.ASSIGNED;
-		String ratesBroker = brokers.marketCode(plan.getBrokerCode());
+		String ratesBroker = brokers.marketCode(plan.getBrokerCode(), plan.getUserId());
 		ExpirySettlement.Settled s = new ExpirySettlement.Settled(plan.getId(), plan.getUserId(), plan.getBrokerCode(),
 				ratesBroker, plan.getInstrument(), plan.getSide(), snapshot, type, price, plan.getEntryFillPrice(), value,
 				plan.getQuantity(), plan.units(), pnl, outcome, manual);
@@ -221,11 +238,13 @@ public class ChargesService {
 
 	// ---------------------------------------------------------------- delivery: netted per scrip and day
 
-	private Recorded delivery(BrokerOrder order, String ratesBroker, BigDecimal price, Instant at, Instant now) {
+	/** @param segment EQ_DELIVERY or EQ_MTF: whose rates the delivered part pays */
+	private Recorded delivery(BrokerOrder order, Segment segment, String ratesBroker, BigDecimal price, Instant at,
+			Instant now) {
 		LocalDate day = LocalDate.ofInstant(at, zone);
 		List<FillCharge> dayFills = fills.scripDay(order.getUserId(), order.getBrokerCode(), order.getInstrument(),
 				day.atStartOfDay(zone).toInstant(), day.plusDays(1).atStartOfDay(zone).toInstant()).stream()
-				.filter(f -> f.getSegment() == Segment.EQ_DELIVERY).toList();
+				.filter(f -> f.getSegment() == segment).toList();
 		Map<Long, Integer> matched = new HashMap<>();
 		Map<Long, BigDecimal> dpOf = new LinkedHashMap<>();
 		for (FillCharge f : dayFills) {
@@ -272,24 +291,23 @@ public class ChargesService {
 		}
 
 		// this fill: its delivered part at delivery rates, its intraday part at intraday rates
-		Map<Component, ChargeRate> deliveryRates = rates(ratesBroker, Segment.EQ_DELIVERY, at, order.getSide(),
-				order.getInstrument());
+		Map<Component, ChargeRate> deliveryRates = rates(ratesBroker, segment, at, order.getSide(), order.getInstrument());
 		Map<Component, ChargeRate> intradayRates = intraday == 0 ? Map.of()
-				: rates(ratesBroker, Segment.EQ_INTRADAY, at, order.getSide(), order.getInstrument());
-		String why = delivered > 0 && deliveryRates.isEmpty() ? noRates(ratesBroker, Segment.EQ_DELIVERY, at)
+				: sameDay(ratesBroker, segment, at, order.getSide(), order.getInstrument());
+		String why = delivered > 0 && deliveryRates.isEmpty() ? noRates(ratesBroker, segment, at)
 				: intraday > 0 && intradayRates.isEmpty() ? noRates(ratesBroker, Segment.EQ_INTRADAY, at) : null;
 		String note = intraday == 0 ? null
 				: intraday + " of " + order.getQuantity() + " charged as intraday: "
 						+ (order.getSide() == OrderSide.SELL ? "bought" : "sold") + " the same day.";
 		FillCharge mine;
 		if (why != null) {
-			mine = FillCharge.notRecorded(order, ratesBroker, Segment.EQ_DELIVERY, price,
+			mine = FillCharge.notRecorded(order, ratesBroker, segment, price,
 					turnover(price, order.getQuantity()), intraday, why, at, now);
 		} else {
 			Breakdown b = (delivered > 0 ? ChargesCalculator.calculate(deliveryRates, delivered, price, dpDue)
 					: Breakdown.NONE)
 					.plus(intraday > 0 ? ChargesCalculator.calculate(intradayRates, intraday, price, false) : Breakdown.NONE);
-			mine = FillCharge.recorded(order, ratesBroker, Segment.EQ_DELIVERY, price, b, intraday, note, at, now);
+			mine = FillCharge.recorded(order, ratesBroker, segment, price, b, intraday, note, at, now);
 		}
 		fills.save(mine);
 
@@ -323,15 +341,14 @@ public class ChargesService {
 					"Its own charges were not recorded. " + note, at, now);
 		}
 		Instant then = f.getFilledAt();
-		Map<Component, ChargeRate> delivery = rates(f.getRatesBroker(), Segment.EQ_DELIVERY, then, f.getSide(),
-				f.getInstrument());
+		Map<Component, ChargeRate> delivery = rates(f.getRatesBroker(), f.getSegment(), then, f.getSide(), f.getInstrument());
 		Breakdown change = Breakdown.NONE;
 		if (quantity > 0) {
-			Map<Component, ChargeRate> intraday = rates(f.getRatesBroker(), Segment.EQ_INTRADAY, then, f.getSide(),
+			Map<Component, ChargeRate> intraday = sameDay(f.getRatesBroker(), f.getSegment(), then, f.getSide(),
 					f.getInstrument());
 			if (intraday.isEmpty() || delivery.isEmpty()) {
 				return ChargeAdjustment.notRecorded(f, causedBy, quantity, value,
-						noRates(f.getRatesBroker(), intraday.isEmpty() ? Segment.EQ_INTRADAY : Segment.EQ_DELIVERY, then),
+						noRates(f.getRatesBroker(), intraday.isEmpty() ? Segment.EQ_INTRADAY : f.getSegment(), then),
 						at, now);
 			}
 			change = ChargesCalculator.calculate(intraday, quantity, f.getPrice(), false)
@@ -350,6 +367,11 @@ public class ChargesService {
 	private Map<Component, ChargeRate> rates(String broker, Segment segment, Instant at, OrderSide side,
 			String instrument) {
 		return rates.inForce(broker, segment, at, side, Segment.exchangeOf(instrument));
+	}
+
+	private Map<Component, ChargeRate> sameDay(String broker, Segment segment, Instant at, OrderSide side,
+			String instrument) {
+		return rates.sameDay(broker, segment, at, side, Segment.exchangeOf(instrument));
 	}
 
 	private static String noRates(String broker, Segment segment, Instant at) {

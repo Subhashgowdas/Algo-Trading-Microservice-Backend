@@ -6,17 +6,19 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import com.algotrade.orderservice.broker.model.EntryChoices;
 import com.algotrade.orderservice.broker.model.Product;
+import com.algotrade.orderservice.broker.model.Validity;
 import com.algotrade.orderservice.broker.model.Variety;
 import com.algotrade.orderservice.support.DefaultRules;
 
 /**
  * The seeded defaults on a ₹10,00,000 account: deployable 80% = ₹8,00,000; risk per trade 2% =
- * ₹16,000; largest position 20% = ₹1,60,000; daily loss 3% = ₹24,000; weekly 6% = ₹48,000.
+ * ₹16,000; position size and capital utilization 20% each = ₹1,60,000; daily loss 3% = ₹24,000; weekly 6% = ₹48,000.
  */
 class DisciplineEngineTest {
 
@@ -36,7 +38,7 @@ class DisciplineEngineTest {
 		assertThat(decision.approved()).as(decision.failures().toString()).isTrue();
 		assertThat(decision.quantity()).isEqualTo(1600);
 		assertThat(decision.riskAmount()).isEqualByComparingTo("3200");
-		assertThat(check(decision, "QUANTITY").message()).contains("largest position");
+		assertThat(check(decision, "QUANTITY").message()).contains("maximum position size");
 	}
 
 	@Test
@@ -75,14 +77,81 @@ class DisciplineEngineTest {
 	}
 
 	@Test
+	void aStopLossEntryIsJudgedAtItsLimitTheWorstItFillsAt() {
+		// Buy once 101 is reached, at 101.50 at most; stop 99.50: 2 at risk, ₹1,60,000 / 101.50 = 1,576 units.
+		Decision decision = decide(stopEntry(Side.LONG, EntryType.SL, "101.5", "101", "99.5", "105"), FRESH, PRICE_100);
+
+		assertThat(decision.approved()).as(decision.failures().toString()).isTrue();
+		assertThat(decision.entryPrice()).isEqualByComparingTo("101.5");
+		assertThat(decision.quantity()).isEqualTo(1576);
+		assertThat(check(decision, "ENTRY_TRIGGER").passed()).isTrue();
+	}
+
+	@Test
+	void anSlMarketEntryIsJudgedAtItsTrigger() {
+		Decision decision = decide(stopEntry(Side.SHORT, EntryType.SL_M, null, "99", "101", "95"), FRESH, PRICE_100);
+
+		assertThat(decision.approved()).as(decision.failures().toString()).isTrue();
+		assertThat(decision.entryPrice()).isEqualByComparingTo("99");
+	}
+
+	@Test
+	void aStopLossEntryWaitsBeyondThePriceWithItsLimitBeyondTheTrigger() {
+		assertThat(failed(decide(stopEntry(Side.LONG, EntryType.SL_M, null, "100", "98", "104"), FRESH, PRICE_100)))
+				.containsExactly("ENTRY_TRIGGER"); // at the price already: it would go out at once
+		assertThat(failed(decide(stopEntry(Side.LONG, EntryType.SL, "100.5", "101", "99", "105"), FRESH, PRICE_100)))
+				.containsExactly("ENTRY_TRIGGER"); // it could not fill once triggered
+		assertThat(failed(decide(stopEntry(Side.LONG, EntryType.SL, "102", "101", "101.5", "105"), FRESH, PRICE_100)))
+				.containsExactly("PLAN_SHAPE"); // the stop would be hit as soon as it is in
+		assertThat(failed(decide(stopEntry(Side.LONG, EntryType.SL_M, null, null, "98", "104"), FRESH, PRICE_100)))
+				.containsExactly("PLAN_SHAPE");
+		assertThat(failed(decide(stopEntry(Side.LONG, EntryType.SL_M, null, "110", "108", "116"), FRESH, PRICE_100)))
+				.isEmpty(); // it waits for a breakout, however far
+		assertThat(failed(decide(stopEntry(Side.LONG, EntryType.SL, "110", "106", "104", "128"), FRESH, PRICE_100)))
+				.containsExactly("PRICE_BAND"); // once triggered it could pay 3.77% more
+	}
+
+	private static PlanRequest stopEntry(Side side, EntryType type, String limit, String trigger, String stop,
+			String target) {
+		return new PlanRequest("PAPER", "NSE:INFY", side, type, limit == null ? null : bd(limit),
+				trigger == null ? null : bd(trigger), bd(stop), bd(target), null, EntryChoices.NONE);
+	}
+
+	@Test
+	void aClosedMarketTakesOnlyOrdersThatWaitForIt() {
+		MarketSession closed = new MarketSession(false, NOW.plusSeconds(3600), false);
+		MarketSession open = new MarketSession(true, NOW.plusSeconds(3600), false);
+
+		assertThat(failed(at(closed, Variety.REGULAR))).containsExactly("MARKET_OPEN");
+		assertThat(at(closed, Variety.AMO).approved()).isTrue();
+		assertThat(at(closed, Variety.GTT).approved()).isTrue();
+		assertThat(at(open, Variety.REGULAR).approved()).isTrue();
+		assertThat(failed(at(open, Variety.AMO))).containsExactly("MARKET_OPEN");
+	}
+
+	/** A limit entry on a price of the day before when the market is closed. */
+	private static Decision at(MarketSession market, Variety variety) {
+		Quote last = market.open() ? PRICE_100 : new Quote("NSE:INFY", bd("100"), NOW.minusSeconds(60_000));
+		PlanRequest plan = new PlanRequest("ZERODHA", "NSE:INFY", Side.LONG, EntryType.LIMIT, bd("99"), null, bd("97"), bd("105"),
+				null, new EntryChoices(Product.CNC, variety, Validity.DAY, null, null));
+		return DisciplineEngine.decide(plan, DEFAULTS, FRESH, last, null, null, market, Contract.PLAIN, Margin.FULL_VALUE, NOW);
+	}
+
+	@Test
 	void priceMustBeKnownFreshAndNearTheLimit() {
 		assertThat(failed(decide(longPlan(null), FRESH, null))).contains("PRICE_AVAILABLE", "PLAN_SHAPE");
 
 		Quote stale = new Quote("NSE:INFY", bd("100"), NOW.minusSeconds(10));
 		assertThat(failed(decide(longPlan(null), FRESH, stale))).containsExactly("PRICE_FRESH");
 
-		Decision farLimit = decide(plan(Side.LONG, EntryType.LIMIT, "95", "93", "105", null), FRESH, PRICE_100);
-		assertThat(failed(farLimit)).containsExactly("PRICE_BAND");
+		Decision above = decide(plan(Side.LONG, EntryType.LIMIT, "105", "103", "115", null), FRESH, PRICE_100);
+		assertThat(failed(above)).containsExactly("PRICE_BAND");
+		assertThat(check(above, "PRICE_BAND").message()).isEqualTo("The limit is 5.00% above the last price ₹100.00; at most"
+				+ " 2% is allowed.");
+		Decision waiting = decide(plan(Side.LONG, EntryType.LIMIT, "95", "93", "105", null), FRESH, PRICE_100);
+		assertThat(failed(waiting)).as("it only waits for a better price").isEmpty();
+		assertThat(failed(decide(plan(Side.SHORT, EntryType.LIMIT, "95", "97", "85", null), FRESH, PRICE_100)))
+				.containsExactly("PRICE_BAND");
 		Decision nearLimit = decide(plan(Side.LONG, EntryType.LIMIT, "99", "97", "105", null), FRESH, PRICE_100);
 		assertThat(nearLimit.approved()).isTrue();
 		assertThat(nearLimit.entryPrice()).isEqualByComparingTo("99");
@@ -98,6 +167,9 @@ class DisciplineEngineTest {
 		assertThat(sized.approved()).isTrue();
 		assertThat(sized.quantity()).isEqualTo(1500); // ₹3,000 / ₹2
 		assertThat(check(sized, "QUANTITY").message()).contains("today's loss limit");
+		assertThat(sized.largest()).isEqualTo(new Decision.Largest(1500, "today's loss limit"));
+		// Asked for fewer: the ticket still says how far it could go, and what stops it there.
+		assertThat(decide(longPlan(10), state, PRICE_100).largest()).isEqualTo(sized.largest());
 
 		assertThat(failed(decide(longPlan(1600), state, PRICE_100))).containsExactly("DAILY_LOSS");
 	}
@@ -137,7 +209,7 @@ class DisciplineEngineTest {
 		Decision decision = decide(longPlan(null), FRESH, PRICE_100);
 
 		assertThat(decision.checks()).extracting(Check::layer).isSortedAccordingTo(Enum::compareTo);
-		assertThat(decision.checks()).hasSize(15);
+		assertThat(decision.checks()).hasSize(16);
 		assertThat(decision.checks().getFirst().code()).isEqualTo("KILL_SWITCH");
 	}
 
@@ -272,7 +344,7 @@ class DisciplineEngineTest {
 		assertThat(check(decision, "MULTIPLIER").message()).contains("10 units");
 
 		Decision planned = decide(longPlan(200), null, new Contract(bd("10"), null, null, null));
-		assertThat(failed(planned)).containsExactly("POSITION_SIZE");
+		assertThat(failed(planned)).containsExactly("CAPITAL_UTILIZATION", "POSITION_SIZE"); // paid in full: both
 	}
 
 	@Test
@@ -291,6 +363,7 @@ class DisciplineEngineTest {
 		Decision sized = decide(longPlan(null), null, freeze900);
 		assertThat(sized.approved()).as(sized.failures().toString()).isTrue();
 		assertThat(sized.quantity()).isEqualTo(900);
+		assertThat(sized.largest().quantity()).isEqualTo(900);
 		assertThat(check(sized, "QUANTITY").message()).contains("the freeze limit of 900 for INFY on NSE");
 		assertThat(check(sized, "FREEZE_QUANTITY").passed()).isTrue();
 
@@ -334,8 +407,8 @@ class DisciplineEngineTest {
 
 	// ---------------------------------------------------------------- the broker's margin
 
-	/** ₹50,000 free on a ₹10,00,000 account: the free funds bind before the largest position does. */
-	private static final AccountState LOW_CASH = new AccountState(bd("1000000"), bd("50000"), 0, BigDecimal.ZERO, 0,
+	/** ₹2,50,000 free on a ₹10,00,000 account: ₹50,000 is left of the ₹8,00,000 that may be used. */
+	private static final AccountState LOW_CASH = new AccountState(bd("1000000"), bd("250000"), 0, BigDecimal.ZERO, 0,
 			BigDecimal.ZERO, BigDecimal.ZERO, 0, null, null);
 
 	private static Decision withMargin(PlanRequest plan, AccountState state, Margin margin) {
@@ -343,39 +416,190 @@ class DisciplineEngineTest {
 	}
 
 	@Test
-	void theFundsCheckComparesTheBrokersMarginWithTheFreeFunds() {
-		// 1,000 at ₹100 is ₹1,00,000, twice the free funds; Zerodha blocks ₹20 a share for it.
+	void theFundsCheckComparesTheBrokersMarginWithTheAvailableMargin() {
+		// 1,000 at ₹100 is ₹1,00,000, twice the available margin; Zerodha blocks ₹20 a share for it.
 		assertThat(failed(withMargin(longPlan(1000), LOW_CASH, Margin.FULL_VALUE))).contains("FUNDS");
 
 		Decision decision = withMargin(longPlan(1000), LOW_CASH, Margin.of(bd("20"), "Zerodha's margin"));
 
 		assertThat(failed(decision)).doesNotContain("FUNDS");
 		assertThat(check(decision, "FUNDS").message()).isEqualTo(
-				"Free funds ₹50000.00 cover the margin of ₹20000.00 (Zerodha's margin).");
+				"Required margin ₹20000.00 (Zerodha's margin) is within the available margin of ₹50000.00.");
 		assertThat(decision.blockedAmount()).isEqualByComparingTo("20000");
 
 		Decision tooBig = withMargin(longPlan(1000), LOW_CASH, Margin.of(bd("60"), "Zerodha's margin"));
 		assertThat(check(tooBig, "FUNDS").message()).isEqualTo(
-				"Needs a margin of ₹60000.00 (Zerodha's margin); free funds are ₹50000.00.");
+				"Required margin ₹60000.00 (Zerodha's margin) is more than the available margin of ₹50000.00"
+						+ " (80% of your capital, less ₹750000.00 in use).");
+	}
+
+	/** ₹1,00,000 with a 60% limit, and position limits wide enough not to bind. */
+	private static final TradingRules SIXTY_PERCENT = rules(Map.of("capital.deployable.percent", "60",
+			"exposure.maxPosition.percent", "100", "exposure.maxCapitalUtilization.percent", "100", "risk.perTrade.percent", "10", "risk.dailyLoss.percent", "20",
+			"risk.weeklyLoss.percent", "20"));
+
+	private static TradingRules rules(Map<String, String> changed) {
+		return TradingRules.from(key -> changed.getOrDefault(key, DefaultRules.VALUES.get(key)));
+	}
+
+	private static AccountState oneLakh(String cash) {
+		return new AccountState(bd("100000"), bd(cash), 0, BigDecimal.ZERO, 0, BigDecimal.ZERO, BigDecimal.ZERO, 0, null,
+				null);
 	}
 
 	@Test
-	void sizingByFreeFundsUsesTheMargin() {
-		// The full value: ₹50,000 buys 500 at ₹100. A ₹20 margin a share lets the largest position (1,600) bind.
+	void ofOneLakhAtSixtyPercentOnlySixtyThousandMayBeUsed() {
+		Decision fits = DisciplineEngine.decide(longPlan(600), SIXTY_PERCENT, oneLakh("100000"), PRICE_100, NOW);
+		Decision over = DisciplineEngine.decide(longPlan(601), SIXTY_PERCENT, oneLakh("100000"), PRICE_100, NOW);
+		Decision sized = DisciplineEngine.decide(longPlan(null), SIXTY_PERCENT, oneLakh("100000"), PRICE_100, NOW);
+
+		assertThat(failed(fits)).doesNotContain("FUNDS");
+		assertThat(failed(over)).contains("FUNDS");
+		assertThat(sized.quantity()).isEqualTo(600);
+	}
+
+	@Test
+	void theMarginInUseComesOffTheSixtyPercentNotOffTheWholeBalance() {
+		// ₹33,987 in positions: ₹66,013 is free, but only ₹26,013 of the ₹60,000 is left.
+		AccountState state = oneLakh("66013");
+
+		assertThat(DisciplineEngine.status(SIXTY_PERCENT, state, NOW).availableMargin()).isEqualByComparingTo("26013");
+		assertThat(DisciplineEngine.status(SIXTY_PERCENT, state, NOW).deployablePercent()).isEqualByComparingTo("60");
+		assertThat(DisciplineEngine.status(SIXTY_PERCENT, state, NOW).usedMargin()).isEqualByComparingTo("33987");
+		assertThat(DisciplineEngine.decide(longPlan(null), SIXTY_PERCENT, state, PRICE_100, NOW).quantity()).isEqualTo(260);
+	}
+
+	@Test
+	void theAvailableMarginIsNeverBelowZeroNorAboveTheFreeCash() {
+		// ₹70,000 in use is past the ₹60,000 limit (it was lowered since).
+		assertThat(DisciplineEngine.status(SIXTY_PERCENT, oneLakh("30000"), NOW).availableMargin()).isEqualByComparingTo("0");
+		// All of it may be used: what is free is what there is.
+		assertThat(DisciplineEngine.status(rules(Map.of("capital.deployable.percent", "100")), oneLakh("40000"), NOW)
+				.availableMargin()).isEqualByComparingTo("40000");
+	}
+
+	// ---------------------------------------------------------------- options
+
+	private static Decision onOption(PlanRequest plan, TradingRules rules, String premiumToday, String cover) {
+		AccountState state = new AccountState(bd("1000000"), bd("1000000"), 0, BigDecimal.ZERO, 0, BigDecimal.ZERO,
+				BigDecimal.ZERO, 0, null, null, null, new OptionUse(bd(premiumToday), bd(cover)));
+		return DisciplineEngine.decide(plan, rules, state, PRICE_100, null, null, Contract.PLAIN,
+				Margin.of(bd("100"), "Zerodha's margin"), NOW);
+	}
+
+	@Test
+	void premiumPaidInADayStaysWithinItsLimit() {
+		// 5% of ₹8,00,000 is ₹40,000 a day; ₹30,000 is spent, so 100 more at ₹100 fit and 101 do not.
+		assertThat(failed(onOption(longPlan(100), DEFAULTS, "30000", "0"))).doesNotContain("OPTION_PREMIUM");
+		assertThat(failed(onOption(longPlan(101), DEFAULTS, "30000", "0"))).containsExactly("OPTION_PREMIUM");
+
+		Decision sized = onOption(longPlan(null), DEFAULTS, "30000", "0");
+		assertThat(sized.quantity()).isEqualTo(100);
+		assertThat(check(sized, "QUANTITY").message()).contains("option premium per day");
+	}
+
+	@Test
+	void anUncoveredSaleNeedsTheRuleThatAllowsIt() {
+		PlanRequest sale = plan(Side.SHORT, EntryType.MARKET, null, "102", "95", 50);
+		TradingRules notAllowed = rules(Map.of("strategy.undefinedRisk.allowed", "false"));
+
+		assertThat(failed(onOption(sale, notAllowed, "0", "0"))).containsExactly("OPTION_COVER");
+		assertThat(failed(onOption(sale, notAllowed, "0", "49"))).containsExactly("OPTION_COVER");
+		assertThat(failed(onOption(sale, notAllowed, "0", "50"))).isEmpty();
+		assertThat(check(onOption(sale, DEFAULTS, "0", "0"), "OPTION_COVER").message()).contains("Your rules allow it");
+	}
+
+	@Test
+	void theOptionRulesLeaveSharesAndFuturesAlone() {
+		assertThat(decide(longPlan(100), FRESH, PRICE_100).checks()).extracting(Check::code)
+				.doesNotContain("OPTION_PREMIUM", "OPTION_COVER");
+	}
+
+	@Test
+	void sizingByAvailableMarginUsesTheMargin() {
+		// The full value: ₹50,000 buys 500 at ₹100. At a ₹20 margin a share it covers 2,500, so the risk of a
+		// trade (₹16,000 at ₹2 a share) allows it and, with room for the exposure, the money is what binds.
+		TradingRules wide = rules(Map.of("exposure.maxPosition.percent", "100"));
 		assertThat(withMargin(longPlan(null), LOW_CASH, Margin.FULL_VALUE).quantity()).isEqualTo(500);
 
-		Decision decision = withMargin(longPlan(null), LOW_CASH, Margin.of(bd("20"), "Zerodha's margin"));
+		Decision decision = DisciplineEngine.decide(longPlan(null), wide, LOW_CASH, PRICE_100, null, null, Contract.PLAIN,
+				Margin.of(bd("20"), "Zerodha's margin"), NOW);
 
-		assertThat(decision.quantity()).isEqualTo(1600);
-		assertThat(decision.blockedAmount()).isEqualByComparingTo("32000");
+		assertThat(decision.quantity()).isEqualTo(2500);
+		assertThat(decision.blockedAmount()).isEqualByComparingTo("50000");
 	}
 
 	@Test
-	void theLargestPositionStaysOnTheFullValue() {
-		// 2,000 at ₹100 is ₹2,00,000, above the ₹1,60,000 limit, however small its margin.
-		Decision decision = withMargin(longPlan(2000), FRESH, Margin.of(bd("1"), "Zerodha's margin"));
+	void exposureAndCapitalUsedAreTwoLimitsJudgedApart() {
+		// 2,000 at ₹100 is worth ₹2,00,000, above the ₹1,60,000 position size, whatever margin is paid for it
+		assertThat(failed(withMargin(longPlan(2000), FRESH, Margin.FULL_VALUE)))
+				.contains("POSITION_SIZE", "CAPITAL_UTILIZATION");
+		Decision onMargin = withMargin(longPlan(2000), FRESH, Margin.of(bd("20"), "Zerodha's margin"));
+		assertThat(failed(onMargin)).containsExactly("POSITION_SIZE");
+		assertThat(onMargin.contractValue()).isEqualByComparingTo("200000");
+		assertThat(onMargin.blockedAmount()).isEqualByComparingTo("40000");
+		assertThat(check(onMargin, "POSITION_SIZE").message()).isEqualTo("Position size ₹200000.00, more"
+				+ " than 20% of deployable capital (₹160000.00).");
 
-		assertThat(failed(decision)).contains("POSITION_SIZE").doesNotContain("FUNDS");
+		// 1,000 is worth ₹1,00,000, within the position size; its margin of ₹1,61,000 is above the capital one may use
+		Decision costly = withMargin(longPlan(1000), FRESH, Margin.of(bd("161"), "Zerodha's margin"));
+		assertThat(failed(costly)).containsExactly("CAPITAL_UTILIZATION");
+		assertThat(check(costly, "CAPITAL_UTILIZATION").message()).isEqualTo("Capital used ₹161000.00 (margin),"
+				+ " more than 20% of deployable capital (₹160000.00).");
+	}
+
+	@Test
+	void aContractsValueIsShownAndNotLimited() {
+		// 10 units a quantity at the 2,000 strike: ₹20,000 of exposure each, for a premium of ₹1,000
+		Contract option = new Contract(bd("10"), null, null, null).struckAt(bd("2000"));
+
+		Decision nine = decide(longPlan(9), null, option);
+		assertThat(nine.contractValue()).isEqualByComparingTo("180000");
+		assertThat(nine.blockedAmount()).isEqualByComparingTo("9000");
+		assertThat(nine.approved()).as(nine.failures().toString()).isTrue();
+		assertThat(nine.checks()).extracting(Check::code).doesNotContain("POSITION_SIZE");
+
+		// what it costs still is: a fifth of the ₹8,00,000 is 160 at ₹1,000 each
+		assertThat(decide(longPlan(null), null, option).quantity()).isEqualTo(160);
+		assertThat(decide(longPlan(null), null, option).largest().limit()).isEqualTo("maximum capital utilization");
+	}
+
+	// ---------------------------------------------------------------- adding to a position
+
+	private static final TradingRules ONE_POSITION = rules(Map.of("exposure.maxOpenPositions", "1"));
+
+	/** 500 bought at ₹110, ₹2 of risk each, closed one in it 10 seconds ago. */
+	private static AccountState holding(Side side) {
+		return new AccountState(bd("1000000"), bd("945000"), 1, bd("1000"), 1, BigDecimal.ZERO, BigDecimal.ZERO, 0, null,
+				NOW.minusSeconds(10), null, OptionUse.NONE, SectorUse.NONE,
+				Map.of(side, new HeldPosition(500, bd("55000"), bd("55000"), bd("1000"))));
+	}
+
+	private static Decision adding(PlanRequest plan, AccountState state) {
+		return DisciplineEngine.decide(plan, ONE_POSITION, state, PRICE_100, NOW);
+	}
+
+	@Test
+	void averagingIsNotASecondPosition() {
+		Decision more = adding(longPlan(500), holding(Side.LONG));
+
+		assertThat(more.approved()).as(more.failures().toString()).isTrue();
+		assertThat(check(more, "OPEN_POSITIONS").message()).isEqualTo("Adds to your 500 bought: the average becomes ₹105.00."
+				+ " It stays one position: 1 of 1 open.");
+		assertThat(check(more, "RISK_PER_TRADE").message()).startsWith("Risk ₹2000.00 with the position you hold is within");
+		// the other way round it is a position of its own
+		assertThat(failed(adding(plan(Side.SHORT, EntryType.MARKET, null, "102", "95", 10), holding(Side.LONG))))
+				.containsExactly("OPEN_POSITIONS", "REENTRY_WAIT");
+	}
+
+	@Test
+	void averagingNeverGetsAroundTheLimitsOfOnePosition() {
+		// ₹1,60,000 a position, ₹55,000 of it in use: 1,050 more at ₹100
+		assertThat(adding(longPlan(null), holding(Side.LONG)).quantity()).isEqualTo(1050);
+		assertThat(failed(adding(longPlan(1051), holding(Side.LONG)))).containsExactly("CAPITAL_UTILIZATION", "POSITION_SIZE");
+		// ₹16,000 a trade, ₹1,000 of it at risk already: 750 more at ₹20 each
+		PlanRequest wide = plan(Side.LONG, EntryType.MARKET, null, "80", "140", 751);
+		assertThat(failed(adding(wide, holding(Side.LONG)))).containsExactly("RISK_PER_TRADE");
 	}
 
 	@Test
@@ -385,6 +609,41 @@ class DisciplineEngineTest {
 		assertThat(check(decision, "FUNDS").message())
 				.endsWith("Counted at the full value: Zerodha gives no margin for an order.");
 		assertThat(decision.blockedAmount()).isEqualByComparingTo("10000");
+	}
+
+	@Test
+	void oneSectorTakesNoMoreThanItsShareOfTheCapital() {
+		// 40% of the ₹8,00,000 deployable is ₹3,20,000; ₹2,50,000 of it is in Information Technology already
+		AccountState inIt = in(new SectorUse("Information Technology", bd("250000")));
+
+		Decision asked = decide(longPlan(800), inIt, PRICE_100); // ₹80,000 more
+		Decision sized = decide(longPlan(null), inIt, PRICE_100);
+
+		assertThat(failed(asked)).containsExactly("SECTOR");
+		assertThat(check(asked, "SECTOR").message()).startsWith("Information Technology would use ₹330000.00");
+		assertThat(sized.approved()).isTrue();
+		assertThat(sized.quantity()).isEqualTo(700);
+		assertThat(failed(decide(longPlan(800), in(SectorUse.NONE), PRICE_100))).isEmpty(); // no sector known: not counted
+	}
+
+	private static AccountState in(SectorUse sector) {
+		return new AccountState(bd("1000000"), bd("1000000"), 0, BigDecimal.ZERO, 0, BigDecimal.ZERO, BigDecimal.ZERO, 0,
+				null, null, null, OptionUse.NONE, sector);
+	}
+
+	@Test
+	void theMostAffordableNeedsNoStop() {
+		// 20% of ₹8,00,000 of exposure: 1,600 at ₹100, bought in full or on margin; 8,000 at ₹20 a share with room for it
+		assertThat(DisciplineEngine.affordable(DEFAULTS, FRESH, "NSE:INFY", Side.LONG, bd("100"), 1, Contract.PLAIN, Margin.FULL_VALUE)
+				.quantity()).isEqualTo(1600);
+		assertThat(DisciplineEngine.affordable(DEFAULTS, FRESH, "NSE:INFY", Side.LONG, bd("100"), 1, null, Margin.of(bd("20"), "margin"))
+				.quantity()).isEqualTo(1600);
+		assertThat(DisciplineEngine.affordable(rules(Map.of("exposure.maxPosition.percent", "100")), FRESH, "NSE:INFY", Side.LONG,
+				bd("100"), 1, null, Margin.of(bd("20"), "margin")).quantity()).isEqualTo(8000);
+		assertThat(DisciplineEngine.affordable(DEFAULTS, FRESH, "NSE:INFY", Side.LONG, bd("100"), 75, null, Margin.FULL_VALUE)
+				.quantity()).as("whole lots").isEqualTo(1575);
+		assertThat(DisciplineEngine.affordable(DEFAULTS, FRESH, "NSE:INFY", Side.SHORT, bd("100"), 1, null, Margin.unknown("not read"))
+				.quantity()).isZero();
 	}
 
 	@Test

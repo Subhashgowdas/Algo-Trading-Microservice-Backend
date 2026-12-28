@@ -15,12 +15,12 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.algotrade.orderservice.broker.port.BrokerPrices;
-import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.DayQuote;
 import com.algotrade.orderservice.broker.model.OrderRequest;
 import com.algotrade.orderservice.broker.model.SendResult;
+import com.algotrade.orderservice.broker.port.BrokerPrices;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.trading.OrderSide;
@@ -123,6 +123,26 @@ class PaperPriceFeedTest {
 
 		assertThat(h.plan(id).getStatus()).isEqualTo(PlanStatus.PENDING_ENTRY);
 		assertThat(h.prices.all(TradingHarness.USER)).isEmpty();
+	}
+
+	@Test
+	void theBrokerTheTraderIsLoggedInToGivesThePrices() {
+		BrokerPrices fyers = mock(BrokerPrices.class);
+		when(fyers.dayQuotes(eq(TradingHarness.USER), any())).thenReturn(Map.of("NSE:INFY",
+				new DayQuote("NSE:INFY", new BigDecimal("1005"), new BigDecimal("1000"), h.clock.instant())));
+		when(fyers.dayQuotes(eq(OTHER), any())).thenThrow(new BrokerDataException(Reason.NOT_LOGGED_IN, "no Fyers"));
+		loggedOut(TradingHarness.USER);
+		loggedOut(OTHER);
+		PaperPrices both = new PaperPrices(code -> "FYERS".equals(code) ? Optional.of(fyers) : feed(code), h.prices,
+				new PaperProperties(new BigDecimal("1000000"), "ZERODHA, fyers", null), h.clock);
+
+		PaperPrices.Read read = both.read(TradingHarness.USER, List.of("NSE:INFY"));
+		assertThat(read.prices().get("NSE:INFY").source()).isEqualTo("FYERS");
+		assertThat(read.loginNeeded()).isFalse();
+
+		PaperPrices.Read none = both.read(OTHER, List.of("NSE:INFY"));
+		assertThat(none.loginNeeded()).isTrue();
+		assertThat(none.note()).contains("Zerodha or Fyers");
 	}
 
 	@Test

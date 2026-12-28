@@ -8,7 +8,7 @@ param([switch]$SkipTests)
 $ErrorActionPreference = 'Continue'
 
 $libraries = 'common-cache-infrastructure', 'algotrade-security-starter', 'algotrade-email-starter'
-$services = 'auth-service', 'broker-service', 'order-service', 'market-data-service', 'execution-gateway', 'notification-service'
+$services = 'auth-service', 'broker-service', 'order-service', 'market-data-service', 'execution-gateway', 'notification-service', 'news-service'
 
 $root = Split-Path -Parent $PSScriptRoot
 $mvnArgs = @('-q')

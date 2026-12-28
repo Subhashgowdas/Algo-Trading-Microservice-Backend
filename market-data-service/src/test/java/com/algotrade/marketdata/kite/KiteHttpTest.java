@@ -16,17 +16,17 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPOutputStream;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import com.algotrade.marketdata.config.MarketDataProperties;
-import com.algotrade.marketdata.kite.MarketDataException.Reason;
-import com.algotrade.security.brokersession.BrokerSession;
-import com.github.tomakehurst.wiremock.WireMockServer;
-import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
-
 import tools.jackson.databind.JsonNode;
+
+import com.algotrade.marketdata.broker.MarketDataException;
+import com.algotrade.marketdata.broker.MarketDataException.Reason;
+import com.algotrade.marketdata.config.MarketDataProperties;
+import com.algotrade.security.brokersession.BrokerSession;
 
 /** Kite's REST API as the contract says: headers, query parameters, answers and refusals. */
 class KiteHttpTest {
@@ -41,7 +41,7 @@ class KiteHttpTest {
 		kite = new WireMockServer(WireMockConfiguration.options().dynamicPort());
 		kite.start();
 		http = new KiteHttp(new MarketDataProperties.Kite(true, URI.create(kite.baseUrl()), URI.create("wss://x"),
-				Duration.ofSeconds(2), Duration.ofSeconds(2), 3000, 3, 1));
+				Duration.ofSeconds(2), Duration.ofSeconds(2), 3000, 3, 1, Duration.ofSeconds(10)));
 	}
 
 	@AfterEach

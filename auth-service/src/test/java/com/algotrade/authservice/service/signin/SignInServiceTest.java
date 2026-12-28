@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import com.algotrade.authservice.entity.User;
 import com.algotrade.authservice.exception.AccountLockedException;
 import com.algotrade.authservice.exception.ChallengeExpiredException;
+import com.algotrade.authservice.exception.InvalidOtpException;
 import com.algotrade.authservice.exception.LoginFailedException;
 import com.algotrade.authservice.exception.TooManyRequestsException;
 import com.algotrade.authservice.repository.UserRepository;
@@ -43,6 +44,7 @@ class SignInServiceTest {
 
 	private static final String EMAIL = "owner@example.com";
 	private static final String IP = "203.0.113.9";
+	private static final Instant ISSUED = Instant.parse("2026-12-27T00:00:00Z");
 	private static final Instant LATER = Instant.parse("2030-01-01T00:00:00Z");
 
 	private final UserRepository users = mock(UserRepository.class);
@@ -126,7 +128,7 @@ class SignInServiceTest {
 
 	@Test
 	void aRightCodeConsumesTheChallengeAndCanTrustTheBrowser() {
-		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.VERIFY, LATER, null)));
+		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.VERIFY, ISSUED, LATER)));
 		TrustedDeviceService.Issued trust = new TrustedDeviceService.Issued("trust", LATER);
 		when(trusted.trust(eq(7L), any())).thenReturn(trust);
 
@@ -139,7 +141,7 @@ class SignInServiceTest {
 
 	@Test
 	void aSetupChallengeCannotBeUsedToSkipTheCode() {
-		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.SETUP, LATER, "v1.x")));
+		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.SETUP, ISSUED, LATER)));
 
 		assertThatThrownBy(() -> service.verify("challenge", Method.TOTP, "123456", false, ClientInfo.UNKNOWN))
 				.isInstanceOf(ChallengeExpiredException.class);
@@ -148,7 +150,7 @@ class SignInServiceTest {
 
 	@Test
 	void tooManyWrongCodesEndTheSignInAttempt() {
-		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.VERIFY, LATER, null)));
+		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.VERIFY, ISSUED, LATER)));
 		doThrow(new TooManyRequestsException("Too many", Duration.ofMinutes(15)))
 				.when(twoFactor).verify(7L, Method.TOTP, "000000");
 
@@ -158,14 +160,40 @@ class SignInServiceTest {
 	}
 
 	@Test
-	void setupKeepsOneSecretPerChallenge() {
-		Challenge fresh = new Challenge(7, Purpose.SETUP, LATER, null);
-		when(challenges.find("challenge")).thenReturn(Optional.of(fresh));
-		when(twoFactor.newPendingSecret(7L)).thenReturn("v1.pending");
+	void setupHasItsSecretBeforeThePageAsksForIt() {
+		when(twoFactor.isRequired()).thenReturn(true);
 
-		service.setup("challenge");
+		service.password(EMAIL, "right", null, IP);
 
-		verify(challenges).attachPendingSecret("challenge", fresh, "v1.pending");
-		verify(twoFactor).enrollment(7L, "v1.pending", EMAIL);
+		verify(twoFactor).prepareSetup(7L);
+	}
+
+	@Test
+	void aWrongCodeDuringSetupLeavesTheStepOpen() {
+		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.SETUP, ISSUED, LATER)));
+		when(twoFactor.enable(7L, "000000")).thenThrow(new InvalidOtpException("wrong"));
+
+		assertThatThrownBy(() -> service.confirmSetup("challenge", "000000", false, ClientInfo.UNKNOWN))
+				.isInstanceOf(InvalidOtpException.class);
+		verify(challenges, never()).consume(anyString());
+	}
+
+	@Test
+	void setupFinishedInAnotherTabMeansSigningInAgain() {
+		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.SETUP, ISSUED, LATER)));
+		when(twoFactor.isEnabled(7L)).thenReturn(true);
+
+		assertThatThrownBy(() -> service.setup("challenge")).isInstanceOf(ChallengeExpiredException.class);
+	}
+
+	@Test
+	void aStepFromBeforeAPasswordChangeIsWorthNothing() {
+		when(challenges.find("challenge")).thenReturn(Optional.of(new Challenge(7, Purpose.SETUP, ISSUED, LATER)));
+		user.setPasswordChangedAt(ISSUED.plusSeconds(1));
+
+		assertThatThrownBy(() -> service.setup("challenge")).isInstanceOf(ChallengeExpiredException.class);
+		assertThatThrownBy(() -> service.confirmSetup("challenge", "123456", false, ClientInfo.UNKNOWN))
+				.isInstanceOf(ChallengeExpiredException.class);
+		verify(twoFactor, never()).enable(any(Long.class), anyString());
 	}
 }

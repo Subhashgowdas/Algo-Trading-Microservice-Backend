@@ -1,9 +1,11 @@
 package com.algotrade.orderservice.trading;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Optional;
+import java.util.function.BiFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.algotrade.orderservice.broker.Broker;
@@ -13,7 +15,10 @@ import com.algotrade.orderservice.broker.model.ErrorCategory;
 import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.broker.model.SendResult;
 import com.algotrade.orderservice.broker.port.PositionConversion;
-import com.algotrade.orderservice.discipline.Check;
+import com.algotrade.orderservice.mode.TradingMode;
+import com.algotrade.orderservice.paper.PaperAccount;
+import com.algotrade.orderservice.mode.TradingMode;
+import com.algotrade.orderservice.paper.PaperAccount;
 
 /**
  * Converting an open position to another product (MIS to CNC or NRML to hold it overnight, or
@@ -31,7 +36,7 @@ final class ProductConversion extends OrderPart {
 
 	private static final java.time.ZoneId MARKET_ZONE = java.time.ZoneId.of("Asia/Kolkata");
 
-	void convert(long userId, long planId, Product to) {
+	void convert(long userId, long planId, Product to, BiFunction<TradePlan, PaperAccount, BigDecimal> margin) {
 		drive(() -> {
 			locks.lock(userId);
 			requireReady();
@@ -46,7 +51,9 @@ final class ProductConversion extends OrderPart {
 						+ " the position cannot be converted now.");
 			}
 			Product from = plan.getProduct();
-			plan.requestConvert(to, clock.instant());
+			PaperAccount account = TradingMode.of(plan.getBrokerCode()) == TradingMode.PAPER ?
+					 accounts.locked(userId) : null;
+			plan.requestConvert(to, margin.apply(plan, account), clock.instant());
 			journal.plan(plan, JournalEvent.CONVERT_REQUESTED, "Converting " + from + " to " + to + ": the stop and target come off"
 					+ " first and go back in " + to + ".");
 			live(plan, PROTECTIVE).forEach(dispatcher::requestCancel);
@@ -166,7 +173,13 @@ final class ProductConversion extends OrderPart {
 
 	private void convertDone(TradePlan plan) {
 		Product from = plan.getProduct();
-		plan.converted(clock.instant());
+		Instant now = clock.instant();
+		BigDecimal more = plan.converted(now);
+		if (more.signum() > 0) {
+			events.publishEvent(new PlanMoney.Blocked(plan, more, now));
+		} else if (more.signum() < 0) {
+			events.publishEvent(new PlanMoney.Released(plan, more.negate(), BigDecimal.ZERO, now));
+		}
 		journal.plan(plan, JournalEvent.CONVERTED, "Converted from " + from + " to " + plan.getProduct() + ".");
 		afterConvert(plan);
 	}

@@ -8,6 +8,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,9 +28,11 @@ import com.algotrade.orderservice.trading.TradingException;
 
 /**
  * Contract multipliers and freeze limits: what one quantity of a contract is worth, and the most one order
- * may hold. Brokers publish neither through their API (Kite shows the multiplier only on a position), so the
- * admin keeps both, effective-dated like charge rates. A plan reads them through {@link #contract}: paper with
- * its price feed broker's, so a paper trade is sized and valued as the same trade would be live.
+ * may hold. An admin keeps both, effective-dated like charge rates; a multiplier nobody keeps is taken from the
+ * broker's instrument list, where the broker publishes it (Fyers does, Kite shows it only on a position). A plan
+ * reads them through {@link #contract}: paper with those of the broker the trader is logged in to, so a paper
+ * trade is sized and valued as the same trade would be live. The size of a contract is the exchange's, so paper,
+ * which goes by several brokers, takes it from any of them that says it; a live account only from its own.
  * <p>
  * The underlying is the {@code name} column of the broker's instrument list (CRUDEOIL for CRUDEOIL26JANFUT).
  * <p>
@@ -38,8 +41,6 @@ import com.algotrade.orderservice.trading.TradingException;
  */
 @Service
 public class ContractSpecs {
-
-	/** Exchanges whose quantity is counted in contracts, each worth a multiplier of units. */
 
 	static final Duration MAX_AHEAD = Duration.ofDays(366);
 	static final Duration SLACK = Duration.ofMinutes(5);
@@ -89,49 +90,58 @@ public class ContractSpecs {
 	}
 
 	/**
-	 * What {@code instrument} (EXCHANGE:SYMBOL) is at {@code brokerCode} now (PAPER: at its feed broker). An
-	 * MCX, CDS or BCD contract whose multiplier is not kept comes back with a {@code problem}, never a guess.
+	 * What {@code instrument} (EXCHANGE:SYMBOL) is at {@code brokerCode} for {@code userId} now (PAPER: at the broker
+	 * the trader is logged in to). An MCX, CDS or BCD contract whose multiplier is not known comes back with a
+	 * {@code problem}, never a guess.
 	 */
-	public Contract contract(String brokerCode, String instrument) {
+	public Contract contract(long userId, String brokerCode, String instrument) {
 		String broker = brokerCode == null ? "" : brokerCode.trim().toUpperCase(Locale.ROOT);
-		String ratesBroker = brokers.marketCode(broker);
+		List<String> markets = brokers.marketCodes(broker, userId);
 		String text = instrument == null ? "" : instrument.trim().toUpperCase(Locale.ROOT);
 		int colon = text.indexOf(':');
 		String exchange = Segment.exchangeOf(text);
 		boolean multiplied = Exchange.find(exchange).map(Exchange::quantityInContracts).orElse(false);
-		if (ratesBroker == null || ratesBroker.isBlank() || colon < 1) {
-			return multiplied ? problem("Paper has no price feed broker (app.paper.price-feed), so the contract"
-					+ " multiplier of " + text + " is unknown.") : Contract.PLAIN;
+		if (markets.isEmpty() || colon < 1) {
+			return multiplied ? problem("Paper has no price feed broker (app.paper.price-feed), so the contract size of "
+					+ text + " is unknown.") : Contract.PLAIN;
 		}
-		String underlying = instruments.find(ratesBroker, exchange, text.substring(colon + 1))
-				.map(InstrumentView::name).map(n -> n.trim().toUpperCase(Locale.ROOT)).filter(n -> !n.isEmpty())
-				.orElse(null);
+		Optional<InstrumentView> listed = instruments.find(brokers.listCode(broker), exchange, text.substring(colon + 1));
+		String underlying = listed.map(InstrumentView::name).map(n -> n.trim().toUpperCase(Locale.ROOT))
+				.filter(n -> !n.isEmpty()).orElse(null);
 		Instant now = clock.instant();
 		Specs held = specs.get();
 		BigDecimal multiplier = BigDecimal.ONE;
 		if (multiplied) {
 			if (underlying == null) {
-				return problem(text + " is not on " + ratesBroker + "'s instrument list here, so its contract"
-						+ " multiplier is unknown. Load the list and try again.");
+				return problem(text + " is not on " + BrokerProfile.name(markets.getFirst()) + "'s instrument list here, so"
+						+ " its contract size is unknown. Load the list and try again.");
 			}
-			Optional<ContractMultiplier> kept = held.multipliers().at(new Key(ratesBroker, exchange, underlying), now);
-			if (kept.isEmpty()) {
-				return problem("No contract multiplier for " + underlying + " on " + exchange + " at " + ratesBroker
-						+ ": one quantity is several units (Kite's positions show it as multiplier). An admin adds it"
-						+ " in contracts.");
+			Optional<BigDecimal> known = markets.stream().limit(1).flatMap(code -> kept(held, code, exchange, underlying, now))
+					.findFirst()
+					.or(() -> listed.map(InstrumentView::contractSize).filter(size -> size.signum() > 0))
+					.or(() -> markets.stream().skip(1).flatMap(code -> kept(held, code, exchange, underlying, now)).findFirst());
+			if (known.isEmpty()) {
+				return problem(BrokerProfile.name(markets.getFirst()) + " does not say how many units one " + underlying
+						+ " contract on " + exchange + " is, so its risk and value cannot be worked out. An admin adds it"
+						+ " under Contracts.");
 			}
-			multiplier = kept.get().getMultiplier();
+			multiplier = known.get();
 		}
 		// the underlying's own limit wins over the exchange's limit for every contract (*)
 		Optional<FreezeLimit> freeze = underlying == null ? Optional.empty()
-				: held.freezeLimits().at(new Key(ratesBroker, exchange, underlying), now);
+				: held.freezeLimits().at(new Key(markets.getFirst(), exchange, underlying), now);
 		if (freeze.isEmpty()) {
-			freeze = held.freezeLimits().at(new Key(ratesBroker, exchange, FreezeLimit.ANY), now);
+			freeze = held.freezeLimits().at(new Key(markets.getFirst(), exchange, FreezeLimit.ANY), now);
 		}
 		return new Contract(multiplier, freeze.map(FreezeLimit::getMaxQuantity).orElse(null),
 				freeze.map(f -> (FreezeLimit.ANY.equals(f.getUnderlying()) ? "every contract" : f.getUnderlying())
 						+ " on " + exchange).orElse(null),
 				null);
+	}
+
+	/** The multiplier an admin keeps for the underlying at {@code broker}, if any. */
+	private static Stream<BigDecimal> kept(Specs held, String broker, String exchange, String underlying, Instant now) {
+		return held.multipliers().at(new Key(broker, exchange, underlying), now).map(ContractMultiplier::getMultiplier).stream();
 	}
 
 	private static Contract problem(String why) {

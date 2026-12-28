@@ -18,11 +18,13 @@ final class InstrumentChecks {
 	private InstrumentChecks() {}
 
 	/**
-	 * @param entry   the limit price, or the last price for a market entry (null: unknown)
+	 * @param entry   the price the entry is judged at (null: unknown)
+	 * @param last    the last price (null: unknown)
 	 * @param listing the broker's list; null for paper (no listing or tick check then)
 	 * @return whether the plan has its shape (stop and target on the right sides of the entry)
 	 */
-	static boolean add(List<Check> checks, PlanRequest plan, BigDecimal entry, Listing listing, Contract spec) {
+	static boolean add(List<Check> checks, PlanRequest plan, BigDecimal entry, BigDecimal last, Listing listing,
+			Contract spec) {
 		String shapeProblem = shapeProblem(plan, entry);
 		boolean shaped = shapeProblem == null;
 		checks.add(shaped
@@ -30,6 +32,9 @@ final class InstrumentChecks {
 						? "Stop below and target above the entry."
 						: "Stop above and target below the entry.")
 				: Check.fail(CheckCode.PLAN_SHAPE, shapeProblem));
+		if (positive(plan.entryTrigger())) {
+			checks.add(PriceChecks.trigger(plan.side(), plan.entryTrigger(), plan.entryPrice(), last));
+		}
 		if (listing != null) {
 			checks.add(switch (listing) {
 				case Listing.Listed l -> Check.pass(CheckCode.LISTED, plan.instrument() + " is on " + l.broker()
@@ -40,9 +45,8 @@ final class InstrumentChecks {
 		}
 		if (listing instanceof Listing.Listed listed) {
 			Map<String, BigDecimal> prices = new LinkedHashMap<>();
-			if (plan.entryType() == EntryType.LIMIT) {
-				prices.put("entry", plan.entryPrice());
-			}
+			prices.put("entry", plan.entryPrice());
+			prices.put("trigger", plan.entryTrigger());
 			prices.put("stop", plan.stopPrice());
 			prices.put("target", plan.targetPrice());
 			checks.add(PriceChecks.tick(listed.tickSize(), prices, " Use a multiple of " + plain(listed.tickSize()) + "."));
@@ -57,21 +61,26 @@ final class InstrumentChecks {
 	}
 
 	private static String shapeProblem(PlanRequest plan, BigDecimal entry) {
+		if (plan.entryType().hasLimit() && !positive(plan.entryPrice())) {
+			return "A limit entry needs a positive entry price.";
+		}
+		if (plan.entryType().hasTrigger() && !positive(plan.entryTrigger())) {
+			return "A stop-loss entry needs a positive trigger price.";
+		}
 		if (!positive(entry)) {
-			return plan.entryType() == EntryType.LIMIT ? "A limit entry needs a positive entry price."
-					: "A market entry needs a current price.";
+			return "A market entry needs a current price.";
 		}
 		if (!positive(plan.stopPrice()) || !positive(plan.targetPrice())) {
 			return "Every plan needs a stop and a target.";
 		}
-		boolean ok = plan.side() == Side.LONG
-				? plan.stopPrice().compareTo(entry) < 0 && plan.targetPrice().compareTo(entry) > 0
-				: plan.stopPrice().compareTo(entry) > 0 && plan.targetPrice().compareTo(entry) < 0;
-		if (ok) {
+		BigDecimal first = plan.entryType().hasTrigger() ? plan.entryTrigger() : entry;
+		if (PriceChecks.shaped(plan.side(), first, entry, plan.stopPrice(), plan.targetPrice())) {
 			return null;
 		}
+		String target = first.compareTo(entry) == 0 ? "it." : "the limit (" + money(entry) + ").";
+		String entered = first.compareTo(entry) == 0 ? "the entry (" : "the entry's trigger (";
 		return plan.side() == Side.LONG
-				? "For a long trade the stop must be below the entry (" + money(entry) + ") and the target above it."
-				: "For a short trade the stop must be above the entry (" + money(entry) + ") and the target below it.";
+				? "For a long trade the stop must be below " + entered + money(first) + ") and the target above " + target
+				: "For a short trade the stop must be above " + entered + money(first) + ") and the target below " + target;
 	}
 }

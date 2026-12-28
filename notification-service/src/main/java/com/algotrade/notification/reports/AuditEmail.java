@@ -76,6 +76,8 @@ public class AuditEmail {
 		model.put("sebiFee", Text.money(c.sebiFee()));
 		model.put("ipft", Text.money(c.ipft()));
 		model.put("dpCharge", Text.money(c.dpCharge()));
+		model.put("pledge", Text.money(c.pledge()));
+		model.put("interest", Text.money(c.interest()));
 		model.put("fees", Text.money(c.fees()));
 		model.put("stt", Text.money(c.stt()));
 		model.put("stampDuty", Text.money(c.stampDuty()));
@@ -123,14 +125,14 @@ public class AuditEmail {
 	/** The example an edited template is tried on: the real model of a made-up audit, so it always fits. */
 	private static EmailTemplateType type(Period period) {
 		LocalDate to = LocalDate.of(2026, 12, 24);
-		Costs costs = new Costs(money("80"), money("12.40"), money("0.40"), money("0.10"), money("15.34"), money("108.24"),
-				money("96"), money("14.20"), money("16.71"), money("126.91"), money("235.15"), 0);
-		Totals now = new Totals(5, 3, 2, money("60"), 10, money("4150"), money("1320"), money("2830"), costs, money("2594.85"),
-				money("185000"), money("1.53"), money("1.40"), new Shares(money("31.81"), money("2.61"), money("3.06"), money("62.53")));
-		Totals earlier = new Totals(4, 2, 2, money("50"), 8, money("3000"), money("1200"), money("1800"), costs, money("1564.85"),
-				money("150000"), money("1.20"), money("1.04"), null);
+		Costs costs = new Costs(money("80"), money("12.40"), money("0.40"), money("0.10"), money("15.34"), money("30"),
+				money("12.40"), money("150.64"), money("96"), money("14.20"), money("22.11"), money("132.31"), money("282.95"), 0);
+		Totals now = new Totals(5, 3, 2, money("60"), 10, money("4150"), money("1320"), money("2830"), costs, money("2547.05"),
+				money("185000"), money("1.53"), money("1.38"), new Shares(money("31.81"), money("3.63"), money("3.19"), money("61.37")));
+		Totals earlier = new Totals(4, 2, 2, money("50"), 8, money("3000"), money("1200"), money("1800"), costs, money("1517.05"),
+				money("150000"), money("1.20"), money("1.01"), null);
 		Audit audit = new Audit(1, TradingMode.LIVE, period.from(to), to, now, 1,
-				new Comparison(period.from(period.before(to)), period.before(to), earlier, money("1030"), money("65.82")),
+				new Comparison(period.from(period.before(to)), period.before(to), earlier, money("1030"), money("67.89")),
 				List.of(new InstrumentResult("NSE:INFY", 3, 2, 1, money("2950"), money("130.15"), money("2819.85")),
 						new InstrumentResult("NSE:TCS", 2, 1, 1, money("-120"), money("105"), money("-225"))),
 				List.of(new LosingTrade("NSE:TCS", "LONG", "MIS", 10, money("4120"), money("4035"), "STOP", money("-850"))));

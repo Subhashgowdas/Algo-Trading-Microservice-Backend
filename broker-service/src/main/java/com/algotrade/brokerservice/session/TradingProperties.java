@@ -47,7 +47,7 @@ public record TradingProperties(String zone, List<DayOfWeek> days, List<String> 
 				? List.copyOf(EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY)) : List.copyOf(days);
 		holidays = holidays == null ? List.of() : List.copyOf(holidays);
 		markets = markets == null || markets.isEmpty()
-				? Map.of("NSE", new Market("09:15", "15:30", null))
+				? Map.of("NSE", new Market("09:15", "15:45", null))
 				: new TreeMap<>(markets);
 		// Fail at startup, not on the first request, if a value cannot be read.
 		ZoneId.of(zone);

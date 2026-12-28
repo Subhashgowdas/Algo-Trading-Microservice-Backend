@@ -29,10 +29,12 @@ import com.algotrade.common.cache.CacheService;
  *
  * <ul>
  *   <li>Secrets are encrypted at rest ({@link SecretCipher}); a pending secret (shown while the user
- *       scans the QR code) is encrypted too, with its own context.</li>
+ *       scans the QR code) is encrypted too, with its own context. A user has one pending secret, whether
+ *       they set up while signing in or in Settings: whoever leaves and comes back sees the same QR code.</li>
  *   <li>A code is accepted once: the step of the last accepted code is stored, under a row lock.</li>
- *   <li>Wrong codes are limited per user ({@code app.two-factor.verify-attempts} per
- *       {@code verify-window}), across sign-ins and Settings; this fails closed.</li>
+ *   <li>Wrong codes at sign-in are limited per user ({@code app.two-factor.verify-attempts} per
+ *       {@code verify-window}), across sign-ins and Settings; this fails closed. During setup
+ *       they are not: the user has the secret on screen, so there is nothing to guess.</li>
  * </ul>
  */
 @Service
@@ -100,13 +102,21 @@ public class TwoFactorService {
 
 	// ------------------------------------------------------------------ setup
 
-	/** A new secret for the user to scan, encrypted for keeping until they confirm it. */
-	public String newPendingSecret(long userId) {
-		return cipher.encrypt(Totp.newSecret(random), pendingContext(userId));
+	/** Makes sure the user has a secret to scan: the one of a setup they left, else a new one. */
+	public void prepareSetup(long userId) {
+		String pending = pendingSecret(userId)
+				.orElseGet(() -> cipher.encrypt(Totp.newSecret(random), pendingContext(userId)));
+		cache.set(ENROLL_PREFIX + userId, pending, properties.setupSecretTtl().toSeconds(), TimeUnit.SECONDS);
 	}
 
-	public Enrollment enrollment(long userId, String pendingSecret, String accountEmail) {
-		String secret = Base32.encode(cipher.decrypt(pendingSecret, pendingContext(userId)));
+	/** Forgets a setup that was left: whoever saw its QR code must not know the secret of a later one. */
+	public void forgetSetup(long userId) {
+		cache.delete(ENROLL_PREFIX + userId);
+	}
+
+	/** What {@link #prepareSetup} left to scan. */
+	public Enrollment enrollment(long userId, String accountEmail) {
+		String secret = Base32.encode(cipher.decrypt(requirePendingSecret(userId), pendingContext(userId)));
 		return new Enrollment(secret, Totp.otpauthUri(properties.issuer(), accountEmail, secret), accountEmail);
 	}
 
@@ -115,19 +125,19 @@ public class TwoFactorService {
 	 * codes, shown to the user this once.
 	 */
 	@Transactional
-	public List<String> enable(long userId, String pendingSecret, String code) {
+	public List<String> enable(long userId, String code) {
 		if (twoFactors.existsById(userId)) {
 			throw new TwoFactorStateException("TWO_FACTOR_ALREADY_ENABLED", "Two-factor sign-in is already set up.");
 		}
-		countAttempt(userId);
-		byte[] secret = cipher.decrypt(pendingSecret, pendingContext(userId));
+		byte[] secret = cipher.decrypt(requirePendingSecret(userId), pendingContext(userId));
 		long step = Totp.matchingStep(secret, code, Totp.stepAt(clock.instant()));
 		if (step < 0) {
 			throw new InvalidOtpException(WRONG_CODE);
 		}
-		rateLimiter.reset(ATTEMPTS_KEY + userId);
 		twoFactors.save(new UserTwoFactor(userId, cipher.encrypt(secret, storedContext(userId)), clock.instant(), step));
-		return replaceBackupCodes(userId);
+		List<String> codes = replaceBackupCodes(userId);
+		forgetSetup(userId);
+		return codes;
 	}
 
 	/** Settings: start setting up two-factor (only where it is optional, or after it was reset). */
@@ -135,23 +145,17 @@ public class TwoFactorService {
 		if (twoFactors.existsById(userId)) {
 			throw new TwoFactorStateException("TWO_FACTOR_ALREADY_ENABLED", "Two-factor sign-in is already set up.");
 		}
-		String key = ENROLL_PREFIX + userId;
-		String pending = cache.get(key).map(Object::toString).orElse(null);
-		if (pending == null) {
-			pending = newPendingSecret(userId);
-			cache.set(key, pending, properties.challengeTtl().toSeconds(), TimeUnit.SECONDS);
-		}
-		return enrollment(userId, pending, accountEmail);
+		prepareSetup(userId);
+		return enrollment(userId, accountEmail);
 	}
 
-	@Transactional
-	public List<String> finishEnrollment(long userId, String code) {
-		String key = ENROLL_PREFIX + userId;
-		String pending = cache.get(key).map(Object::toString).orElseThrow(() -> new TwoFactorStateException(
+	private Optional<String> pendingSecret(long userId) {
+		return cache.get(ENROLL_PREFIX + userId).map(Object::toString);
+	}
+
+	private String requirePendingSecret(long userId) {
+		return pendingSecret(userId).orElseThrow(() -> new TwoFactorStateException(
 				"TWO_FACTOR_SETUP_EXPIRED", "Setup took too long. Start again to get a new QR code."));
-		List<String> codes = enable(userId, pending, code);
-		cache.delete(key);
-		return codes;
 	}
 
 	// ------------------------------------------------------------------ checking codes

@@ -1,5 +1,6 @@
 package com.algotrade.orderservice.trading;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -19,7 +20,8 @@ import com.algotrade.orderservice.broker.model.SendResult;
 import com.algotrade.orderservice.broker.port.BrokerOrders;
 import com.algotrade.orderservice.broker.port.GttOrders;
 import com.algotrade.orderservice.charges.ChargesService;
-import com.algotrade.orderservice.config.GttProperties;
+import com.algotrade.orderservice.config.ProtectionProperties;
+import com.algotrade.orderservice.config.StrategyProperties;
 import com.algotrade.orderservice.paper.PaperAccounts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,7 +32,8 @@ import org.springframework.context.ApplicationEventPublisher;
  * changes, broker calls that never throw, and the {@link OrderWork} queue. The parts call each other
  * directly; the order manager wires them once, before any work runs.
  */
-abstract sealed class OrderPart permits PlanLifecycle, OrderDispatcher, OrderLookups, OrderAmendments, ProductConversion, GttProtection {
+abstract sealed class OrderPart permits PlanLifecycle, OrderDispatcher, OrderLookups, OrderAmendments, ProductConversion, GttProtection,
+		StrategyLifecycle {
 
 	private static final Logger log = LoggerFactory.getLogger(OrderManager.class);
 
@@ -42,7 +45,9 @@ abstract sealed class OrderPart permits PlanLifecycle, OrderDispatcher, OrderLoo
 	final BrokerOrderRepository orders;
 	final OrderChangeRepository changes;
 	final GttTriggerRepository gtts;
-	final GttProperties gttSettings;
+	final OptionStrategyRepository strategies;
+	final ProtectionProperties protectionSettings;
+	final StrategyProperties strategySettings;
 	final PaperAccounts accounts;
 	final AccountLocks locks;
 	final Journal journal;
@@ -59,6 +64,7 @@ abstract sealed class OrderPart permits PlanLifecycle, OrderDispatcher, OrderLoo
 	OrderAmendments amendments;
 	ProductConversion conversion;
 	GttProtection protection;
+	StrategyLifecycle strategy;
 
 	OrderPart(OrderTools tools) {
 		this.brokers = tools.brokers();
@@ -66,7 +72,9 @@ abstract sealed class OrderPart permits PlanLifecycle, OrderDispatcher, OrderLoo
 		this.orders = tools.orders();
 		this.changes = tools.changes();
 		this.gtts = tools.gtts();
-		this.gttSettings = tools.gttSettings();
+		this.strategies = tools.strategies();
+		this.protectionSettings = tools.protectionSettings();
+		this.strategySettings = tools.strategySettings();
 		this.accounts = tools.accounts();
 		this.locks = tools.locks();
 		this.journal = tools.journal();
@@ -79,13 +87,15 @@ abstract sealed class OrderPart permits PlanLifecycle, OrderDispatcher, OrderLoo
 	}
 
 	/** Each part reaches the others through these. */
-	final void wire(PlanLifecycle lifecycle, OrderDispatcher dispatcher, OrderLookups lookups, OrderAmendments amendments, ProductConversion conversion, GttProtection protection) {
+	final void wire(PlanLifecycle lifecycle, OrderDispatcher dispatcher, OrderLookups lookups, OrderAmendments amendments, ProductConversion conversion, GttProtection protection,
+			StrategyLifecycle strategy) {
 		this.lifecycle = lifecycle;
 		this.dispatcher = dispatcher;
 		this.lookups = lookups;
 		this.amendments = amendments;
 		this.conversion = conversion;
 		this.protection = protection;
+		this.strategy = strategy;
 	}
 
 	<T> T drive(Supplier<T> body) {
@@ -223,6 +233,29 @@ abstract sealed class OrderPart permits PlanLifecycle, OrderDispatcher, OrderLoo
 	List<BrokerOrder> live(TradePlan plan, Set<OrderRole> roles) {
 		return orders.findByPlanIdAndStatusIn(plan.getId(), LIVE).stream().filter(o -> roles.contains(o.getRole()))
 				.toList();
+	}
+
+	/** What of the position is still open: less what a closing order filled before the broker cancelled its rest. */
+	int openQuantity(TradePlan plan) {
+		int closed = orders.findByPlanIdOrderById(plan.getId()).stream()
+				.filter(o -> o.getRole() != OrderRole.ENTRY && o.getStatus() != OrderStatus.FILLED)
+				.mapToInt(BrokerOrder::getFilledQuantity).sum();
+		return plan.getQuantity() - closed;
+	}
+
+	/** How the broker takes the plan's stop: SL_M, or SL with a limit where its exchange takes no SL_M. */
+	OrderType stopType(TradePlan plan) {
+		return brokers.find(plan.getBrokerCode()).map(b -> b.rules().stopType(plan.getInstrument())).orElse(OrderType.SL_M);
+	}
+
+	/** The limit of a stop order of {@code type} at {@code stop}: a little beyond it, null for SL_M. */
+	BigDecimal stopLimit(TradePlan plan, OrderType type, BigDecimal stop) {
+		return type == OrderType.SL ? beyond(plan, stop) : null;
+	}
+
+	/** A limit a little beyond {@code price}, so an order closing the plan's position fills in a fast move. */
+	BigDecimal beyond(TradePlan plan, BigDecimal price) {
+		return ProtectedPrice.beyond(price, plan.entrySide().opposite(), protectionSettings.limitPercent(), plan.getTickSize());
 	}
 
 	/** The order, after taking its user's lock (null if it does not exist). */

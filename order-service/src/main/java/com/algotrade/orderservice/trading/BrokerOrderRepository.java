@@ -32,17 +32,20 @@ public interface BrokerOrderRepository extends JpaRepository<BrokerOrder, Long> 
 	/** An order known by the broker's id (one a GTT placed carries no tag of ours). */
 	Optional<BrokerOrder> findFirstByBrokerCodeAndBrokerOrderId(String brokerCode, String brokerOrderId);
 
-	/** Open stop orders that a GTT placed before {@code before} and that have not filled. */
+	/**
+	 * Orders that should have closed their position but have not filled since {@code before}: stops at their
+	 * limit (placed by a GTT, or their trigger reached) and exits.
+	 */
 	@Query("""
 			select o.id from BrokerOrder o
 			where o.status = com.algotrade.orderservice.trading.OrderStatus.OPEN
-			  and o.role = com.algotrade.orderservice.trading.OrderRole.STOP
-			  and o.gttId is not null
 			  and o.cancelRequestedAt is null
-			  and o.sentAt <= :before
+			  and ((o.role = com.algotrade.orderservice.trading.OrderRole.STOP
+			          and ((o.gttId is not null and o.sentAt <= :before) or o.triggeredAt <= :before))
+			       or (o.role = com.algotrade.orderservice.trading.OrderRole.EXIT and o.sentAt <= :before))
 			order by o.id
 			""")
-	List<Long> gttStopsUnfilled(Instant before, Limit limit);
+	List<Long> closingUnfilled(Instant before, Limit limit);
 
 	List<BrokerOrder> findByPlanIdInOrderById(Collection<Long> planIds);
 

@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
@@ -63,6 +64,24 @@ public class ChargeRateBook {
 			}
 		}
 		return ChargesCalculator.pick(found, side, exchange);
+	}
+
+	/**
+	 * The rates of delivery shares bought and sold on one day: intraday's, as on a contract note, with the
+	 * brokerage of the product they were traded in (MTF has its own; CNC shares pay the intraday one).
+	 */
+	public Map<ChargeRate.Component, ChargeRate> sameDay(String brokerCode, Segment segment, Instant at, OrderSide side,
+			String exchange) {
+		Map<ChargeRate.Component, ChargeRate> intraday = inForce(brokerCode, Segment.EQ_INTRADAY, at, side, exchange);
+		if (segment != Segment.EQ_MTF || intraday.isEmpty()) {
+			return intraday;
+		}
+		Map<ChargeRate.Component, ChargeRate> rates = new EnumMap<>(intraday);
+		ChargeRate own = inForce(brokerCode, segment, at, side, exchange).get(ChargeRate.Component.BROKERAGE);
+		if (own != null) {
+			rates.put(ChargeRate.Component.BROKERAGE, own);
+		}
+		return rates;
 	}
 
 	/** An admin added a rate: read them all again (after the commit). */

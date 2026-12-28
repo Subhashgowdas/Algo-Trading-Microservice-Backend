@@ -13,12 +13,13 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import com.algotrade.marketdata.TestClock;
+import com.algotrade.marketdata.broker.MarketDataException;
 import com.algotrade.marketdata.candles.Candle;
 import com.algotrade.marketdata.candles.Candles;
 import com.algotrade.marketdata.candles.Interval;
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.kite.MarketDataException;
+import com.algotrade.marketdata.kite.KiteFeed;
 import com.algotrade.marketdata.options.ExpirySettlements.Rule;
 import com.algotrade.marketdata.options.ExpirySettlements.Type;
 import com.algotrade.marketdata.port.CandleHistory;
@@ -38,9 +39,10 @@ class ExpirySettlementsTest {
 		return new Candles("ZERODHA", name, interval.wire(), continuous, days.getOrDefault(name, List.of()), false);
 	};
 
-	final ExpirySettlements settlements = new ExpirySettlements(history, new MarketDataProperties.Options(0.065, 15, 50,
+	final ExpirySettlements settlements = new ExpirySettlements(KiteFeed.BROKER, history, new MarketDataProperties.Options(0.065, 15, 50,
 			Map.of("NIFTY", "NSE:NIFTY 50", "SENSEX", "BSE:SENSEX"),
-			Map.of("NFO", java.time.LocalTime.of(15, 30), "BFO", java.time.LocalTime.of(15, 30))), clock);
+			Map.of("NFO", java.time.LocalTime.of(15, 30), "BFO", java.time.LocalTime.of(15, 30)), Map.of(),
+			java.time.Duration.ofMinutes(3), java.time.Duration.ofMinutes(1)), clock);
 
 	static Candle day(String localDate, String close) {
 		long time = LocalDate.parse(localDate).atStartOfDay(TestClock.IST).toEpochSecond();
@@ -81,7 +83,7 @@ class ExpirySettlementsTest {
 	}
 
 	@Test
-	void theCloseOfAFinishedDayIsKitesDayCandle() {
+	void theCloseOfAFinishedDayIsTheBrokersDayCandle() {
 		days.put("NSE:NIFTY 50", List.of(day("2026-12-29", "24187.35")));
 
 		var c = settlements.close(7, "nse:nifty 50", EXPIRY);
@@ -90,7 +92,7 @@ class ExpirySettlementsTest {
 		assertThat(c.verified()).isTrue();
 		assertThat(c.price()).isEqualByComparingTo("24187.35");
 		assertThat(c.instrument()).isEqualTo("NSE:NIFTY 50");
-		assertThat(c.source()).contains("Kite day close");
+		assertThat(c.source()).contains("Zerodha day close");
 		assertThat(asked).containsExactly("NSE:NIFTY 50 DAY 2026-12-29T00:00 2026-12-30T00:00");
 	}
 

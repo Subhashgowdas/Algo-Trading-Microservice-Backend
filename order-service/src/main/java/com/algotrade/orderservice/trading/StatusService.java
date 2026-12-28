@@ -65,7 +65,7 @@ public class StatusService {
 		return write.execute(tx -> {
 			PaperAccount account = data == null ? accounts.locked(userId) : null;
 			BigDecimal cash = data == null ? account.getCash() : data.funds();
-			AccountState state = inputs.state(userId, cash, broker, rules, null);
+			AccountState state = inputs.state(userId, cash, broker, rules, PlanInstrument.NONE);
 			AccountView view = data == null
 					? new AccountView(account.getStartingCapital(), account.getCash(), state.capital())
 					: new AccountView(null, state.cash(), state.capital());

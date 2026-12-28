@@ -43,6 +43,7 @@ class TwoFactorServiceTest {
 	private final BackupCodeRepository backupCodes = mock(BackupCodeRepository.class);
 	private final TrustedDeviceService trustedDevices = mock(TrustedDeviceService.class);
 	private final InMemoryRateLimiter rateLimiter = new InMemoryRateLimiter();
+	private final MapCache cache = new MapCache();
 	private final SecretCipher cipher = new SecretCipher(key());
 	private TwoFactorService service;
 
@@ -53,18 +54,18 @@ class TwoFactorServiceTest {
 
 	private TwoFactorService service(boolean required) {
 		TwoFactorProperties properties = new TwoFactorProperties(required, "AlgoTrade", Duration.ofMinutes(10),
-				Duration.ofDays(30), 10, null, 5, Duration.ofMinutes(15));
-		return new TwoFactorService(twoFactors, backupCodes, trustedDevices, cipher, rateLimiter, new MapCache(),
+				Duration.ofMinutes(30), Duration.ofHours(2), Duration.ofDays(30), 10, null, 5, Duration.ofMinutes(15));
+		return new TwoFactorService(twoFactors, backupCodes, trustedDevices, cipher, rateLimiter, cache,
 				properties, Clock.fixed(NOW, ZoneOffset.UTC));
 	}
 
 	@Test
 	void setupShowsTheSecretAndEnablesOnTheRightCode() {
-		String pending = service.newPendingSecret(USER);
-		var enrollment = service.enrollment(USER, pending, "owner@example.com");
+		service.prepareSetup(USER);
+		var enrollment = service.enrollment(USER, "owner@example.com");
 		assertThat(enrollment.otpauthUri()).contains("secret=" + enrollment.secret()).contains("AlgoTrade:owner");
 
-		List<String> codes = service.enable(USER, pending, currentCode(enrollment.secret()));
+		List<String> codes = service.enable(USER, currentCode(enrollment.secret()));
 
 		assertThat(codes).hasSize(10).doesNotHaveDuplicates();
 		ArgumentCaptor<UserTwoFactor> saved = ArgumentCaptor.forClass(UserTwoFactor.class);
@@ -73,14 +74,35 @@ class TwoFactorServiceTest {
 		assertThat(cipher.decrypt(saved.getValue().getSecretCiphertext(), "totp:" + USER))
 				.isEqualTo(Base32.decode(enrollment.secret()));
 		verify(backupCodes).deleteAllOfUser(USER);
+		assertThat(cache.keys()).as("the pending secret is gone").isEmpty();
 	}
 
 	@Test
-	void setupRejectsAWrongCode() {
-		String pending = service.newPendingSecret(USER);
+	void setupRejectsWrongCodesButNeverLocksTheUserOut() {
+		service.prepareSetup(USER);
+		String secret = service.enrollment(USER, "owner@example.com").secret();
 
-		assertThatThrownBy(() -> service.enable(USER, pending, "000000")).isInstanceOf(InvalidOtpException.class);
+		for (int i = 0; i < 10; i++) {
+			assertThatThrownBy(() -> service.enable(USER, "00000x")).isInstanceOf(InvalidOtpException.class);
+		}
 		verify(twoFactors, never()).save(any());
+
+		assertThat(service.enable(USER, currentCode(secret))).hasSize(10);
+	}
+
+	/** Whoever leaves the setup and comes back has the first QR code in their app already. */
+	@Test
+	void aSetupThatWasLeftShowsTheSameSecretAgain() {
+		service.prepareSetup(USER);
+		var first = service.enrollment(USER, "owner@example.com");
+
+		service.prepareSetup(USER); // signed in again
+		assertThat(service.enrollment(USER, "owner@example.com")).isEqualTo(first);
+		assertThat(service.startEnrollment(USER, "owner@example.com")).as("Settings too").isEqualTo(first);
+
+		service.forgetSetup(USER);
+		service.prepareSetup(USER);
+		assertThat(service.enrollment(USER, "owner@example.com").secret()).isNotEqualTo(first.secret());
 	}
 
 	@Test
@@ -144,7 +166,7 @@ class TwoFactorServiceTest {
 	void enablingTwiceIsAConflict() {
 		when(twoFactors.existsById(USER)).thenReturn(true);
 
-		assertThatThrownBy(() -> service.enable(USER, service.newPendingSecret(USER), "123456"))
+		assertThatThrownBy(() -> service.enable(USER, "123456"))
 				.isInstanceOf(TwoFactorStateException.class);
 		verify(backupCodes, never()).markUsed(anyLong(), anyString(), any());
 	}

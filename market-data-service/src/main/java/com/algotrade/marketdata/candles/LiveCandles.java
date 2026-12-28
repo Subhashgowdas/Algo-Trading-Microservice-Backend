@@ -7,13 +7,10 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.LongFunction;
-
-import org.springframework.scheduling.annotation.Scheduled;
 
 import com.algotrade.marketdata.ticks.Tick;
 
@@ -22,7 +19,10 @@ import com.algotrade.marketdata.ticks.Tick;
  * and close from the last price, volume from the rise in the day's traded volume, open interest
  * from the last tick. Longer intervals are folded from these minutes. They cover only the time
  * since the instrument was first streamed today, so {@link HistoricalService} folds them into
- * Kite's own candles ({@link Candle#merge}).
+ * the broker's own candles ({@link Candle#merge}).
+ * <p>
+ * A tick counts to the minute of its trade, not to the minute a bid changed, so a contract that does not trade
+ * gets no candle. A new high or low of the day that came between two ticks is not lost: the next tick tells it.
  */
 public class LiveCandles implements Consumer<Tick> {
 
@@ -33,6 +33,8 @@ public class LiveCandles implements Consumer<Tick> {
 		LocalDate day;
 		final TreeMap<Instant, Candle> minutes = new TreeMap<>();
 		Long lastVolume;
+		BigDecimal dayHigh;
+		BigDecimal dayLow;
 	}
 
 	private final Sessions sessions;
@@ -57,7 +59,7 @@ public class LiveCandles implements Consumer<Tick> {
 		if (exchange == null) {
 			return;
 		}
-		Instant at = tick.at();
+		Instant at = tick.lastTradeTime() != null ? tick.lastTradeTime() : tick.at();
 		Instant minute = sessions.bucket(exchange, Interval.MINUTE, at);
 		if (minute == null) {
 			return;
@@ -69,8 +71,10 @@ public class LiveCandles implements Consumer<Tick> {
 				s.day = day;
 				s.minutes.clear();
 				s.lastVolume = null;
-			} else if (day.isBefore(s.day)) {
-				return; // a late tick of an earlier day
+				s.dayHigh = null;
+				s.dayLow = null;
+			} else if (day.isBefore(s.day) || !s.minutes.isEmpty() && minute.isBefore(s.minutes.lastKey())) {
+				return; // late: the broker's own candle of that minute has it
 			}
 			long traded = 0;
 			if (tick.volume() != null) {
@@ -79,16 +83,26 @@ public class LiveCandles implements Consumer<Tick> {
 				}
 				s.lastVolume = tick.volume();
 			}
+			BigDecimal high = missed(tick.high(), s.dayHigh, price, 1);
+			BigDecimal low = missed(tick.low(), s.dayLow, price, -1);
+			s.dayHigh = tick.high() != null ? tick.high() : s.dayHigh;
+			s.dayLow = tick.low() != null ? tick.low() : s.dayLow;
 			Candle old = s.minutes.get(minute);
 			Candle next = old == null
-					? new Candle(minute.getEpochSecond(), price, price, price, price, traded, tick.oi())
-					: new Candle(old.time(), old.open(), old.high().max(price), old.low().min(price), price,
+					? new Candle(minute.getEpochSecond(), price, high, low, price, traded, tick.oi())
+					: new Candle(old.time(), old.open(), old.high().max(high), old.low().min(low), price,
 							old.volume() + traded, tick.oi() != null ? tick.oi() : old.oi());
 			s.minutes.put(minute, next);
 			while (s.minutes.size() > MAX_MINUTES) {
 				s.minutes.pollFirstEntry();
 			}
 		}
+	}
+
+	/** The day's extreme when it moved past {@code before} since the last tick, else the price itself. @param side 1: the high, -1: the low */
+	private static BigDecimal missed(BigDecimal now, BigDecimal before, BigDecimal price, int side) {
+		return now != null && before != null && now.signum() > 0 && now.compareTo(before) * side > 0 && now.compareTo(price) * side > 0
+				? now : price;
 	}
 
 	/** Today's live candles of {@code interval} (not DAY), oldest first. */
@@ -127,14 +141,19 @@ public class LiveCandles implements Consumer<Tick> {
 		return out;
 	}
 
-	/** The candle of {@code interval} now forming, if the instrument streamed in it. */
-	public Optional<Candle> forming(long token, String exchange, Interval interval) {
+	/**
+	 * What a reader who last got the candle starting at {@code since} (null: none yet) has to be sent:
+	 * that candle again, for its last ticks, and every later one. A new reader gets the forming one.
+	 */
+	public List<Candle> since(long token, String exchange, Interval interval, Long since) {
 		List<Candle> all = candles(token, exchange, interval);
-		return all.isEmpty() ? Optional.empty() : Optional.of(all.getLast());
+		if (since == null) {
+			return all.isEmpty() ? all : List.of(all.getLast());
+		}
+		return all.stream().filter(c -> c.time() >= since).toList();
 	}
 
-	/** Drops earlier days' series (hourly). */
-	@Scheduled(cron = "0 0 * * * *")
+	/** Drops earlier days' series. */
 	public void evictOldDays() {
 		LocalDate today = LocalDate.now(clock);
 		series.entrySet().removeIf(e -> {

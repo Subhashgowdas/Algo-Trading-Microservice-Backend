@@ -2,14 +2,18 @@ package com.algotrade.orderservice.zerodha;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.Map;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
+import com.algotrade.orderservice.broker.http.BrokerRoute;
+import com.algotrade.orderservice.broker.http.DirectRoute;
+
 /**
  * Settings for the Zerodha (Kite Connect v3) adapter, {@code app.brokers.zerodha.*}.
  *
- * @param enabled          turns the adapter on; its sessions come from broker-service, its calls go out by a {@link KiteRoute}
+ * @param enabled          turns the adapter on; its sessions come from broker-service, its calls go out by a {@link BrokerRoute}
  * @param baseUrl          the Kite API; a simulated Kite in tests
  * @param product          the product of an equity plan that names none: CNC (delivery, no auto
  *                         square-off) or MTF. Derivative plans default to NRML. A plan may choose its
@@ -40,5 +44,11 @@ public record ZerodhaProperties(
 		if (!marketProtection.matches("-1|[1-9][0-9]?(\\.[0-9]+)?|100")) {
 			throw new IllegalArgumentException("app.brokers.zerodha.market-protection must be -1 or 1-100");
 		}
+	}
+
+	/** Kite, and how it wants to be called. */
+	DirectRoute.Address address() {
+		return new DirectRoute.Address(baseUrl, "token {apiKey}:{accessToken}", Map.of("X-Kite-Version", "3"), connectTimeout,
+				readTimeout);
 	}
 }

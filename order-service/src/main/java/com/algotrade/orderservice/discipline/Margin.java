@@ -3,7 +3,7 @@ package com.algotrade.orderservice.discipline;
 import java.math.BigDecimal;
 
 /**
- * What the broker blocks for a plan's entry, for the funds check and for sizing by free funds.
+ * What the broker blocks for a plan's entry, for the funds check and for sizing by available margin.
  *
  * @param perUnit what one unit of quantity needs (the broker's margin for the order divided by its quantity);
  *                null: the full value (entry x multiplier)

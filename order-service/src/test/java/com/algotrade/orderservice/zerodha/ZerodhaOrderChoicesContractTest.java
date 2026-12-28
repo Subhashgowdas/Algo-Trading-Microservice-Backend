@@ -335,6 +335,20 @@ class ZerodhaOrderChoicesContractTest {
 	}
 
 	@Test
+	void slMarketOrdersAreRefusedForOptionsAndOnBseAndStopsGoThereAsSl() {
+		for (String none : List.of("NFO:NIFTY26DEC24000CE", "NFO:RELIANCE26DEC1500PE", "MCX:CRUDEOIL26DEC6000CE", "BSE:INFY",
+				"BFO:SENSEX26DECFUT")) {
+			OrderOptions options = OrderOptions.regular(Product.MIS);
+			assertThat(broker.rules().stopType(none)).as(none).isEqualTo(OrderType.SL);
+			assertThat(broker.rules().refusal(none, OrderType.SL, options)).as(none).isEmpty();
+			assertThat(broker.rules().refusal(none, OrderType.SL_M, options)).as(none)
+					.hasValueSatisfying(reason -> assertThat(reason).contains("Use SL with a limit price"));
+		}
+		assertThat(broker.rules().stopType("NSE:INFY")).isEqualTo(OrderType.SL_M);
+		assertThat(broker.rules().stopType("NFO:NIFTY26DECFUT")).isEqualTo(OrderType.SL_M);
+	}
+
+	@Test
 	void theDefaultProductIsTheConfiguredOneForEquityAndNrmlForTheRest() {
 		assertThat(broker.rules().defaultProduct("NSE:INFY")).isEqualTo(Product.CNC);
 		assertThat(broker.rules().defaultProduct("BSE:INFY")).isEqualTo(Product.CNC);

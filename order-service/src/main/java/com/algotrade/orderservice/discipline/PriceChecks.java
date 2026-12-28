@@ -11,39 +11,111 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
-/** Checks on prices, shared by a new plan and a change: a price we can trust, the band, the tick. */
+/** Checks on prices, shared by a new plan and a change: a price we can trust, the shape, the trigger, the band, the tick. */
 final class PriceChecks {
 
 	private PriceChecks() {}
 
 	/**
-	 * PRICE_AVAILABLE when there is no price, else PRICE_FRESH: at most the rules' age.
+	 * PRICE_AVAILABLE when there is no price, else PRICE_FRESH: at most the rules' age. While the market is
+	 * closed no price is newer than its last one, so that one is taken.
 	 *
-	 * @param what the instrument's name in the message
+	 * @param what   the instrument's name in the message
+	 * @param market null: its exchange's hours are not known
 	 */
-	static Check freshness(Quote quote, String what, TradingRules rules, Instant now) {
+	static Check freshness(Quote quote, String what, TradingRules rules, MarketSession market, Instant now) {
 		if (quote == null) {
 			return Check.fail(CheckCode.PRICE_AVAILABLE, "No price for " + what + " yet.");
 		}
-		long age = Math.max(0, Duration.between(quote.at(), now).toSeconds());
-		return age <= rules.stalePriceSeconds()
-				? Check.pass(CheckCode.PRICE_FRESH, "Price " + money(quote.lastPrice()) + " is " + age + "s old.")
-				: Check.fail(CheckCode.PRICE_FRESH, "The latest price is " + age + "s old; at most "
-						+ rules.stalePriceSeconds() + "s is allowed.");
+		if (closed(market)) {
+			return Check.pass(CheckCode.PRICE_FRESH, "Judged on the last price before the market closed, "
+					+ money(quote.lastPrice()) + ".");
+		}
+		return isFresh(quote, rules, now)
+				? Check.pass(CheckCode.PRICE_FRESH, "The price " + money(quote.lastPrice()) + " is live.")
+				: Check.fail(CheckCode.PRICE_FRESH, "Live prices of " + what + " stopped " + ago(quote, now) + " ago. Your rules"
+						+ " allow no order on a price older than " + rules.stalePriceSeconds() + " s.");
 	}
 
-	/** A limit price no further from the last price than the rules' band. */
-	static Check band(BigDecimal limit, BigDecimal last, TradingRules rules) {
-		BigDecimal away = limit.subtract(last).abs().multiply(HUNDRED).divide(last, 2, RoundingMode.HALF_UP);
-		return away.compareTo(rules.priceBandPercent()) <= 0
-				? Check.pass(CheckCode.PRICE_BAND, "Limit price is " + away + "% from the last price.")
-				: Check.fail(CheckCode.PRICE_BAND, "Limit price is " + away + "% from the last price "
-						+ money(last) + "; at most " + plain(rules.priceBandPercent()) + "% is allowed.");
+	static boolean closed(MarketSession market) {
+		return market != null && !market.open();
+	}
+
+	static boolean isFresh(Quote quote, TradingRules rules, Instant now) {
+		return Duration.between(quote.at(), now).toSeconds() <= rules.stalePriceSeconds();
+	}
+
+	/** "12 s", "5 min", "3 h", "2 days". */
+	static String ago(Quote quote, Instant now) {
+		Duration age = Duration.between(quote.at(), now);
+		return age.toSeconds() < 120 ? age.toSeconds() + " s" : age.toMinutes() < 120 ? age.toMinutes() + " min"
+				: age.toHours() < 48 ? age.toHours() + " h" : age.toDays() + " days";
 	}
 
 	/**
-	 * Every named price (entry, stop, target; in order, a null one skipped) a multiple of the tick, or
+	 * Whether stop and target are on their sides of the entry.
+	 *
+	 * @param first the first price the entry may fill at (a stop-loss entry's trigger): the stop is beyond it
+	 * @param worst the worst price it may fill at (its limit): the target is beyond it
+	 */
+	static boolean shaped(Side side, BigDecimal first, BigDecimal worst, BigDecimal stop, BigDecimal target) {
+		return side == Side.LONG ? stop.compareTo(first) < 0 && target.compareTo(worst) > 0
+				: stop.compareTo(first) > 0 && target.compareTo(worst) < 0;
+	}
+
+	/**
+	 * A stop-loss entry waits for the price to come to its trigger: a buy's is above the last price, a sell's
+	 * below, or it would go out at once (and the broker refuses it). Its limit is at the trigger or beyond, or
+	 * it could not fill when triggered.
+	 *
+	 * @param limit null: an entry with no limit
+	 * @param last  null: not compared (unknown, or an unchanged trigger)
+	 */
+	static Check trigger(Side side, BigDecimal trigger, BigDecimal limit, BigDecimal last) {
+		boolean buy = side == Side.LONG;
+		String beyond = buy ? "above" : "below";
+		if (last != null && (buy ? trigger.compareTo(last) <= 0 : trigger.compareTo(last) >= 0)) {
+			return Check.fail(CheckCode.ENTRY_TRIGGER, "A stop-loss entry to " + (buy ? "buy" : "sell") + " needs its trigger "
+					+ beyond + " the last price " + money(last) + ": at " + money(trigger)
+					+ " it would go out at once. Use a limit or market entry for that.");
+		}
+		if (limit != null && (buy ? limit.compareTo(trigger) < 0 : limit.compareTo(trigger) > 0)) {
+			return Check.fail(CheckCode.ENTRY_TRIGGER, "The limit " + money(limit) + " must be at the trigger " + money(trigger)
+					+ " or " + beyond + " it, or the entry could not fill once triggered.");
+		}
+		return Check.pass(CheckCode.ENTRY_TRIGGER, "The entry waits until the price comes to " + money(trigger) + ".");
+	}
+
+	/**
+	 * A limit that would pay far more than the market (or sell for far less) is usually a slip of the finger: it may
+	 * be at most the rules' band beyond the price it goes out at (the last one, or the trigger of a stop-loss entry).
+	 * On the other side of the market a limit only waits for a better price, however far.
+	 *
+	 * @param limit   null: the entry has no limit, and there is nothing to check
+	 * @param trigger null: it goes out now
+	 */
+	static Optional<Check> band(Side side, BigDecimal limit, BigDecimal trigger, BigDecimal last, TradingRules rules) {
+		BigDecimal from = trigger != null ? trigger : last;
+		if (limit == null || from == null || from.signum() <= 0) {
+			return Optional.empty();
+		}
+		boolean buy = side == Side.LONG;
+		BigDecimal beyond = buy ? limit.subtract(from) : from.subtract(limit);
+		String price = trigger != null ? "the trigger " + money(trigger) : "the last price " + money(last);
+		if (beyond.signum() <= 0) {
+			return Optional.of(Check.pass(CheckCode.PRICE_BAND, "The limit is at " + price + " or better."));
+		}
+		BigDecimal away = beyond.multiply(HUNDRED).divide(from, 2, RoundingMode.HALF_UP);
+		String where = "The limit is " + away + "% " + (buy ? "above " : "below ") + price;
+		return Optional.of(away.compareTo(rules.priceBandPercent()) <= 0
+				? Check.pass(CheckCode.PRICE_BAND, where + ".")
+				: Check.fail(CheckCode.PRICE_BAND, where + "; at most " + plain(rules.priceBandPercent()) + "% is allowed."));
+	}
+
+	/**
+	 * Every named price (entry, trigger, stop, target; in order, a null one skipped) a multiple of the tick, or
 	 * the broker refuses the order.
 	 *
 	 * @param advice added to a failure (empty: none)

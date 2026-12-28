@@ -7,24 +7,26 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** A WebSocket that records what is sent and can deliver frames to its listener. */
-final class FakeSocket implements WebSocket {
+public final class FakeSocket implements WebSocket {
 
-	final List<String> sent = new CopyOnWriteArrayList<>();
+	public final List<String> sent = new CopyOnWriteArrayList<>();
+	/** Binary messages sent, and an empty one for each ping. */
+	public final List<byte[]> bytes = new CopyOnWriteArrayList<>();
 	final WebSocket.Listener listener;
-	volatile boolean closed;
-	volatile boolean aborted;
+	public volatile boolean closed;
+	public volatile boolean aborted;
 
-	FakeSocket(WebSocket.Listener listener) {
+	public FakeSocket(WebSocket.Listener listener) {
 		this.listener = listener;
 	}
 
-	/** Kite sends a binary message. */
-	void deliver(ByteBuffer message) {
+	/** The broker sends a binary message. */
+	public void deliver(ByteBuffer message) {
 		listener.onBinary(this, message, true);
 	}
 
-	/** Kite drops the connection. */
-	void drop() {
+	/** The broker drops the connection. */
+	public void drop() {
 		closed = true;
 		listener.onClose(this, 1006, "gone");
 	}
@@ -37,11 +39,15 @@ final class FakeSocket implements WebSocket {
 
 	@Override
 	public CompletableFuture<WebSocket> sendBinary(ByteBuffer data, boolean last) {
+		byte[] copy = new byte[data.remaining()];
+		data.get(copy);
+		bytes.add(copy);
 		return CompletableFuture.completedFuture(this);
 	}
 
 	@Override
 	public CompletableFuture<WebSocket> sendPing(ByteBuffer message) {
+		bytes.add(new byte[0]);
 		return CompletableFuture.completedFuture(this);
 	}
 

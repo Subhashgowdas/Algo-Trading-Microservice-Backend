@@ -121,7 +121,7 @@ class BasketServiceTest {
 	}
 
 	static ItemBody item(String instrument, Side side, String entry) {
-		return new ItemBody(instrument, side, EntryType.LIMIT, new BigDecimal(entry),
+		return new ItemBody(instrument, side, EntryType.LIMIT, new BigDecimal(entry), null,
 				new BigDecimal(entry).multiply(new BigDecimal(side == Side.LONG ? "0.98" : "1.02")),
 				new BigDecimal(entry).multiply(new BigDecimal(side == Side.LONG ? "1.04" : "0.96")), 10, null, null, null,
 				null, null);
@@ -139,10 +139,10 @@ class BasketServiceTest {
 	static PlanView plan(long id, PlanStatus status, List<Check> checks) {
 		OrderView entry = new OrderView(id * 10, OrderRole.ENTRY, OrderSide.BUY, OrderType.LIMIT, 10, BigDecimal.ONE, null,
 				OrderStatus.OPEN, null, null, "T" + id, null, null, false, 0, false);
-		return new PlanView(id, "PAPER", "NSE:INFY", Side.LONG, EntryType.LIMIT, BigDecimal.ONE, BigDecimal.ONE,
-				BigDecimal.TEN, 10, BigDecimal.ONE, status, null, null, null, null, null, null, NOW, checks,
+		return new PlanView(id, "PAPER", "NSE:INFY", Side.LONG, EntryType.LIMIT, BigDecimal.ONE, null, BigDecimal.ONE,
+				BigDecimal.TEN, 10, BigDecimal.ONE, BigDecimal.TEN, BigDecimal.TEN, status, null, null, null, null, null, null, NOW, checks,
 				status == PlanStatus.REJECTED ? List.of() : List.of(entry), null, false, Product.MIS, null, null, null,
-				null, List.of(), null, null, null);
+				null, List.of(), null, null, null, null);
 	}
 
 	static Decision approved(int quantity, String price) {
@@ -228,7 +228,7 @@ class BasketServiceTest {
 		long id = basket("PAPER", item("NSE:INFY", Side.LONG, "1500"), item("NSE:TCS", Side.SHORT, "3000"));
 		when(trading.check(eq(USER), eq(ROLES), any())).thenReturn(approved(10, "1500"),
 				new Decision(false, 0, new BigDecimal("3000"), BigDecimal.ZERO, List.of()));
-		when(trading.freeFunds(USER, "PAPER")).thenReturn(new BigDecimal("20000"));
+		when(trading.availableMargin(USER, ROLES, "PAPER")).thenReturn(new BigDecimal("20000"));
 
 		CheckView view = service.check(USER, ROLES, id);
 
@@ -247,7 +247,7 @@ class BasketServiceTest {
 		when(trading.check(eq(USER), eq(ROLES), any())).thenReturn(approved(75, "120"), approved(75, "40"));
 		when(trading.basketMargin(eq(USER), eq("ZERODHA"), any())).thenReturn(new BasketMargin(new BigDecimal("150000"),
 				new BigDecimal("42000"), List.of(new BigDecimal("147000"), new BigDecimal("3000"))));
-		when(trading.freeFunds(USER, "ZERODHA")).thenReturn(new BigDecimal("40000"));
+		when(trading.availableMargin(USER, ROLES, "ZERODHA")).thenReturn(new BigDecimal("40000"));
 
 		CheckView view = service.check(USER, ROLES, id);
 

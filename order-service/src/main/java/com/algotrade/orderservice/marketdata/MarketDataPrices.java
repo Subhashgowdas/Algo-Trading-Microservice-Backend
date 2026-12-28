@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import com.algotrade.orderservice.broker.BrokerProfile;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.DayQuote;
@@ -112,7 +113,15 @@ public final class MarketDataPrices implements BrokerPrices {
 		return instruments.stream().allMatch(i -> read.containsKey(i) || dayQuotes.peek(new Key(userId, i)).isPresent());
 	}
 
-	/** Prices for a broker market-data-service does not serve here: every read is UNAVAILABLE. */
+	/** The prices of the broker under {@code brokerCode}; every read is UNAVAILABLE while no market-data-service is set. */
+	public static BrokerPrices of(String brokerCode, MarketDataServiceProperties properties, Clock clock) {
+		return properties.enabled()
+				? new MarketDataPrices(new MarketDataServiceFeed(brokerCode, properties, clock), clock)
+				: off(BrokerProfile.name(brokerCode)
+						+ " prices come from market-data-service, and app.market-data.url is not set.");
+	}
+
+	/** Prices that cannot be read here: every read is UNAVAILABLE, with {@code why}. */
 	public static BrokerPrices off(String why) {
 		return new BrokerPrices() {
 			@Override

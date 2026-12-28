@@ -1,6 +1,7 @@
 package com.algotrade.orderservice.marketdata;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
 
@@ -10,12 +11,15 @@ import org.springframework.web.util.UriBuilder;
 
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.cfg.EnumFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.instruments.InstrumentCatalog;
+import com.algotrade.orderservice.instruments.InstrumentDtos.GroupView;
 import com.algotrade.orderservice.instruments.InstrumentDtos.ListStatus;
+import com.algotrade.orderservice.instruments.InstrumentDtos.SearchRequest;
 import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
 
 /**
@@ -27,9 +31,10 @@ import com.algotrade.orderservice.instruments.InstrumentDtos.SearchResult;
 public class MarketDataInstruments implements InstrumentCatalog {
 
 	private static final String PATH = "/internal/v1/instruments";
-	/** A field market-data-service adds later is ignored, not an error. */
+	/** A field or a kind market-data-service adds later is ignored, not an error. */
 	private static final JsonMapper MAPPER = JsonMapper.builder()
-			.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
+			.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+			.enable(EnumFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL).build();
 
 	private final RestClient rest;
 
@@ -38,18 +43,30 @@ public class MarketDataInstruments implements InstrumentCatalog {
 	}
 
 	@Override
-	public SearchResult search(long userId, String brokerCode, List<String> words, String exchange, int limit) {
+	public SearchResult search(long userId, String brokerCode, SearchRequest request) {
+		List<String> words = request.words();
 		return get(b -> {
 			UriBuilder u = b.path(PATH + "/search").queryParam("userId", userId).queryParam("broker", brokerCode)
-					.queryParam("limit", limit);
+					.queryParam("limit", request.limit());
 			for (int k = 0; k < words.size(); k++) {
 				u = u.queryParam("w", "{w" + k + "}");
 			}
-			if (exchange != null) {
-				u = u.queryParam("exchange", exchange);
+			if (request.exchange() != null) {
+				u = u.queryParam("exchange", request.exchange());
+			}
+			if (!request.kinds().isEmpty()) {
+				u = u.queryParam("kind", request.kinds());
+			}
+			if (request.group() != null) {
+				u = u.queryParam("group", request.group());
 			}
 			return u.build(words.toArray());
 		}, SearchResult.class);
+	}
+
+	@Override
+	public List<GroupView> groups(String brokerCode) {
+		return Arrays.asList(get(b -> b.path(PATH + "/groups").queryParam("broker", brokerCode).build(), GroupView[].class));
 	}
 
 	@Override

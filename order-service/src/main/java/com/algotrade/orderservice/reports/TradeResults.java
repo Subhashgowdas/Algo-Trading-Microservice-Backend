@@ -15,6 +15,7 @@ import com.algotrade.orderservice.charges.ChargeAdjustmentRepository;
 import com.algotrade.orderservice.charges.Charged;
 import com.algotrade.orderservice.charges.ExpirySettlementRepository;
 import com.algotrade.orderservice.charges.FillChargeRepository;
+import com.algotrade.orderservice.charges.HoldingCostRepository;
 import com.algotrade.orderservice.config.TradingProperties;
 import com.algotrade.orderservice.trading.PlanStatus;
 import com.algotrade.orderservice.trading.TradePlan;
@@ -28,7 +29,7 @@ import com.algotrade.orderservice.trading.TradePlanRepository;
 @Component
 class TradeResults {
 
-	/** @param charged fills, the corrections made and the contracts settled at expiry in those days */
+	/** @param charged fills, the corrections made, the contracts settled at expiry and the MTF costs of those days */
 	record Results(List<TradePlan> closed, List<Charged> charged) {
 
 		/** The same, parted by user, account or instrument. */
@@ -50,14 +51,16 @@ class TradeResults {
 	private final FillChargeRepository fills;
 	private final ChargeAdjustmentRepository adjustments;
 	private final ExpirySettlementRepository settlements;
+	private final HoldingCostRepository holding;
 	private final ZoneId zone;
 
 	TradeResults(TradePlanRepository plans, FillChargeRepository fills, ChargeAdjustmentRepository adjustments,
-			ExpirySettlementRepository settlements, TradingProperties trading) {
+			ExpirySettlementRepository settlements, HoldingCostRepository holding, TradingProperties trading) {
 		this.plans = plans;
 		this.fills = fills;
 		this.adjustments = adjustments;
 		this.settlements = settlements;
+		this.holding = holding;
 		this.zone = trading.zone();
 	}
 
@@ -69,6 +72,7 @@ class TradeResults {
 		charged.addAll(fills.findByFilledAtGreaterThanEqualAndFilledAtLessThanOrderById(from, to));
 		charged.addAll(adjustments.findByAtGreaterThanEqualAndAtLessThanOrderById(from, to));
 		charged.addAll(settlements.findBySettledAtGreaterThanEqualAndSettledAtLessThanOrderById(from, to));
+		charged.addAll(holding.findByAtGreaterThanEqualAndAtLessThanOrderById(from, to));
 		return new Results(plans.findByStatusAndClosedAtGreaterThanEqualAndClosedAtLessThanOrderById(PlanStatus.CLOSED,
 				from, to), charged);
 	}

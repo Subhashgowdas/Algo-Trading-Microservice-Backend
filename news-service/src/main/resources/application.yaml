@@ -1,0 +1,231 @@
+# ==================================
+# News Service Configuration
+# ==================================
+# Market news and the corporate-action calendar, read from free public sources and kept for a month.
+# What a trader sees never waits for a source: it comes from this service's own table.
+server:
+  port: 8087
+
+spring:
+  application:
+    name: news-service
+  profiles:
+    default: dev                                 # application-dev.yaml when SPRING_PROFILES_ACTIVE is not set
+  config:
+    # Local development: secrets live in news-service/.env (git-ignored).
+    import: optional:file:${ENV_FILE:.env}[.properties]  # ENV_FILE: another env file (tests point it at nothing)
+  datasource:
+    url: ${NEWS_DB_URL:jdbc:postgresql://localhost:5432/algotrade_news_db}
+    username: ${NEWS_DB_USERNAME:postgres}
+    password: ${NEWS_DB_PASSWORD}                # required, no default
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 5
+      connection-timeout: 5000                   # ms: with the database away a request is refused (503) after this, not after 30 s
+      validation-timeout: 2000
+      data-source-properties:                    # PostgreSQL driver, seconds: a dead connection is noticed, never waited on for ever
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+        ApplicationName: news-service
+  threads:
+    virtual:
+      enabled: true
+
+algotrade:
+  security:                                      # algotrade-security-starter
+    jwt:
+      issuer: algotrade-auth-service             # must match auth-service app.jwt.issuer
+      audience: news-service                     # must be in auth-service app.jwt.audiences
+      jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS}    # required (comma-separated); dev profile: http://localhost:3000
+    public-paths:
+      - /v3/api-docs/**                          # OpenAPI spec; served only when springdoc.api-docs.enabled
+
+springdoc:
+  api-docs:
+    enabled: false                               # dev profile: true
+
+logging:
+  pattern:
+    correlation: "[%X{requestId:-}] "            # X-Request-Id in every log line
+
+app:
+  zone: Asia/Kolkata                             # the times of feeds that do not say their zone, and the calendar's days
+  check-every: 30s                               # sources that are due are read this often
+  keep-for: 30d                                  # older stories and events are deleted, every night
+  personal-use: ${NEWS_PERSONAL_USE:true}        # false once the platform is a business: the feeds marked personal-use-only are not read then
+  http:
+    connect-timeout: 5s
+    read-timeout: 20s
+    user-agent: feed-reader/1.0
+  feeds:                                         # plain RSS feeds: a headline, a link and a date. Another one needs no code
+    - code: rbi-press-releases
+      publisher: Reserve Bank of India
+      topic: ECONOMY
+      url: https://www.rbi.org.in/pressreleases_rss.xml
+      every: 15m
+    - code: rbi-notifications
+      publisher: Reserve Bank of India
+      topic: POLICY
+      url: https://www.rbi.org.in/notifications_rss.xml
+      every: 30m
+    - code: rbi-speeches
+      publisher: Reserve Bank of India
+      topic: ECONOMY
+      url: https://www.rbi.org.in/speeches_rss.xml
+      every: 60m
+    - code: sebi
+      publisher: SEBI
+      topic: POLICY
+      url: https://www.sebi.gov.in/sebirss.xml
+      every: 60m                                 # the feed's own ttl
+      skip-links: /enforcement/recovery-proceedings/, /enforcement/orders-of-saa/  # notices against single persons
+      skip-titles: Appeal No.
+    # Central banks and statistics of other countries: free to use with the source named
+    - code: fed
+      publisher: US Federal Reserve
+      topic: GLOBAL
+      url: https://www.federalreserve.gov/feeds/press_all.xml
+      every: 30m
+    - code: ecb
+      publisher: European Central Bank
+      topic: GLOBAL
+      url: https://www.ecb.europa.eu/rss/press.html
+      every: 30m
+    - code: bea
+      publisher: US Bureau of Economic Analysis
+      topic: GLOBAL
+      url: https://apps.bea.gov/rss/rss.xml
+      every: 60m
+    # Business papers and channels: free for personal, non-commercial use only (see app.personal-use)
+    - code: et-markets
+      publisher: The Economic Times
+      topic: BUSINESS
+      url: https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms
+      every: 10m
+      personal-use-only: true
+    - code: mint-markets
+      publisher: Mint
+      topic: BUSINESS
+      url: https://www.livemint.com/rss/markets
+      every: 10m
+      personal-use-only: true
+    - code: businessline-markets
+      publisher: The Hindu BusinessLine
+      topic: BUSINESS
+      url: https://www.thehindubusinessline.com/markets/feeder/default.rss
+      every: 10m
+      personal-use-only: true
+    - code: business-standard-markets
+      publisher: Business Standard
+      topic: BUSINESS
+      url: https://www.business-standard.com/rss/markets-106.rss
+      every: 10m
+      personal-use-only: true
+    - code: et-economy
+      publisher: The Economic Times
+      topic: ECONOMY
+      url: https://economictimes.indiatimes.com/news/economy/rssfeeds/1373380680.cms
+      every: 15m
+      personal-use-only: true
+    - code: mint-economy
+      publisher: Mint
+      topic: ECONOMY
+      url: https://www.livemint.com/rss/economy
+      every: 15m
+      personal-use-only: true
+    - code: businessline-economy
+      publisher: The Hindu BusinessLine
+      topic: ECONOMY
+      url: https://www.thehindubusinessline.com/economy/feeder/default.rss
+      every: 15m
+      personal-use-only: true
+    - code: cnbc-economy
+      publisher: CNBC
+      topic: GLOBAL
+      url: https://www.cnbc.com/id/20910258/device/rss/rss.html
+      every: 15m
+      personal-use-only: true
+    - code: cnbc-finance
+      publisher: CNBC
+      topic: GLOBAL
+      url: https://www.cnbc.com/id/10000664/device/rss/rss.html
+      every: 15m
+      personal-use-only: true
+    - code: bbc-business
+      publisher: BBC News
+      topic: GLOBAL
+      url: https://feeds.bbci.co.uk/news/business/rss.xml
+      every: 15m
+      personal-use-only: true
+    - code: bank-of-england
+      publisher: Bank of England
+      topic: GLOBAL
+      url: https://www.bankofengland.co.uk/rss/news
+      every: 60m
+      personal-use-only: true
+    - code: businessline-commodities
+      publisher: The Hindu BusinessLine
+      topic: COMMODITIES
+      url: https://www.thehindubusinessline.com/markets/commodities/feeder/default.rss
+      every: 15m
+      personal-use-only: true
+    - code: oilprice
+      publisher: OilPrice.com
+      topic: COMMODITIES
+      url: https://oilprice.com/rss/main
+      every: 30m
+      personal-use-only: true
+  nse:                                           # NSE's company feeds; its ttl is 5 minutes
+    publisher: NSE
+    announcements:
+      url: https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml
+      every: 5m
+    results:
+      url: https://nsearchives.nseindia.com/content/RSS/Financial_Results.xml
+      every: 15m
+    corporate-actions:
+      url: https://nsearchives.nseindia.com/content/RSS/Corporate_action.xml
+      every: 60m
+    board-meetings:
+      url: https://nsearchives.nseindia.com/content/RSS/Board_Meetings.xml
+      every: 60m
+    companies:                                   # which symbol a company has
+      url: https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv
+      every: 24h
+    skip-subjects:                               # filings that say nothing about the company (the start of the subject)
+      - Trading Window
+      - Declaration of NAV
+      - Copy of Newspaper Publication
+      - Disclosure under Regulation 57
+      - Loss of Share Certificate
+      - Certificate under SEBI
+      - Confirmation of Redemption
+  marketaux:                                     # more business and world news; needs a free key from marketaux.com
+    token: ${MARKETAUX_API_TOKEN:}               # empty: not read
+    publisher: Marketaux                         # used when a story does not name its own
+    url: https://api.marketaux.com/v1/news/all
+    per-day: ${MARKETAUX_REQUESTS_PER_DAY:25}    # requests the plan allows in a day (free: 25, three stories each)
+    from: "07:00"                                # read between these times only, evenly spread
+    until: "23:00"
+    look-back: 24h
+    queries:                                     # one per request, in turn; parameters are Marketaux's own
+      - topic: BUSINESS
+        parameters: { countries: in, must_have_entities: true, language: en }
+      - topic: GLOBAL
+        parameters: { countries: "us,gb,jp,cn,de", must_have_entities: true, language: en }
+      - topic: BUSINESS
+        parameters: { search: "nifty | sensex | \"indian stocks\"", language: en }
+      - topic: COMMODITIES
+        parameters: { search: "\"crude oil\" | \"gold prices\" | \"natural gas\"", language: en }
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db

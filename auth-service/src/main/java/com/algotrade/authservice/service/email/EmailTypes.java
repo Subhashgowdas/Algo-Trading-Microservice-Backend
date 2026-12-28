@@ -26,11 +26,6 @@ public class EmailTypes {
 	}
 
 	@Bean
-	EmailTemplateType accountExists() {
-		return new EmailTemplateType("ACCOUNT_EXISTS", Map.of());
-	}
-
-	@Bean
 	EmailTemplateType passwordChanged() {
 		return new EmailTemplateType(AccountEmails.PASSWORD_CHANGED, Map.of());
 	}

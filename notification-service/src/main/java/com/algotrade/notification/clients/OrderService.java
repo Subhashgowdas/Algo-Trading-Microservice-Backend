@@ -36,4 +36,12 @@ public class OrderService {
 			return (after == null ? u : u.queryParam("after", after)).build();
 		}).retrieve().body(JournalPage.class);
 	}
+
+	/** @param after the last {@link PriceAlertPage#next}; null: only where they end now */
+	public PriceAlertPage priceAlerts(TradingMode mode, Long after) {
+		return rest.get().uri(u -> {
+			u.path("/internal/v1/price-alerts").queryParam("mode", mode);
+			return (after == null ? u : u.queryParam("after", after)).build();
+		}).retrieve().body(PriceAlertPage.class);
+	}
 }

@@ -1,10 +1,11 @@
 # ==================================
 # Market Data Service Configuration
 # ==================================
-# Live ticks (Kite ticker), candles (historical + live), quotes and the option chain with Greeks,
-# for the user's Zerodha account (paper trading uses the same feed), read with their own login.
+# Live prices, candles (historical + live), quotes and the option chain with Greeks, for the user's
+# broker account (Zerodha or Fyers), read with their own login. Paper trading uses one of them.
 server:
   port: 8084
+  max-http-request-header-size: 32KB             # a watchlist of 250 instruments is one GET
 
 spring:
   application:
@@ -55,7 +56,10 @@ logging:
 
 app:
   zone: Asia/Kolkata                             # trading days, candle times and expiries
-  kite:
+  feed-order: [ZERODHA, FYERS]                   # a paper account is answered by the first of these the user is logged in to
+  prices-from:                                   # a broker without data of its own here is answered with another's (the user logs in to both); empty: no data
+    ZERODHA: ${ZERODHA_PRICES_FROM:}             # e.g. FYERS: Zerodha's free Personal API places orders but has no market data
+  kite:                                          # Zerodha
     enabled: ${ZERODHA_DATA_ENABLED:false}       # true needs INTERNAL_API_KEY (sessions come from broker-service) and a Kite Connect plan with data
     api-url: https://api.kite.trade
     ws-url: wss://ws.kite.trade
@@ -64,24 +68,100 @@ app:
     max-tokens-per-socket: 3000                  # Kite's limit per ticker socket
     historical-per-second: 3                     # Kite's limit for historical candles, per API key
     quotes-per-second: 1                         # Kite's limit for the quote API, per API key
-    ticker-check-every: 1000                     # ms: sockets are brought in line with what is watched this often
+    silent-for: 10s                              # a price socket silent this long (Kite beats every second) is reopened
+  fyers:                                         # Fyers API v3
+    enabled: ${FYERS_DATA_ENABLED:false}         # true needs INTERNAL_API_KEY and a Fyers app with historical data, quotes and market data
+    api-url: https://api-t1.fyers.in/api/v3
+    data-url: https://api-t1.fyers.in/data
+    symbols-url: https://public.fyers.in/sym_details  # the instrument lists: public, no login
+    ws-url: wss://socket.fyers.in/hsm/v1-5/prod
+    depth-url: wss://rtsocket-api.fyers.in/versova   # order books 50 levels deep: NSE shares and NSE futures and options
+    depth-levels: 20                             # shown of them; 0: not used, every order book is five levels
+    connect-timeout: 3s
+    read-timeout: 20s
+    lists: [NSE_CM, BSE_CM, NSE_FO, BSE_FO, MCX_COM, NSE_CD]
+    index-names: index_hsm_mapping.json          # each index's name on the price socket, in the same place
+    index-aliases:                               # indices Fyers names otherwise than the exchange
+      "[BSE:METAL-INDEX]": METAL INDEX
+      "[BSE:ENERGY-INDEX]": ENERGY INDEX
+      "[BSE:INFRA-INDEX]": INFRA INDEX
+    source: market-data                          # how this application names itself on the price socket
+    plan: AUTO                                   # STANDARD, PRIME, or AUTO: as the user's profile says
+    standard:                                    # a little under the plan's own limits (5 a second, 50 a minute, 5,000 a day)
+      per-second: 4
+      per-minute: 45
+      per-day: 4800
+      streamed: 100                              # instruments on the price socket; the rest are read every few seconds
+      deep-books: 1                              # order books beyond five levels
+      intraday-days: 360                         # how far back candles go
+      daily-days: 1800
+    prime:                                       # 10 a second, 500 a minute, 5,00,000 a day
+      per-second: 8
+      per-minute: 450
+      per-day: 480000
+      streamed: 5000
+      deep-books: 5
+      intraday-days: 0                           # 0: as far back as there is data
+      daily-days: 0
+    plan-for: 12h                                # a plan read from the profile is good this long
+    pause-for: 60s                               # after "too many requests" nothing is sent for this long: a few refusals block the app for the day
+    background-share: 0.6                        # of the requests, what reads nobody waits for may use
+    heartbeat-every: 10s
+    silent-for: 30s                              # a price socket that answers nothing this long is reopened
+    quotes-for: 5s                               # a price from the quote API is used again this long
+    overflow-every: 5s                           # prices beyond what the socket takes are read this often, 50 at a time
+    interest-for: 60s                            # a chain's open interest is read this often when live prices come without it
+    pace:                                        # fewer requests than Zerodha: these answers last longer than in stream, history, options and market
+      today-for: 60s
+      chain-history-for: 15m
+      option-scan-for: 5m
+      market-scan-for: 30s
   stream:
-    push-every: 250ms                            # a tick stream sends what changed at most this often
+    connect-every: 1s                            # price sockets are brought in line with what is watched this often
+    push-every: 100ms                            # a tick stream sends what changed at most this often
     chain-push-every: 1s                         # an option-chain stream is rebuilt and sent at most this often
     linger: 30s                                  # an instrument nobody watches stays subscribed this long
-    silent-for: 10s                              # a ticker socket silent this long (Kite beats every second) is reopened
     keep-alive-every: 15s                        # an idle stream gets a status event this often
-    max-instruments: 200                         # per tick stream (and per quote read)
-    max-streams-per-user: 5
+    max-instruments: 300                         # per tick stream: a full watchlist, the index strip and the charts of one page
+    max-streams-per-user: 10                     # one per open browser tab, one more beside an option chain
     timeout: 30m                                 # a stream ends after this; the client opens a new one
   instruments:
-    fresh-from: "08:30"                          # Kite's new list is out by then (IST)
+    fresh-from: "08:30"                          # the brokers' new lists are out by then (IST)
     min-rows: 1000                               # a smaller list is taken as broken: the previous one is kept
     retry-after: 5m
+    prepare-every: 5m                            # a list that needs no login (Fyers) is loaded before anyone asks
+  reference:                                     # NSE's public lists, for instrument search: ETFs, sectors, index members
+    enabled: true
+    base-url: https://nsearchives.nseindia.com/content
+    user-agent: market-data/1.0
+    refresh-every: 24h
+    retry-after: 30m
+    timeout: 10s
+    etfs: equities/eq_etfseclist.csv
+    sectors: indices/ind_niftytotalmarket_list.csv
+    groups:                                      # ready-made lists to add from
+      - { code: NIFTY_50, name: Nifty 50, path: indices/ind_nifty50list.csv }
+      - { code: NIFTY_NEXT_50, name: Nifty Next 50, path: indices/ind_niftynext50list.csv }
+      - { code: NIFTY_200, name: Nifty 200, path: indices/ind_nifty200list.csv }
+      - { code: NIFTY_MIDCAP_100, name: Nifty Midcap 100, path: indices/ind_niftymidcap100list.csv }
+      - { code: BANK_NIFTY, name: Bank Nifty, path: indices/ind_niftybanklist.csv }
+      - { code: PRIVATE_BANKS, name: Private banks, path: indices/ind_nifty_privatebanklist.csv }
+      - { code: PSU_BANKS, name: PSU banks, path: indices/ind_niftypsubanklist.csv }
+      - { code: FINANCIAL_SERVICES, name: Financial services, path: indices/ind_niftyfinancelist.csv }
+      - { code: IT, name: IT, path: indices/ind_niftyitlist.csv }
+      - { code: AUTO, name: Auto, path: indices/ind_niftyautolist.csv }
+      - { code: PHARMA, name: Pharma, path: indices/ind_niftypharmalist.csv }
+      - { code: FMCG, name: FMCG, path: indices/ind_niftyfmcglist.csv }
+      - { code: METAL, name: Metal, path: indices/ind_niftymetallist.csv }
+      - { code: ENERGY, name: Energy, path: indices/ind_niftyenergylist.csv }
+      - { code: REALTY, name: Realty, path: indices/ind_niftyrealtylist.csv }
   history:
-    today-for: 30s                               # today's candles from Kite are reused this long (closed days are stored)
-    max-requests: 20                             # Kite requests one candle read may take (e.g. 20 x 60 days of minute candles)
-    session-open:                                # intraday candles count from the session open, like Kite's
+    today-for: 30s                               # today's candles from the broker are reused this long (closed days are stored)
+    max-requests: 20                             # requests one candle read may take (e.g. 20 x 60 days of minute candles)
+    final-after: 5s                              # a finished candle is the broker's own this long after its end
+    ask-again-every: 6h                          # a weekday without candles is asked again (the broker was late with it),
+    ask-again-for: 7d                            # for this long; then it was a holiday
+    session-open:                                # intraday candles count from the session open, like the brokers'
       NSE: "09:15"
       BSE: "09:15"
       NFO: "09:15"
@@ -89,10 +169,22 @@ app:
       MCX: "09:00"
       CDS: "09:00"
       BCD: "09:00"
+    session-close:                               # a price after it makes no candle; since 7 Dec 2026 shares have a closing auction to 15:40, F&O trade to 15:45
+      NSE: "15:40"
+      BSE: "15:40"
+      NFO: "15:45"
+      BFO: "15:45"
+      MCX: "23:55"
+      CDS: "17:00"
+      BCD: "17:00"
+    special-sessions: []                         # days with other hours, e.g. - { day: 2027-10-29, open: "18:15", close: "19:15" } (Muhurat trading)
   options:
     risk-free-rate: 0.065                        # yearly, for IV and Greeks (6.5 %)
     strikes: 15                                  # strikes each side of the money, unless asked otherwise
     max-strikes: 50
+    history-for: 3m                              # the analytics of a session are read again after this (some 40 candle requests)
+    scan-for: 1m                                 # the F&O scanner reads every underlying again after this (two quote requests)
+    volatility-at: "0 20 15 * * MON-FRI"         # the day's volatility of each underlying is kept then, for the IV percentile
     spots:                                       # the index each underlying's options are priced on; a stock's is NSE:{name}
       NIFTY: "NSE:NIFTY 50"
       BANKNIFTY: "NSE:NIFTY BANK"
@@ -102,15 +194,24 @@ app:
       SENSEX: "BSE:SENSEX"
       BANKEX: "BSE:BANKEX"
       SENSEX50: "BSE:SENSEX50"
-    expiry-close:                                # when contracts stop trading on their expiry day (IST)
+    stock-expiry-close:                          # contracts on a stock trade through its closing auction
+      NFO: "15:45"
+      BFO: "15:45"
+    expiry-close:                                # when contracts (on an index) stop trading on their expiry day (IST)
       NFO: "15:30"
       BFO: "15:30"
-      MCX: "23:30"
+      MCX: "23:55"
       CDS: "12:30"
       BCD: "12:30"
-  broker-service:                                # where Zerodha sessions come from (internal API)
+  market:                                        # the market overview
+    group: NIFTY_50                              # the list scanned when none is asked for
+    scan-for: 15s                                # a scan is read again after this (one quote request for up to 500 shares)
+    average-days: 10                             # trading days a share's average volume is taken over
+    participants: nsccl/fao_participant_oi_{day}.csv  # who holds the open derivative positions, a file a day (NSE)
+    participants-for: 30m                        # a new day's file is looked for this often; it comes in the evening
+  broker-service:                                # where broker sessions come from (internal API)
     url: ${BROKER_SERVICE_URL:http://localhost:8082}
-    internal-api-key: ${INTERNAL_API_KEY:}       # same value as broker-service; required once Zerodha data is on
+    internal-api-key: ${INTERNAL_API_KEY:}       # same value as broker-service; required once a broker's data is on
   internal:                                      # API for other AlgoTrade services (order-service): off without a key
     api-key: ${INTERNAL_API_KEY:}               # the same key; at least 32 characters
 

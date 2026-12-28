@@ -15,14 +15,28 @@ import com.algotrade.orderservice.trading.OrderStatus;
  * @param message        the broker's reason when REJECTED or CANCELLED
  * @param filledQuantity units filled so far, when the broker says (null: not told). Above zero on a
  *                       CANCELLED or REJECTED order means a partial fill: part of the order is a position
+ * @param triggered      an OPEN stop order (SL) whose trigger was reached: it waits at its limit now
  */
 public record BrokerOrderReport(String brokerOrderId, String tag, OrderStatus status, BigDecimal fillPrice,
-		String brokerStatus, String message, Integer filledQuantity, BigDecimal limitPrice, BigDecimal triggerPrice) {
+		String brokerStatus, String message, Integer filledQuantity, BigDecimal limitPrice, BigDecimal triggerPrice,
+		boolean triggered) {
 
 	public BrokerOrderReport {
 		if (status.isLive() && status != OrderStatus.OPEN) {
 			throw new IllegalArgumentException("A broker reports OPEN or a final state, not " + status);
 		}
+	}
+
+	/** A report of an order that is no triggered stop. */
+	public BrokerOrderReport(String brokerOrderId, String tag, OrderStatus status, BigDecimal fillPrice,
+			String brokerStatus, String message, Integer filledQuantity, BigDecimal limitPrice, BigDecimal triggerPrice) {
+		this(brokerOrderId, tag, status, fillPrice, brokerStatus, message, filledQuantity, limitPrice, triggerPrice, false);
+	}
+
+	/** The same report under our tag. */
+	public BrokerOrderReport withTag(String ours) {
+		return new BrokerOrderReport(brokerOrderId, ours, status, fillPrice, brokerStatus, message, filledQuantity,
+				limitPrice, triggerPrice, triggered);
 	}
 
 	/** A report without the order's current prices. */

@@ -2,7 +2,6 @@ package com.algotrade.orderservice.reports;
 
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -16,8 +15,6 @@ import com.algotrade.orderservice.reports.TradeResults.Results;
 import com.algotrade.orderservice.trading.PlanStatus;
 import com.algotrade.orderservice.trading.TradePlan;
 import com.algotrade.orderservice.trading.TradePlanRepository;
-import com.algotrade.orderservice.trading.TradingError;
-import com.algotrade.orderservice.trading.TradingException;
 
 /**
  * Audits of the bound side, worked out when asked from the plans and charges as they are. A single day is
@@ -40,24 +37,23 @@ public class TradeAudits {
 
 	/** One trader's; with nothing traded, an audit of zeros. No days given: today. */
 	public TradeAudit of(long userId, LocalDate from, LocalDate to) {
-		LocalDate end = to != null ? to : from != null ? from : LocalDate.now(clock);
-		LocalDate start = from != null ? from : end;
-		check(start, end);
-		Results all = results.read(start, end);
-		return audit(userId, start, end, byUser(all).getOrDefault(userId, new Results(List.of(), List.of())));
+		DayRange days = DayRange.last(1, from, to != null ? to : from, LocalDate.now(clock));
+		Results all = results.read(days.from(), days.to());
+		return audit(userId, days, byUser(all).getOrDefault(userId, new Results(List.of(), List.of())));
 	}
 
 	/** Everyone who closed a trade or was charged in these days. */
 	public List<TradeAudit> all(LocalDate from, LocalDate to) {
-		check(from, to);
+		DayRange days = new DayRange(from, to);
 		return byUser(results.read(from, to)).entrySet().stream()
-				.map(e -> audit(e.getKey(), from, to, e.getValue())).toList();
+				.map(e -> audit(e.getKey(), days, e.getValue())).toList();
 	}
 
-	private TradeAudit audit(long userId, LocalDate from, LocalDate to, Results now) {
-		long days = ChronoUnit.DAYS.between(from, to) + 1;
-		LocalDate beforeTo = days > 1 ? from.minusDays(1) : lastTradedBefore(userId, from).orElse(null);
-		LocalDate beforeFrom = beforeTo == null ? null : beforeTo.minusDays(days - 1);
+	private TradeAudit audit(long userId, DayRange range, Results now) {
+		LocalDate from = range.from();
+		LocalDate to = range.to();
+		LocalDate beforeTo = range.days() > 1 ? from.minusDays(1) : lastTradedBefore(userId, from).orElse(null);
+		LocalDate beforeFrom = beforeTo == null ? null : beforeTo.minusDays(range.days() - 1);
 		Results before = beforeTo == null ? null : byUser(results.read(beforeFrom, beforeTo)).get(userId);
 		int refused = plans.countByUserIdAndStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(userId,
 				PlanStatus.REJECTED, results.startOf(from), results.startOf(to.plusDays(1)));
@@ -71,12 +67,5 @@ public class TradeAudits {
 
 	private static Map<Long, Results> byUser(Results all) {
 		return all.by(TradePlan::getUserId, Charged::getUserId);
-	}
-
-	private static void check(LocalDate from, LocalDate to) {
-		if (from.isAfter(to) || ChronoUnit.DAYS.between(from, to) >= SnapshotController.MAX_DAYS) {
-			throw new TradingException(TradingError.INVALID_RANGE, "from is on or before to, at most "
-					+ SnapshotController.MAX_DAYS + " days.");
-		}
 	}
 }

@@ -58,18 +58,24 @@ public final class DisciplineEngine {
 
 	/**
 	 * @param margin what the broker blocks for the entry ({@link Margin#FULL_VALUE}: its full value). The funds
-	 *               check and sizing by free funds use it; what the plan sets aside is that much.
+	 *               check and sizing by available margin use it; what the plan sets aside is that much.
 	 */
 	public static Decision decide(PlanRequest plan, TradingRules rules, AccountState state, Quote quote,
 			Listing listing, Intraday intraday, Contract contract, Margin margin, Instant now) {
+		return decide(plan, rules, state, quote, listing, intraday, null, contract, margin, now);
+	}
+
+	/** @param market whether the instrument's exchange trades now; null: its hours are not known, and not checked */
+	public static Decision decide(PlanRequest plan, TradingRules rules, AccountState state, Quote quote,
+			Listing listing, Intraday intraday, MarketSession market, Contract contract, Margin margin, Instant now) {
 		Contract spec = contract == null ? Contract.PLAIN : contract;
 		BigDecimal last = quote == null ? null : quote.lastPrice();
-		BigDecimal entry = plan.entryType() == EntryType.LIMIT ? plan.entryPrice() : last;
+		BigDecimal entry = plan.judgedPrice(last);
 		int lot = listing instanceof Listing.Listed listed ? listed.lotSize() : 1;
 
 		List<Check> checks = new ArrayList<>();
-		SafetyChecks.add(checks, plan, rules, state, quote, entry, intraday, now);
-		boolean shaped = InstrumentChecks.add(checks, plan, entry, listing, spec);
+		SafetyChecks.add(checks, plan, rules, state, quote, entry, intraday, market, now);
+		boolean shaped = InstrumentChecks.add(checks, plan, entry, last, listing, spec);
 		CapitalChecks.Sized sized = CapitalChecks.add(checks, plan, rules, state, entry, shaped, lot, spec,
 				margin == null ? Margin.FULL_VALUE : margin);
 		if (shaped) {
@@ -79,7 +85,19 @@ public final class DisciplineEngine {
 
 		boolean approved = checks.stream().allMatch(Check::passed);
 		return new Decision(approved, sized.quantity(), entry, sized.risk().setScale(2, RoundingMode.HALF_UP),
-				List.copyOf(checks), spec.units(), sized.blocked());
+				List.copyOf(checks), spec.units(), sized.contractValue(), sized.blocked(), sized.largest());
+	}
+
+	/**
+	 * The most of an instrument the money limits allow at {@code price}, before there is a stop (the margin
+	 * calculator): the available margin, the position size (shares) and capital utilization limits, its sector, the
+	 * option premium and the freeze limit.
+	 *
+	 * @param lot the broker's lot size (1: none)
+	 */
+	public static Decision.Largest affordable(TradingRules rules, AccountState state, String instrument, Side side, BigDecimal price, int lot,
+			Contract contract, Margin margin) {
+		return CapitalChecks.affordable(rules, state, instrument, side, price, lot, contract == null ? Contract.PLAIN : contract, margin);
 	}
 
 	/**
@@ -89,10 +107,23 @@ public final class DisciplineEngine {
 	 * and target must stay on their side of the last price (else they would fill at once: use exit).
 	 *
 	 * @param listing the broker's list (tick); null for paper
+	 * @param market  as for a plan
 	 */
 	public static List<Check> reviewChange(PlanChange change, TradingRules rules, Quote quote, Listing listing,
-			Instant now) {
-		return ChangeReview.review(change, rules, quote, listing, now);
+			MarketSession market, Instant now) {
+		return ChangeReview.review(change, rules, quote, listing, market, now);
+	}
+
+	/**
+	 * Decides whether a strategy may be placed, judged as one trade.
+	 *
+	 * @param margin   what all legs need together, as one unit ({@link Margin#of})
+	 * @param intraday as for a plan
+	 * @param market   as for a plan
+	 */
+	public static StrategyDecision decide(StrategyRequest strategy, TradingRules rules, AccountState state, Margin margin,
+			Intraday intraday, MarketSession market, Instant now) {
+		return StrategyChecks.decide(strategy, rules, state, margin, intraday, market, now);
 	}
 
 	/** Where the trader stands against today's limits, for the trading screen. */

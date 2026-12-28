@@ -5,7 +5,7 @@
       "trades": 3, "wins": 2, "losses": 1, "successPercent": 66.67, "fills": 6,
       "won": 125000.00, "lost": 25000.00, "grossPnl": 100000.00,
       "costs": {
-        "brokerage": 120.00, "exchangeFee": 60.50, "sebiFee": 2.00, "ipft": 0.20, "dpCharge": 15.34, "fees": 198.04,
+        "brokerage": 120.00, "exchangeFee": 60.50, "sebiFee": 2.00, "ipft": 0.20, "dpCharge": 15.34, "pledge": 0, "interest": 0, "fees": 198.04,
         "stt": 400.00, "stampDuty": 60.00, "gst": 32.86, "taxes": 492.86, "total": 690.90, "notRecorded": 1
       },
       "netPnl": 99309.10, "invested": 2000000.00, "returnBeforePercent": 5.00, "returnAfterPercent": 4.97,
@@ -17,7 +17,7 @@
       "totals": {
         "trades": 1, "wins": 0, "losses": 1, "successPercent": 0.00, "fills": 2, "won": 0.00, "lost": 500.00, "grossPnl": -500.00,
         "costs": {
-          "brokerage": 0, "exchangeFee": 0, "sebiFee": 0, "ipft": 0, "dpCharge": 0, "fees": 0,
+          "brokerage": 0, "exchangeFee": 0, "sebiFee": 0, "ipft": 0, "dpCharge": 0, "pledge": 0, "interest": 0, "fees": 0,
           "stt": 0, "stampDuty": 0, "gst": 0, "taxes": 0, "total": 0.00, "notRecorded": 0
         },
         "netPnl": -500.00, "invested": 10000.00, "returnBeforePercent": -5.00, "returnAfterPercent": -5.00, "ofWinnings": null
@@ -40,7 +40,7 @@
     "totals": {
       "trades": 0, "wins": 0, "losses": 0, "successPercent": null, "fills": 1, "won": 0.00, "lost": 0.00, "grossPnl": 0.00,
       "costs": {
-        "brokerage": 0, "exchangeFee": 1.00, "sebiFee": 0, "ipft": 0, "dpCharge": 0, "fees": 1.00,
+        "brokerage": 0, "exchangeFee": 1.00, "sebiFee": 0, "ipft": 0, "dpCharge": 0, "pledge": 0, "interest": 0, "fees": 1.00,
         "stt": 10.00, "stampDuty": 1.00, "gst": 0.18, "taxes": 11.18, "total": 12.18, "notRecorded": 0
       },
       "netPnl": -12.18, "invested": 0.00, "returnBeforePercent": null, "returnAfterPercent": null, "ofWinnings": null

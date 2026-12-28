@@ -13,6 +13,10 @@ public interface FillChargeRepository extends JpaRepository<FillCharge, Long> {
 
 	List<FillCharge> findByPlanIdOrderById(long planId);
 
+	/** One account's fills between two instants, in order. */
+	List<FillCharge> findByUserIdAndBrokerCodeAndFilledAtGreaterThanEqualAndFilledAtLessThanOrderById(long userId,
+			String brokerCode, Instant from, Instant to);
+
 	/** Fills between {@code from} (included) and {@code to}, oldest first: a day's, for its snapshot. */
 	List<FillCharge> findByFilledAtGreaterThanEqualAndFilledAtLessThanOrderById(Instant from, Instant to);
 

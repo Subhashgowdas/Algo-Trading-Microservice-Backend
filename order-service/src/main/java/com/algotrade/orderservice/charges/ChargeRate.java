@@ -28,7 +28,18 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class ChargeRate {
 
-	public enum Component { BROKERAGE, STT, EXCHANGE, SEBI, STAMP, IPFT, DP, GST }
+	public enum Component {
+		BROKERAGE, STT, EXCHANGE, SEBI, STAMP, IPFT, DP, GST,
+		/** MTF interest: percent a day of the amount borrowed. */
+		INTEREST,
+		/** Pledging or unpledging one stock bought with MTF. */
+		PLEDGE;
+
+		/** Charged on a fill; the others come with holding the shares ({@link MtfRates}). */
+		boolean onFill() {
+			return this != INTEREST && this != PLEDGE;
+		}
+	}
 
 	public enum Side { BUY, SELL, BOTH }
 

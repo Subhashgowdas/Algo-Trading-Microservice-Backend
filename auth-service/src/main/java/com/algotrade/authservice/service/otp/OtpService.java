@@ -6,12 +6,6 @@ public interface OtpService {
 
 	boolean verifyOtp(String email, String otp);
 
-	/**
-	 * Sign-up with an email that already has an account: tells its owner, sends no code. Limited
-	 * exactly like {@link #sendOtp}, so the caller cannot tell the two apart.
-	 */
-	void sendAccountExistsNotice(String email);
-
 	/** Counts a registration send without sending (a resend with no sign-up pending). */
 	void throttleRegistrationSend(String email);
 

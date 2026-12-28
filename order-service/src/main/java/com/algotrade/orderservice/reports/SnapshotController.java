@@ -4,7 +4,6 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -14,8 +13,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.algotrade.orderservice.trading.TradingError;
-import com.algotrade.orderservice.trading.TradingException;
 import com.algotrade.security.AuthenticatedUser;
 
 /**
@@ -25,8 +22,6 @@ import com.algotrade.security.AuthenticatedUser;
 @RestController
 @RequestMapping("/api/trading/snapshots")
 public class SnapshotController {
-
-	static final int MAX_DAYS = 366;
 
 	public record SnapshotView(LocalDate day, String brokerCode, int trades, int wins, int losses,
 			BigDecimal grossPnl, BigDecimal charges, BigDecimal netPnl, int fills, BigDecimal cashEnd,
@@ -45,12 +40,8 @@ public class SnapshotController {
 	public List<SnapshotView> list(@AuthenticationPrincipal AuthenticatedUser user,
 			@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
 			@RequestParam(required = false) String broker) {
-		LocalDate end = to != null ? to : LocalDate.now(clock);
-		LocalDate start = from != null ? from : end.minusDays(29);
-		if (start.isAfter(end) || ChronoUnit.DAYS.between(start, end) >= MAX_DAYS) {
-			throw new TradingException(TradingError.INVALID_RANGE, "from is on or before to, at most " + MAX_DAYS + " days.");
-		}
-		return snapshots.findByUserIdAndDayBetweenOrderByDayAscBrokerCodeAsc(user.userId(), start, end).stream()
+		DayRange range = DayRange.last(30, from, to, LocalDate.now(clock));
+		return snapshots.findByUserIdAndDayBetweenOrderByDayAscBrokerCodeAsc(user.userId(), range.from(), range.to()).stream()
 				.filter(s -> broker == null || broker.isBlank() || s.getBrokerCode().equalsIgnoreCase(broker.trim()))
 				.map(s -> new SnapshotView(s.getDay(), s.getBrokerCode(), s.getTrades(), s.getWins(), s.getLosses(),
 						s.getGrossPnl(), s.getCharges(), s.getNetPnl(), s.getFills(), s.getCashEnd(), s.getCreatedAt()))

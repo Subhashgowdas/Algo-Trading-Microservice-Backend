@@ -10,8 +10,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
+import org.springframework.http.HttpMethod;
 import tools.jackson.databind.JsonNode;
 
+import com.algotrade.orderservice.broker.http.BrokerCalls;
+import com.algotrade.orderservice.broker.http.BrokerJson;
+import com.algotrade.orderservice.broker.http.BrokerRequest;
 import com.algotrade.orderservice.broker.model.BasketMargin;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
 import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
@@ -51,13 +55,13 @@ final class ZerodhaAccount implements BrokerAccount {
 
 	private record Priced(long userId, MarginOrder order) {}
 
-	private final KiteCalls calls;
+	private final BrokerCalls calls;
 	private final TtlCache<Segment, BigDecimal> funds;
 	private final TtlCache<Long, List<BrokerPosition>> positions;
 	private final TtlCache<Long, List<BrokerHolding>> holdings;
 	private final TtlCache<Priced, BigDecimal> margins;
 
-	ZerodhaAccount(KiteCalls calls, Clock clock) {
+	ZerodhaAccount(BrokerCalls calls, Clock clock) {
 		this.calls = calls;
 		this.funds = new TtlCache<>(FUNDS_FOR, 2 * USERS, clock);
 		this.positions = new TtlCache<>(PORTFOLIO_FOR, USERS, clock);
@@ -72,7 +76,7 @@ final class ZerodhaAccount implements BrokerAccount {
 	}
 
 	private BigDecimal readFunds(Segment segment) {
-		JsonNode net = calls.data(segment.userId(), KiteRequest.get("/user/margins/" + segment.name()),
+		JsonNode net = calls.data(segment.userId(), BrokerRequest.get("/user/margins/" + segment.name()),
 				segment.name() + " funds").path("net");
 		if (!net.isNumber()) {
 			throw new BrokerDataException(Reason.UNAVAILABLE, "Zerodha gave no " + segment.name() + " funds.");
@@ -87,18 +91,18 @@ final class ZerodhaAccount implements BrokerAccount {
 	}
 
 	private List<BrokerPosition> readPositions(long userId) {
-		JsonNode net = calls.data(userId, KiteRequest.get("/portfolio/positions"), "positions").path("net");
+		JsonNode net = calls.data(userId, BrokerRequest.get("/portfolio/positions"), "positions").path("net");
 		List<BrokerPosition> found = new ArrayList<>();
 		for (JsonNode p : net) {
-			Product product = product(KiteClient.text(p.path(Kite.PRODUCT)));
+			Product product = product(BrokerJson.text(p.path(Kite.PRODUCT)));
 			String instrument = Kite.instrument(p);
 			if (product == null || instrument == null) {
 				continue; // a product AlgoTrade does not trade (cover, bracket)
 			}
 			found.add(new BrokerPosition(instrument, product, p.path(Kite.QUANTITY).asInt(),
-					Kite.number(p.path("average_price")), Kite.number(p.path("last_price")), Kite.number(p.path("pnl")),
+					BrokerJson.number(p.path("average_price")), BrokerJson.number(p.path("last_price")), BrokerJson.number(p.path("pnl")),
 					p.path("overnight_quantity").asInt() != 0,
-					p.path("multiplier").isNumber() ? Kite.number(p.path("multiplier")) : BigDecimal.ONE));
+					p.path("multiplier").isNumber() ? BrokerJson.number(p.path("multiplier")) : BigDecimal.ONE));
 		}
 		return List.copyOf(found);
 	}
@@ -114,9 +118,9 @@ final class ZerodhaAccount implements BrokerAccount {
 
 	private BigDecimal readMargin(Priced priced) {
 		List<Map<String, Object>> body = List.of(kiteOrder(priced.order()));
-		JsonNode data = calls.data(priced.userId(), KiteRequest.postJson("/margins/orders", body),
+		JsonNode data = calls.data(priced.userId(), BrokerRequest.json(HttpMethod.POST, "/margins/orders", body),
 				"order margin");
-		BigDecimal total = data.isArray() && !data.isEmpty() ? Kite.number(data.get(0).path("total")) : null;
+		BigDecimal total = data.isArray() && !data.isEmpty() ? BrokerJson.number(data.get(0).path("total")) : null;
 		if (total == null || total.signum() < 0) {
 			throw new BrokerDataException(Reason.UNAVAILABLE, "Zerodha's order margin could not be read.");
 		}
@@ -138,16 +142,16 @@ final class ZerodhaAccount implements BrokerAccount {
 			body.add(kiteOrder(o));
 		}
 		JsonNode data = calls.data(userId,
-				KiteRequest.postJson("/margins/basket?consider_positions=true&mode=compact", body),
+				BrokerRequest.json(HttpMethod.POST, "/margins/basket?consider_positions=true&mode=compact", body),
 				"basket margin");
-		BigDecimal separate = Kite.number(data.path("initial").path("total"));
-		BigDecimal combined = Kite.number(data.path("final").path("total"));
+		BigDecimal separate = BrokerJson.number(data.path("initial").path("total"));
+		BigDecimal combined = BrokerJson.number(data.path("final").path("total"));
 		if (separate == null || combined == null) {
 			throw new BrokerDataException(Reason.UNAVAILABLE, "Zerodha's basket margin could not be read.");
 		}
 		List<BigDecimal> each = new ArrayList<>();
 		for (JsonNode o : data.path("orders")) {
-			BigDecimal total = Kite.number(o.path("total"));
+			BigDecimal total = BrokerJson.number(o.path("total"));
 			each.add(total == null ? BigDecimal.ZERO : total);
 		}
 		return Optional.of(new BasketMargin(separate, combined, List.copyOf(each)));
@@ -160,7 +164,7 @@ final class ZerodhaAccount implements BrokerAccount {
 	}
 
 	private List<BrokerHolding> readHoldings(long userId) {
-		JsonNode data = calls.data(userId, KiteRequest.get("/portfolio/holdings"), "holdings");
+		JsonNode data = calls.data(userId, BrokerRequest.get("/portfolio/holdings"), "holdings");
 		List<BrokerHolding> found = new ArrayList<>();
 		for (JsonNode h : data) {
 			String instrument = Kite.instrument(h);
@@ -168,8 +172,8 @@ final class ZerodhaAccount implements BrokerAccount {
 				continue;
 			}
 			found.add(new BrokerHolding(instrument, h.path(Kite.QUANTITY).asInt(), h.path("t1_quantity").asInt(),
-					Kite.number(h.path("average_price")), Kite.number(h.path("last_price")), Kite.number(h.path("pnl")),
-					Kite.number(h.path("day_change_percentage"))));
+					BrokerJson.number(h.path("average_price")), BrokerJson.number(h.path("last_price")), BrokerJson.number(h.path("pnl")),
+					BrokerJson.number(h.path("day_change_percentage"))));
 		}
 		return List.copyOf(found);
 	}

@@ -33,7 +33,7 @@ public class ExpiryHours {
 
 	/** When the contract {@code instrument}, as snapshotted, stops trading. */
 	public Instant stopsTrading(String instrument, InstrumentSnapshot snapshot) {
-		return snapshot.expiry().atTime(close(instrument)).atZone(zone).toInstant();
+		return snapshot.expiry().atTime(close(instrument, snapshot.physical())).atZone(zone).toInstant();
 	}
 
 	/** Whether the plan's contract has stopped trading by {@code now}. */
@@ -41,8 +41,15 @@ public class ExpiryHours {
 		return stopsTrading(plan).map(at -> !now.isBefore(at)).orElse(false);
 	}
 
-	private LocalTime close(String instrument) {
-		String exchange = Exchange.ofInstrument(instrument).map(Enum::name).orElse("");
-		return properties.close().getOrDefault(exchange, LocalTime.of(15, 30));
+	/** A contract that has stopped trading takes no new plan: 409 CONTRACT_EXPIRED. */
+	void requireTrading(PlanInstrument on, Instant now) {
+		if (on.snapshot() != null && !now.isBefore(stopsTrading(on.name(), on.snapshot()))) {
+			throw new TradingException(TradingError.CONTRACT_EXPIRED, on.name() + " expired on " + on.snapshot().expiry()
+					+ ": it takes no new plan.");
+		}
+	}
+
+	private LocalTime close(String instrument, boolean physical) {
+		return properties.closeOf(Exchange.ofInstrument(instrument).map(Enum::name).orElse(""), physical);
 	}
 }

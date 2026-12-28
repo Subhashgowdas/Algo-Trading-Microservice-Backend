@@ -2,6 +2,7 @@ package com.algotrade.marketdata.candles;
 
 import java.sql.Date;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -14,21 +15,27 @@ import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.ticks.Numbers;
 
 /**
- * The {@code candles} and {@code candle_days} tables, in plain SQL: closed days' candles, each
- * fetched from Kite once.
+ * The {@code candles} and {@code candle_days} tables, in plain SQL: closed days' candles, each fetched from
+ * the broker once. A weekday the broker had nothing for is asked again now and then in the days after (a holiday
+ * stays empty; a day the broker was late with is filled).
  */
 public class CandleStore {
 
 	/** The zone a candle's day is counted in. */
 	private final ZoneId zone;
 	private final JdbcTemplate jdbc;
+	private final MarketDataProperties.History settings;
+	private final Clock clock;
 
-	public CandleStore(JdbcTemplate jdbc, ZoneId zone) {
+	public CandleStore(JdbcTemplate jdbc, MarketDataProperties.History settings, Clock clock) {
 		this.jdbc = jdbc;
-		this.zone = zone;
+		this.zone = clock.getZone();
+		this.settings = settings;
+		this.clock = clock;
 	}
 
 	/** The days in [from, to] already fetched. */
@@ -38,8 +45,11 @@ public class CandleStore {
 		return new HashSet<>(jdbc.query("""
 				SELECT day FROM candle_days
 				WHERE broker_code = ? AND instrument = ? AND candle_interval = ? AND continuous = ? AND day BETWEEN ? AND ?
+				  AND NOT (candle_count = 0 AND EXTRACT(ISODOW FROM day) < 6
+				           AND fetched_at < day + ? * INTERVAL '1 day' AND fetched_at < ?)
 				""", (rs, i) -> rs.getDate(1).toLocalDate(), broker, instrument, interval.wire(), continuous,
-				Date.valueOf(from), Date.valueOf(to)));
+				Date.valueOf(from), Date.valueOf(to), settings.askAgainFor().toDays(),
+				Timestamp.from(clock.instant().minus(settings.askAgainEvery()))));
 	}
 
 	/** Stores a fetch: its candles, and every day it covered (so none is asked again). */

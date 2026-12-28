@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -29,16 +30,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
-import com.github.tomakehurst.wiremock.WireMockServer;
-
 import com.algotrade.orderservice.broker.port.OrderUpdates;
-import com.algotrade.orderservice.zerodha.ZerodhaOrderUpdates;
-import com.algotrade.orderservice.zerodha.ZerodhaBroker;
-import com.algotrade.orderservice.zerodha.ZerodhaProperties;
+import com.algotrade.orderservice.broker.updates.BrokerOrderUpdates;
+import com.algotrade.orderservice.broker.updates.OrderSocket;
 import com.algotrade.orderservice.discipline.EntryType;
 import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.support.TestBrokers;
 import com.algotrade.orderservice.support.WireMocks;
+import com.algotrade.orderservice.zerodha.ZerodhaBroker;
+import com.algotrade.orderservice.zerodha.ZerodhaProperties;
 import com.algotrade.security.brokersession.BrokerSession;
 import com.algotrade.security.brokersession.BrokerSessions;
 
@@ -57,7 +57,7 @@ class ZerodhaOrderUpdatesTest {
 	BrokerSessions sessions = userId -> session;
 	TradingHarness h;
 	ZerodhaBroker zerodha;
-	ZerodhaOrderUpdates stream;
+	BrokerOrderUpdates stream;
 
 	/** Every connect: where to, and the listener Kite's messages go to. */
 	List<URI> connects = new ArrayList<>();
@@ -88,8 +88,8 @@ class ZerodhaOrderUpdatesTest {
 		@SuppressWarnings("unchecked")
 		ObjectProvider<OrderUpdates> listener = mock(ObjectProvider.class);
 		when(listener.getObject()).thenReturn(h.manager);
-		stream = new ZerodhaOrderUpdates(zerodha, sessions, orderRepository(), listener, URI.create("wss://ws.kite.test"),
-				POLL_EVERY, h.clock, this::connect, Runnable::run);
+		stream = zerodha.updates(URI.create("wss://ws.kite.test"), POLL_EVERY, sessions,
+				new BrokerOrderUpdates.Wiring(orderRepository(), listener, h.clock, this::connect, Runnable::run));
 	}
 
 	@AfterEach
@@ -104,8 +104,8 @@ class ZerodhaOrderUpdatesTest {
 		return h.orderRepository();
 	}
 
-	private CompletableFuture<WebSocket> connect(URI uri, WebSocket.Listener listener) {
-		connects.add(uri);
+	private CompletableFuture<WebSocket> connect(OrderSocket.Address address, WebSocket.Listener listener) {
+		connects.add(address.uri());
 		listeners.add(listener);
 		if (refuseConnects) {
 			return CompletableFuture.failedFuture(new java.io.IOException("refused"));
@@ -160,6 +160,27 @@ class ZerodhaOrderUpdatesTest {
 		assertThat(entry.getStatus()).isEqualTo(OrderStatus.FILLED);
 		assertThat(h.plan(id).getStatus()).isEqualTo(PlanStatus.OPEN);
 		assertThat(h.order(id, OrderRole.STOP).getStatus()).isEqualTo(OrderStatus.OPEN);
+	}
+
+	@Test
+	void aSocketThatFallsSilentIsReplacedAndTheBookCoversTheGap() {
+		limitLong();
+		stream.tick();
+		h.clock.advance(Duration.ofSeconds(50));
+		listeners.getFirst().onText(sockets.getFirst(), "{\"type\":\"message\"}", true); // still there
+		h.clock.advance(Duration.ofSeconds(50));
+		stream.tick();
+		assertThat(connects).hasSize(1);
+		int reads = bookReads();
+
+		h.clock.advance(Duration.ofSeconds(61));
+		stream.tick();
+		assertThat(bookReads()).isGreaterThan(reads);
+		h.clock.advance(Duration.ofSeconds(5));
+		stream.tick();
+
+		assertThat(connects).hasSize(2);
+		assertThat(stream.isConnected(USER)).isTrue();
 	}
 
 	@Test

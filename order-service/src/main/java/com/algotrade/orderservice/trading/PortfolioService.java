@@ -1,7 +1,6 @@
 package com.algotrade.orderservice.trading;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -25,13 +24,15 @@ import org.springframework.transaction.annotation.Transactional;
 import com.algotrade.orderservice.broker.Broker;
 import com.algotrade.orderservice.broker.BrokerProfile;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.DayQuote;
 import com.algotrade.orderservice.broker.model.PriceRead;
+import com.algotrade.orderservice.paper.PaperPriceBook;
 import com.algotrade.orderservice.charges.ChargeAdjustmentView;
 import com.algotrade.orderservice.charges.ChargesService;
 import com.algotrade.orderservice.charges.DeliveryView;
 import com.algotrade.orderservice.charges.FillChargeView;
+import com.algotrade.orderservice.charges.HoldingCostView;
 import com.algotrade.orderservice.charges.PlanChargesView;
-import com.algotrade.orderservice.discipline.Side;
 import com.algotrade.orderservice.trading.TradingDtos.EventView;
 import com.algotrade.orderservice.trading.TradingDtos.PlanList;
 import com.algotrade.orderservice.trading.TradingDtos.PlanView;
@@ -78,6 +79,37 @@ public class PortfolioService {
 	 */
 	public TradingDtos.PositionsView positions(long userId, String brokerCode) {
 		String code = brokerCode == null || brokerCode.isBlank() ? null : sides.brokerFor(brokerCode);
+		Own own = own(userId, code);
+		List<TradingDtos.BrokerPositionView> theirs = List.of();
+		String brokerError = null;
+		if (code != null) {
+			Broker broker = sides.broker(code);
+			try {
+				Set<String> managed = own.positions().stream().map(o -> o.instrument() + "|" + o.product())
+						.collect(Collectors.toSet());
+				theirs = broker.account().positions(userId).stream()
+						.map(b -> new TradingDtos.BrokerPositionView(b.instrument(), b.product(), b.quantity(),
+								b.averagePrice(), b.lastPrice(), b.pnl(), b.overnight(),
+								managed.contains(b.instrument() + "|" + b.product()), b.multiplier()))
+						.toList();
+			} catch (BrokerDataException e) {
+				brokerError = e.getMessage();
+			}
+		}
+		return new TradingDtos.PositionsView(own.asOf(), own.positions(), theirs, brokerError, own.priceError(),
+				multiplierWarnings(own.open(), theirs));
+	}
+
+	/** AlgoTrade's own open positions at {@code brokerCode}, valued at the last price (no P&L without one). */
+	public List<TradingDtos.OwnPosition> valued(long userId, String brokerCode) {
+		return own(userId, sides.brokerFor(brokerCode)).positions();
+	}
+
+	/** @param priceError why the last prices could not be read (null: they were) */
+	private record Own(Instant asOf, List<TradePlan> open, List<TradingDtos.OwnPosition> positions, String priceError) {}
+
+	/** The open plans at {@code code} (null: at every broker), valued. */
+	private Own own(long userId, String code) {
 		Instant now = clock.instant();
 		record Read(List<TradePlan> open, Map<Long, List<BrokerOrder>> orders, Map<Long, List<GttTrigger>> gtts) {}
 		Read found = views.reading(() -> {
@@ -90,7 +122,7 @@ public class PortfolioService {
 					ids.isEmpty() ? Map.of() : gtts.findByPlanIdInOrderById(ids).stream()
 							.collect(Collectors.groupingBy(GttTrigger::getPlanId)));
 		});
-		Map<String, BigDecimal> last = new HashMap<>();
+		Map<String, DayQuote> last = new HashMap<>();
 		String priceError = null;
 		Map<String, List<String>> byBroker = found.open().stream().collect(Collectors.groupingBy(
 				TradePlan::getBrokerCode, TreeMap::new, Collectors.mapping(TradePlan::getInstrument, Collectors.toList())));
@@ -100,40 +132,24 @@ public class PortfolioService {
 				continue;
 			}
 			PriceRead read = broker.get().prices().read(userId, entry.getValue().stream().distinct().toList());
-			read.quotes().forEach((instrument, q) -> last.put(entry.getKey() + "|" + instrument, q.lastPrice()));
+			read.quotes().forEach((instrument, q) -> last.put(entry.getKey() + "|" + instrument, q));
 			if (read.note() != null) {
 				priceError = read.note();
 			}
 		}
-		List<TradingDtos.OwnPosition> own = found.open().stream().map(p -> {
-			BigDecimal price = last.get(p.getBrokerCode() + "|" + p.getInstrument());
-			BigDecimal pnl = price == null || p.getEntryFillPrice() == null ? null
-					: price.subtract(p.getEntryFillPrice()).multiply(BigDecimal.valueOf(p.getQuantity())).multiply(p.units())
-							.multiply(BigDecimal.valueOf(p.getSide() == Side.LONG ? 1 : -1)).setScale(2, RoundingMode.HALF_UP);
+		List<TradingDtos.OwnPosition> positions = found.open().stream().map(p -> {
+			DayQuote quote = last.get(p.getBrokerCode() + "|" + p.getInstrument());
+			BigDecimal price = quote == null ? null : quote.lastPrice();
+			boolean typed = quote != null && PaperPriceBook.TYPED.equals(quote.source());
+			BigDecimal pnl = price == null || p.getEntryFillPrice() == null ? null : p.profitAt(price);
 			return new TradingDtos.OwnPosition(p.getId(), p.getBrokerCode(), p.getInstrument(), p.getSide(),
-					p.getProduct(), p.getQuantity(), p.getEntryFillPrice(), price, pnl, p.getStopPrice(),
+					p.getProduct(), p.getQuantity(), p.getEntryFillPrice(), price, typed, p.units(), pnl, p.getStopPrice(),
 					p.getTargetPrice(), protection(found.orders().getOrDefault(p.getId(), List.of()),
 							found.gtts().getOrDefault(p.getId(), List.of())),
-					p.getConvertTo(), p.isExitRequested(), conversions.targets(p, now), p.getEntryFilledAt());
+					p.getConvertTo(), p.isExitRequested(), conversions.targets(p, now), p.getEntryFilledAt(),
+					p.getBlockedAmount(), p.sectorOrUnderlying(), p.getStrategyId());
 		}).toList();
-		List<TradingDtos.BrokerPositionView> theirs = List.of();
-		String brokerError = null;
-		if (code != null) {
-			Broker broker = sides.broker(code);
-			try {
-				Set<String> managed = own.stream().map(o -> o.instrument() + "|" + o.product())
-						.collect(Collectors.toSet());
-				theirs = broker.account().positions(userId).stream()
-						.map(b -> new TradingDtos.BrokerPositionView(b.instrument(), b.product(), b.quantity(),
-								b.averagePrice(), b.lastPrice(), b.pnl(), b.overnight(),
-								managed.contains(b.instrument() + "|" + b.product()), b.multiplier()))
-						.toList();
-			} catch (BrokerDataException e) {
-				brokerError = e.getMessage();
-			}
-		}
-		return new TradingDtos.PositionsView(now, own, theirs, brokerError, priceError,
-				multiplierWarnings(found.open(), theirs));
+		return new Own(now, found.open(), positions, priceError);
 	}
 
 	/** A plan decided with another multiplier than the broker counts: its risk and P&L are off. */
@@ -254,8 +270,8 @@ public class PortfolioService {
 	}
 
 	/**
-	 * What each fill of the plan paid, as recorded when it filled, the corrections since (same-day netting), and
-	 * its settlement at expiry.
+	 * What each fill of the plan paid, as recorded when it filled, the corrections since (same-day netting), what
+	 * holding it cost (MTF), and its settlement at expiry.
 	 */
 	public PlanChargesView planCharges(long userId, long planId) {
 		return views.reading(() -> {
@@ -263,6 +279,7 @@ public class PortfolioService {
 			return new PlanChargesView(
 					charges.ofPlan(planId).stream().map(FillChargeView::of).toList(),
 					charges.adjustmentsOfPlan(planId).stream().map(ChargeAdjustmentView::of).toList(),
+					charges.holdingOfPlan(planId).stream().map(HoldingCostView::of).toList(),
 					charges.settlementOfPlan(planId).map(com.algotrade.orderservice.charges.ExpirySettlementView::of)
 							.orElse(null),
 					plan.getCharges());

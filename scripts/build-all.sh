@@ -6,7 +6,7 @@
 set -euo pipefail
 
 LIBRARIES=(common-cache-infrastructure algotrade-security-starter algotrade-email-starter)
-SERVICES=(auth-service broker-service order-service market-data-service execution-gateway notification-service)
+SERVICES=(auth-service broker-service order-service market-data-service execution-gateway notification-service news-service)
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARGS=(-q)

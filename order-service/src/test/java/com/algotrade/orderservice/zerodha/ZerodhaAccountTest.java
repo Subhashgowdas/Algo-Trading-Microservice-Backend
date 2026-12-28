@@ -1,9 +1,9 @@
 package com.algotrade.orderservice.zerodha;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
-import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
@@ -23,22 +23,23 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.http.Fault;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.github.tomakehurst.wiremock.WireMockServer;
-import com.github.tomakehurst.wiremock.http.Fault;
-
-import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
+import com.algotrade.orderservice.broker.http.BrokerCalls;
+import com.algotrade.orderservice.broker.http.DirectRoute;
 import com.algotrade.orderservice.broker.model.BrokerDataException;
+import com.algotrade.orderservice.broker.model.BrokerDataException.Reason;
 import com.algotrade.orderservice.broker.model.MarginOrder;
 import com.algotrade.orderservice.broker.model.Product;
-import com.algotrade.orderservice.trading.OrderSide;
-import com.algotrade.orderservice.trading.OrderType;
 import com.algotrade.orderservice.support.MutableClock;
 import com.algotrade.orderservice.support.WireMocks;
+import com.algotrade.orderservice.trading.OrderSide;
+import com.algotrade.orderservice.trading.OrderType;
 import com.algotrade.security.brokersession.BrokerSession;
 import com.algotrade.security.brokersession.BrokerSessions;
 
@@ -84,8 +85,9 @@ class ZerodhaAccountTest {
 	}
 
 	ZerodhaAccount account(BrokerSessions sessions) {
-		return new ZerodhaAccount(new KiteCalls(new DirectKite(new ZerodhaProperties(true, URI.create(kite.baseUrl()),
-				"CNC", "-1", Duration.ofSeconds(1), Duration.ofMillis(800)), sessions)), clock);
+		return new ZerodhaAccount(new BrokerCalls(new DirectRoute(new ZerodhaProperties(true, URI.create(kite.baseUrl()),
+				"CNC", "-1", Duration.ofSeconds(1), Duration.ofMillis(800)).address(), sessions,
+				new KiteAnswers()), new KiteAnswers()), clock);
 	}
 
 	static final String MARGINS = """
@@ -214,7 +216,7 @@ class ZerodhaAccountTest {
 	@Test
 	void brokerServiceDownIsUnavailableNotLoggedOut() {
 		BrokerSessions broken = userId -> {
-			throw new KiteException("broker-service cannot be reached");
+			throw new IllegalStateException("broker-service cannot be reached");
 		};
 		ZerodhaAccount withBrokenSessions = account(broken);
 

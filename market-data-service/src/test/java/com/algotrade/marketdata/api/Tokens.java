@@ -8,6 +8,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
@@ -19,9 +22,6 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
 import com.algotrade.security.AlgoTradeSecurityProperties;
 import com.algotrade.security.token.AccessTokenDecoders;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 
 /** Real signed access tokens for controller tests, checked by the real security chain. */
 public final class Tokens {

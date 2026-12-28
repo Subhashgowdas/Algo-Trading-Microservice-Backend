@@ -14,7 +14,7 @@ public sealed interface PlanMoney {
 
 	Instant at();
 
-	/** Set aside when the plan is accepted: its worst case. */
+	/** Set aside when the plan is accepted, and what more a conversion to another product needs. */
 	record Blocked(TradePlan plan, BigDecimal amount, Instant at) implements PlanMoney {}
 
 	/** Given back: {@code blocked} is no longer set aside, and {@code pnl} is the profit (or loss) it made. */

@@ -100,7 +100,7 @@ app:
     markets:
       NSE:
         open: "09:15"
-        close: "15:30"
+        close: "15:45"                           # futures and options; shares end with the closing auction at 15:40
       MCX:
         open: "09:00"
         close: "23:30"

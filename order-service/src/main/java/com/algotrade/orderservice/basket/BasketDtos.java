@@ -39,6 +39,7 @@ public final class BasketDtos {
 			@NotNull Side side,
 			@NotNull EntryType entryType,
 			@Positive @Digits(integer = 12, fraction = 2) BigDecimal entryPrice,
+			@Positive @Digits(integer = 12, fraction = 2) BigDecimal entryTrigger,
 			@NotNull @Positive @Digits(integer = 12, fraction = 2) BigDecimal stopPrice,
 			@NotNull @Positive @Digits(integer = 12, fraction = 2) BigDecimal targetPrice,
 			@Min(1) @Max(10_000_000) Integer quantity,
@@ -49,8 +50,8 @@ public final class BasketDtos {
 			@Min(2) @Max(50) Integer icebergLegs) {
 
 		PlanBody toPlan(String brokerCode, String clientKey) {
-			return new PlanBody(brokerCode, instrument, side, entryType, entryPrice, stopPrice, targetPrice, quantity,
-					clientKey, product, variety, validity, validityMinutes, icebergLegs);
+			return new PlanBody(brokerCode, instrument, side, entryType, entryPrice, entryTrigger, stopPrice, targetPrice,
+					quantity, clientKey, product, variety, validity, validityMinutes, icebergLegs);
 		}
 	}
 

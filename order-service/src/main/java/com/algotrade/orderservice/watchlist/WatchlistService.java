@@ -2,99 +2,140 @@ package com.algotrade.orderservice.watchlist;
 
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
+import java.util.Set;
 
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.algotrade.orderservice.market.MarketNames;
 import com.algotrade.orderservice.trading.TradingError;
 import com.algotrade.orderservice.trading.TradingException;
-import com.algotrade.orderservice.watchlist.WatchlistDtos.Watchlists;
+import com.algotrade.orderservice.watchlist.WatchlistDtos.Group;
+import com.algotrade.orderservice.watchlist.WatchlistDtos.Item;
+import com.algotrade.orderservice.watchlist.WatchlistDtos.Limits;
+import com.algotrade.orderservice.watchlist.WatchlistDtos.WatchlistBody;
 import com.algotrade.orderservice.watchlist.WatchlistDtos.WatchlistView;
+import com.algotrade.orderservice.watchlist.WatchlistDtos.Watchlists;
 
 /**
- * Each user's five watchlists. Adding what is already on the list changes nothing; a list holds
- * at most {@link #MAX_PER_LIST}, so one price call covers it and the index strip.
+ * Each user's watchlists. A list is saved whole: adding, removing, moving, grouping and renaming are one save,
+ * made against the version that was read, so two open screens never overwrite each other. An instrument is on
+ * a list once (the first place it is given stays).
  */
 @Service
 public class WatchlistService {
 
-	public static final int LISTS = 5;
-	public static final int MAX_PER_LIST = 50;
-
-	private final WatchlistItemRepository items;
+	private final WatchlistRepository lists;
+	private final WatchlistProperties limits;
 	private final Clock clock;
 
-	public WatchlistService(WatchlistItemRepository items, Clock clock) {
-		this.items = items;
+	public WatchlistService(WatchlistRepository lists, WatchlistProperties limits, Clock clock) {
+		this.lists = lists;
+		this.limits = limits;
 		this.clock = clock;
 	}
 
 	@Transactional(readOnly = true)
-	public Watchlists lists(long userId) {
-		Map<Short, List<String>> byList = items.findByUserIdOrderByListNoAscPositionAsc(userId).stream()
-				.collect(Collectors.groupingBy(WatchlistItem::getListNo,
-						Collectors.mapping(WatchlistItem::getInstrument, Collectors.toList())));
-		List<WatchlistView> lists = IntStream.rangeClosed(1, LISTS)
-				.mapToObj(n -> new WatchlistView(n, byList.getOrDefault((short) n, List.of())))
-				.toList();
-		return new Watchlists(lists, MAX_PER_LIST);
+	public Watchlists all(long userId) {
+		return new Watchlists(lists.findByUserIdOrderByPositionAscIdAsc(userId).stream().map(WatchlistView::of).toList(),
+				new Limits(limits.maxLists(), limits.maxInstruments(), limits.maxGroups()));
 	}
 
 	@Transactional
-	public Watchlists add(long userId, int list, String raw) {
-		short n = listNo(list);
-		String instrument = MarketNames.normalize(raw);
-		if (items.findByUserIdAndListNoAndInstrument(userId, n, instrument).isEmpty()) {
-			List<WatchlistItem> current = items.findByUserIdAndListNoOrderByPositionAsc(userId, n);
-			if (current.size() >= MAX_PER_LIST) {
-				throw new TradingException(TradingError.WATCHLIST_FULL,
-						"Watchlist " + list + " already has " + MAX_PER_LIST + " instruments: remove one first.");
-			}
-			int next = current.isEmpty() ? 0 : current.getLast().getPosition() + 1;
-			items.save(new WatchlistItem(userId, n, instrument, next, clock.instant()));
+	public WatchlistView create(long userId, WatchlistBody body) {
+		List<Watchlist> kept = lists.findByUserIdOrderByPositionAscIdAsc(userId);
+		if (kept.size() >= limits.maxLists()) {
+			throw new TradingException(TradingError.WATCHLIST_LIMIT,
+					"You can keep up to " + limits.maxLists() + " watchlists; delete one first.");
 		}
-		return lists(userId);
+		String name = freeName(kept, body.name(), null);
+		int last = kept.isEmpty() ? 0 : kept.getLast().getPosition() + 1;
+		return WatchlistView.of(lists.saveAndFlush(new Watchlist(userId, name, last, clean(body.groups()), clock.instant())));
+	}
+
+	/** Saves the list whole. @throws TradingException WATCHLIST_CHANGED when it is not at {@code body.version()} any more */
+	@Transactional
+	public WatchlistView save(long userId, long id, WatchlistBody body) {
+		Watchlist list = owned(userId, id);
+		if (body.version() == null || body.version() != list.getVersion()) {
+			throw changed(list.getName());
+		}
+		String name = freeName(lists.findByUserIdOrderByPositionAscIdAsc(userId), body.name(), id);
+		list.save(name, clean(body.groups()), clock.instant());
+		try {
+			return WatchlistView.of(lists.saveAndFlush(list));
+		} catch (OptimisticLockingFailureException e) {
+			throw changed(name);
+		}
 	}
 
 	@Transactional
-	public Watchlists remove(long userId, int list, String raw) {
-		short n = listNo(list);
-		String instrument = MarketNames.normalize(raw);
-		items.findByUserIdAndListNoAndInstrument(userId, n, instrument).ifPresent(items::delete);
-		return lists(userId);
+	public void delete(long userId, long id) {
+		lists.delete(owned(userId, id));
 	}
 
-	/** Puts the list in the given order; the instruments must be exactly the ones on it. */
+	/** Puts the lists in the given order; they must be exactly the user's. */
 	@Transactional
-	public Watchlists reorder(long userId, int list, List<String> raw) {
-		short n = listNo(list);
-		List<String> wanted = new ArrayList<>(raw.stream().map(MarketNames::normalize).toList());
-		List<WatchlistItem> current = items.findByUserIdAndListNoOrderByPositionAsc(userId, n);
-		boolean same = wanted.size() == current.size() && new HashSet<>(wanted).size() == wanted.size()
-				&& new HashSet<>(wanted).equals(current.stream().map(WatchlistItem::getInstrument)
-						.collect(Collectors.toSet()));
-		if (!same) {
+	public Watchlists reorder(long userId, List<Long> ids) {
+		Map<Long, Watchlist> byId = new HashMap<>();
+		lists.findByUserIdOrderByPositionAscIdAsc(userId).forEach(list -> byId.put(list.getId(), list));
+		if (ids.size() != byId.size() || !byId.keySet().equals(new HashSet<>(ids))) {
 			throw new TradingException(TradingError.WATCHLIST_CHANGED,
-					"Watchlist " + list + " has changed since it was shown: load it again.");
+					"Your watchlists have changed since they were shown: load them again.");
 		}
-		Map<String, WatchlistItem> byName = current.stream()
-				.collect(Collectors.toMap(WatchlistItem::getInstrument, i -> i));
-		for (int i = 0; i < wanted.size(); i++) {
-			byName.get(wanted.get(i)).moveTo(i);
+		for (int i = 0; i < ids.size(); i++) {
+			byId.get(ids.get(i)).moveTo(i);
 		}
-		return lists(userId);
+		lists.saveAllAndFlush(byId.values());
+		return all(userId);
 	}
 
-	private static short listNo(int list) {
-		if (list < 1 || list > LISTS) {
-			throw new TradingException(TradingError.WATCHLIST_NOT_FOUND, "Watchlists are numbered 1 to " + LISTS + ".");
+	/** Names as the price calls take them, each instrument once, and no more than the limits allow. */
+	private List<Group> clean(List<Group> asked) {
+		if (asked.size() > limits.maxGroups()) {
+			throw new TradingException(TradingError.WATCHLIST_FULL,
+					"A watchlist holds up to " + limits.maxGroups() + " groups.");
 		}
-		return (short) list;
+		Set<String> seen = new HashSet<>();
+		List<Group> groups = new ArrayList<>();
+		for (Group group : asked) {
+			List<Item> items = new ArrayList<>();
+			for (Item item : group.items()) {
+				String instrument = MarketNames.normalize(item.instrument());
+				if (seen.add(instrument)) {
+					items.add(new Item(instrument, item.kind()));
+				}
+			}
+			String name = group.name() == null || group.name().isBlank() ? null : group.name().trim();
+			groups.add(new Group(name, group.color(), List.copyOf(items)));
+		}
+		if (seen.size() > limits.maxInstruments()) {
+			throw new TradingException(TradingError.WATCHLIST_FULL,
+					"A watchlist holds up to " + limits.maxInstruments() + " instruments; this one would have " + seen.size() + ".");
+		}
+		return List.copyOf(groups);
+	}
+
+	private static String freeName(List<Watchlist> kept, String asked, Long own) {
+		String name = asked.trim();
+		if (kept.stream().anyMatch(list -> !list.getId().equals(own) && list.getName().equalsIgnoreCase(name))) {
+			throw new TradingException(TradingError.NAME_TAKEN, "You already have a watchlist named " + name + ".");
+		}
+		return name;
+	}
+
+	private Watchlist owned(long userId, long id) {
+		return lists.findByIdAndUserId(id, userId)
+				.orElseThrow(() -> new TradingException(TradingError.WATCHLIST_NOT_FOUND, "You have no such watchlist."));
+	}
+
+	private static TradingException changed(String name) {
+		return new TradingException(TradingError.WATCHLIST_CHANGED,
+				name + " has changed since it was shown: load it again.");
 	}
 }

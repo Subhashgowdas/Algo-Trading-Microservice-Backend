@@ -6,11 +6,13 @@ import java.util.Collection;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.algotrade.orderservice.broker.Broker;
@@ -31,6 +33,7 @@ import com.algotrade.orderservice.broker.port.BrokerAccount;
 import com.algotrade.orderservice.broker.port.BrokerPrices;
 import com.algotrade.orderservice.broker.port.BrokerRules;
 import com.algotrade.orderservice.discipline.Quote;
+import com.algotrade.orderservice.instruments.Exchange;
 import com.algotrade.orderservice.mode.ModeContext;
 import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.paper.PaperPriceBook.PaperPrice;
@@ -51,21 +54,39 @@ public class PaperBroker {
 
 	/** What paper simulates: regular orders valid for the day; a product changes nothing on paper. */
 	public static BrokerProfile profile(PaperProperties properties) {
-		return new BrokerProfile(PaperExchange.CODE, true, properties.feedCode(),
-				EnumSet.of(OrderType.MARKET, OrderType.LIMIT, OrderType.SL_M), EnumSet.of(Variety.REGULAR),
+		return profile(properties, properties.feedCode());
+	}
+
+	private static BrokerProfile profile(PaperProperties properties, String ratesBroker) {
+		return new BrokerProfile(PaperExchange.CODE, true, ratesBroker,
+				EnumSet.allOf(OrderType.class), EnumSet.of(Variety.REGULAR),
 				EnumSet.allOf(Product.class), EnumSet.of(Validity.DAY), MAX_MODIFICATIONS, ORDERS_PER_SECOND,
 				FreezeHandling.REFUSE, properties.squareOff());
 	}
 
 	@Bean
 	Broker paper(PaperProperties properties, PaperExchange exchange, PaperPrices prices, PaperMargins margins,
-			PaperAccounts accounts, TransactionTemplate transactions) {
-		return create(properties, exchange, prices, margins, accounts, transactions);
+			PaperAccounts accounts, PaperMarket market, TransactionTemplate transactions, Environment environment) {
+		return create(profile(properties, ratesBroker(properties, environment)), exchange, prices, margins, accounts,
+				transactions).toBuilder().market(market).build();
+	}
+
+	/** Before a trader has logged in, paper goes by the first feed broker that is switched on here; with none on, by the first. */
+	private static String ratesBroker(PaperProperties properties, Environment environment) {
+		return properties.feedCodes().stream()
+				.filter(code -> environment.getProperty("app.brokers." + code.toLowerCase(Locale.ROOT) + ".enabled",
+						Boolean.class, false))
+				.findFirst().orElse(properties.feedCode());
 	}
 
 	public static Broker create(PaperProperties properties, PaperExchange exchange, PaperPrices prices,
 			PaperMargins margins, PaperAccounts accounts, TransactionTemplate transactions) {
-		return Broker.builder(profile(properties))
+		return create(profile(properties), exchange, prices, margins, accounts, transactions);
+	}
+
+	private static Broker create(BrokerProfile profile, PaperExchange exchange, PaperPrices prices, PaperMargins margins,
+			PaperAccounts accounts, TransactionTemplate transactions) {
+		return Broker.builder(profile)
 				.orders(exchange)
 				.conversion(exchange)
 				.rules(RULES)
@@ -74,16 +95,16 @@ public class PaperBroker {
 				.build();
 	}
 
-	/** Paper checks nothing beyond its profile; a plan naming no product is CNC. */
+	/** Only what the exchanges themselves ask: products. */
 	private static final BrokerRules RULES = new BrokerRules() {
 		@Override
 		public Optional<String> refusal(String instrument, OrderType type, OrderOptions options) {
-			return Optional.empty();
+			return Exchange.ofInstrument(instrument).flatMap(options.product()::refusalOn);
 		}
 
 		@Override
 		public Product defaultProduct(String instrument) {
-			return Product.CNC;
+			return Product.overnight(Exchange.ofInstrument(instrument).map(Exchange::isEquity).orElse(true));
 		}
 	};
 
@@ -117,7 +138,7 @@ public class PaperBroker {
 
 		@Override
 		public Optional<BasketMargin> basketMargin(long userId, List<MarginOrder> orders) {
-			return Optional.empty();
+			return margins.together(userId, orders);
 		}
 	}
 

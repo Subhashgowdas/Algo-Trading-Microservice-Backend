@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import com.algotrade.orderservice.broker.port.OrderUpdates;
+import com.algotrade.orderservice.broker.updates.BrokerOrderUpdates;
 import com.algotrade.orderservice.trading.BrokerOrderRepository;
 import com.algotrade.security.brokersession.BrokerServiceSessions;
 import com.algotrade.security.brokersession.BrokerSessions;
@@ -29,7 +30,7 @@ class ZerodhaConfigTest {
 		runner.run(context -> {
 			assertThat(context).hasNotFailed();
 			assertThat(context).doesNotHaveBean(ZerodhaBroker.class);
-			assertThat(context).doesNotHaveBean(ZerodhaOrderUpdates.class);
+			assertThat(context).doesNotHaveBean(BrokerOrderUpdates.class);
 		});
 	}
 
@@ -47,7 +48,7 @@ class ZerodhaConfigTest {
 				.run(context -> {
 					assertThat(context).hasNotFailed();
 					assertThat(context).hasSingleBean(ZerodhaBroker.class);
-					assertThat(context).hasSingleBean(ZerodhaOrderUpdates.class);
+					assertThat(context).hasSingleBean(BrokerOrderUpdates.class);
 					assertThat(context.getBean(BrokerSessions.class)).isInstanceOf(BrokerServiceSessions.class);
 					assertThat(context.getBean(ZerodhaProperties.class).product()).isEqualTo("CNC");
 				});

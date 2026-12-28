@@ -35,7 +35,7 @@ class TextTest {
 		assertThat(Text.days(thursday, thursday)).isEqualTo("Thu 24 Dec 2026");
 		assertThat(Text.days(thursday.minusDays(6), thursday)).isEqualTo("Fri 18 Dec – Thu 24 Dec 2026");
 		assertThat(Text.days(thursday, thursday.plusDays(10))).isEqualTo("Thu 24 Dec 2026 – Sun 3 Jan 2027");
-		assertThat(Text.words("GTT_STOP_UNFILLED")).isEqualTo("GTT stop unfilled");
+		assertThat(Text.words("GTT_ORDER_REFUSED")).isEqualTo("GTT order refused");
 		assertThat(Text.words("STOP_LOSS")).isEqualTo("Stop loss");
 		assertThat(Text.words(null)).isEqualTo("–");
 	}

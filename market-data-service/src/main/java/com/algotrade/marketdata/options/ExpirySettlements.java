@@ -8,12 +8,13 @@ import java.time.ZoneId;
 import java.util.Optional;
 import java.util.Set;
 
+import com.algotrade.marketdata.broker.Broker;
+import com.algotrade.marketdata.broker.MarketDataException;
 import com.algotrade.marketdata.candles.Candle;
 import com.algotrade.marketdata.candles.Interval;
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.instruments.Exchange;
 import com.algotrade.marketdata.instruments.Instrument;
-import com.algotrade.marketdata.kite.MarketDataException;
 import com.algotrade.marketdata.port.CandleHistory;
 
 /**
@@ -24,7 +25,7 @@ import com.algotrade.marketdata.port.CandleHistory;
  *       delivering the shares at the stock's close; a currency contract in cash on the RBI reference
  *       rate; a commodity contract on its own terms (no rule given).</li>
  *   <li><b>The price</b> ({@link #close}): a cash-market instrument's close on a day that is over,
- *       from Kite's day candle for it: the exchange's official close, never a live tick.</li>
+ *       from the broker's day candle for it: the exchange's official close, never a live tick.</li>
  * </ul>
  */
 public class ExpirySettlements {
@@ -48,7 +49,7 @@ public class ExpirySettlements {
 	 *
 	 * @param price    null when not {@code known}
 	 * @param known    false while the day is not over, or when that day has no close
-	 * @param verified the exchange's close from Kite's day candle of a finished day (always, when known)
+	 * @param verified the exchange's close from the broker's day candle of a finished day (always, when known)
 	 * @param source   where the price comes from; null when not known
 	 * @param note     why it is not known; null when it is
 	 */
@@ -57,11 +58,13 @@ public class ExpirySettlements {
 
 	private static final Set<String> CASH_MARKETS = Set.of(Exchange.NSE.name(), Exchange.BSE.name());
 
+	private final Broker broker;
 	private final CandleHistory history;
 	private final MarketDataProperties.Options settings;
 	private final Clock clock;
 
-	public ExpirySettlements(CandleHistory history, MarketDataProperties.Options settings, Clock clock) {
+	public ExpirySettlements(Broker broker, CandleHistory history, MarketDataProperties.Options settings, Clock clock) {
+		this.broker = broker;
 		this.history = history;
 		this.settings = settings;
 		this.clock = clock;
@@ -90,7 +93,7 @@ public class ExpirySettlements {
 	}
 
 	/**
-	 * {@code instrument}'s close on {@code day}, once that day is over: Kite's day candle for it.
+	 * {@code instrument}'s close on {@code day}, once that day is over: the broker's day candle for it.
 	 *
 	 * @throws MarketDataException INVALID for an instrument not on NSE or BSE, NOT_FOUND for one not listed, or
 	 *                             whatever reading the candles throws
@@ -114,8 +117,8 @@ public class ExpirySettlements {
 		Optional<BigDecimal> price = candles.candles().stream()
 				.filter(c -> LocalDate.ofInstant(Instant.ofEpochSecond(c.time()), zone).equals(day))
 				.map(Candle::close).filter(p -> p != null && p.signum() > 0).findFirst();
-		return price.map(p -> new Close(name, day, p, true, true, "Kite day close of " + name + " on " + day, null))
+		return price.map(p -> new Close(name, day, p, true, true, broker.name() + " day close of " + name + " on " + day, null))
 				.orElseGet(() -> new Close(name, day, null, false, false, null, "No close for " + name + " on " + day
-						+ " (not a trading day, or Kite has not published it yet)."));
+						+ " (not a trading day, or " + broker.name() + " has not published it yet)."));
 	}
 }

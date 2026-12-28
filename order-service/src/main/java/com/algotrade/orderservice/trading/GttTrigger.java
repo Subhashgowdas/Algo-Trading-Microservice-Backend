@@ -1,7 +1,6 @@
 package com.algotrade.orderservice.trading;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
 
@@ -14,7 +13,6 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
-
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -55,6 +53,10 @@ public class GttTrigger {
 	public enum Leg {
 		ENTRY, STOP, TARGET
 	}
+
+	private static final String ACTIVE = "active";
+	private static final String UNCLEAR = "unclear";
+	private static final String UNCLEAR_TOLD = "unclear: check it";
 
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -153,25 +155,19 @@ public class GttTrigger {
 	 * The position's stop and target as one two-leg GTT. GTT legs are limit orders, so the stop's
 	 * limit is set {@code stopLimitPercent} beyond the stop (rounded away from the market to the
 	 * tick), to fill in a fast move; the target's limit is the target.
+	 *
+	 * @param quantity the units of the position still open
 	 */
-	public static GttTrigger protect(TradePlan plan, BigDecimal lastPrice, BigDecimal stopLimitPercent, Instant now) {
+	public static GttTrigger protect(TradePlan plan, int quantity, BigDecimal lastPrice, BigDecimal stopLimitPercent,
+			Instant now) {
 		OrderSide closing = plan.entrySide().opposite();
 		GttTrigger gtt = base(plan, Role.PROTECT, closing, lastPrice, now);
+		gtt.quantity = quantity;
 		gtt.triggerPrice = plan.getStopPrice();
-		gtt.limitPrice = stopLimit(plan.getStopPrice(), closing, stopLimitPercent, plan.getTickSize());
+		gtt.limitPrice = ProtectedPrice.beyond(plan.getStopPrice(), closing, stopLimitPercent, plan.getTickSize());
 		gtt.targetTrigger = plan.getTargetPrice();
 		gtt.targetLimit = plan.getTargetPrice();
 		return gtt;
-	}
-
-	static BigDecimal stopLimit(BigDecimal stop, OrderSide closing, BigDecimal percent, BigDecimal tick) {
-		BigDecimal factor = BigDecimal.ONE.add((closing == OrderSide.SELL ? percent.negate() : percent)
-				.movePointLeft(2));
-		BigDecimal raw = stop.multiply(factor);
-		BigDecimal step = tick == null || tick.signum() <= 0 ? new BigDecimal("0.05") : tick;
-		BigDecimal steps = raw.divide(step, 0, closing == OrderSide.SELL ? RoundingMode.FLOOR : RoundingMode.CEILING);
-		BigDecimal limit = steps.multiply(step);
-		return limit.signum() > 0 ? limit.stripTrailingZeros() : step;
 	}
 
 	private static GttTrigger base(TradePlan plan, Role role, OrderSide side, BigDecimal lastPrice, Instant now) {
@@ -227,7 +223,7 @@ public class GttTrigger {
 	void active(String brokerGttId, Instant nextCheck, Instant now) {
 		this.brokerGttId = brokerGttId;
 		state = State.ACTIVE;
-		brokerStatus = "active";
+		brokerStatus = ACTIVE;
 		nextCheckAt = nextCheck;
 		updatedAt = now;
 	}
@@ -250,6 +246,24 @@ public class GttTrigger {
 	void checkAgainAt(Instant nextCheck, Instant now) {
 		nextCheckAt = nextCheck;
 		updatedAt = now;
+	}
+
+	/**
+	 * The broker cannot say how it ended.
+	 *
+	 * @return true the second time in a row, and only then: once may be the broker being slow
+	 */
+	boolean unclear(Instant nextCheck, Instant now) {
+		boolean again = UNCLEAR.equals(brokerStatus);
+		brokerStatus = again || UNCLEAR_TOLD.equals(brokerStatus) ? UNCLEAR_TOLD : UNCLEAR;
+		checkAgainAt(nextCheck, now);
+		return again;
+	}
+
+	/** The broker shows it waiting for its price. */
+	void waiting(Instant nextCheck, Instant now) {
+		brokerStatus = ACTIVE;
+		checkAgainAt(nextCheck, now);
 	}
 
 	void triggered(Leg leg, String brokerStatus, Instant now) {

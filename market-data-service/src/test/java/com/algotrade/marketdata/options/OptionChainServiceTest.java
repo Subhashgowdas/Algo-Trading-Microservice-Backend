@@ -3,6 +3,7 @@ package com.algotrade.marketdata.options;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -20,11 +21,12 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import com.algotrade.marketdata.TestClock;
+import com.algotrade.marketdata.broker.MarketDataException;
 import com.algotrade.marketdata.config.MarketDataProperties;
 import com.algotrade.marketdata.instruments.Csv;
 import com.algotrade.marketdata.instruments.Instrument;
 import com.algotrade.marketdata.instruments.InstrumentIndex;
-import com.algotrade.marketdata.kite.MarketDataException;
+import com.algotrade.marketdata.kite.KiteFeed;
 import com.algotrade.marketdata.options.OptionChainService.Chain;
 import com.algotrade.marketdata.options.OptionChainService.Row;
 import com.algotrade.marketdata.ticker.Quotes;
@@ -45,8 +47,10 @@ class OptionChainServiceTest {
 	final TestClock clock = new TestClock("2026-12-23T10:00:00");
 	final InstrumentIndex index = Csv.index(clock);
 	final Quotes quotes = mock(Quotes.class);
-	final OptionChainService chains = new OptionChainService(index, quotes, new MarketDataProperties.Options(R, 2, 50,
-			Map.of("NIFTY", "NSE:NIFTY 50"), Map.of("NFO", LocalTime.of(15, 30), "MCX", LocalTime.of(23, 30))), clock);
+	final Map<String, Long> previous = new HashMap<>();
+	final OptionChainService chains = new OptionChainService(KiteFeed.BROKER, index, quotes, new MarketDataProperties.Options(R, 2, 50,
+			Map.of("NIFTY", "NSE:NIFTY 50"), Map.of("NFO", LocalTime.of(15, 30), "MCX", LocalTime.of(23, 30)), Map.of(),
+			Duration.ofMinutes(3), Duration.ofMinutes(1)), Mode.FULL, clock, (userId, names) -> previous);
 
 	@Test
 	void theChainIsPricedOnTheParityForwardAndTheVolatilityIsFoundAgain() {
@@ -55,8 +59,9 @@ class OptionChainServiceTest {
 				/ (365 * 24 * 3600.0);
 		double forward = spot * Math.exp(R * t) + 12; // the market's carry differs a little from the rate
 		Map<Long, Tick> ticks = market(forward, t, spot);
-		when(quotes.read(eq(1L), anyCollection(), eq(Mode.QUOTE))).thenAnswer(inv -> pick(ticks, inv.getArgument(1)));
-		when(quotes.read(eq(1L), anyCollection(), eq(Mode.FULL))).thenAnswer(inv -> pick(ticks, inv.getArgument(1)));
+		when(quotes.read(eq(1L), anyCollection(), any())).thenCallRealMethod();
+		when(quotes.read(eq(1L), anyCollection(), eq(Mode.QUOTE), any())).thenAnswer(inv -> pick(ticks, inv.getArgument(1)));
+		when(quotes.read(eq(1L), anyCollection(), eq(Mode.FULL), any())).thenAnswer(inv -> pick(ticks, inv.getArgument(1)));
 
 		Chain chain = chains.chain(1, "nfo", "nifty", null, 2);
 		assertThat(chain.expiry()).isEqualTo(EXPIRY); // nearest by default
@@ -104,11 +109,10 @@ class OptionChainServiceTest {
 		oi(ticks, "NFO:NIFTY26D3124200CE", 900_000);
 		oi(ticks, "NFO:NIFTY26D3123900PE", 1_200_000);
 		var w = chains.window(1, "NFO", "NIFTY", EXPIRY, 2, new BigDecimal("24100"));
-		Map<String, Long> previous = new HashMap<>();
 		w.legs().forEach(l -> previous.put(l.instrument(), 10_000L));
 		previous.put("NFO:NIFTY26D3124200CE", 600_000L);
 
-		Chain chain = chains.build(w, ticks, previous);
+		Chain chain = chains.build(1, w, ticks);
 		Row r24200 = chain.rows().stream().filter(r -> r.strike().intValue() == 24200).findFirst().orElseThrow();
 		assertThat(r24200.call().previousOi()).isEqualTo(600_000);
 		assertThat(r24200.call().oiChange()).isEqualTo(300_000);
@@ -117,7 +121,7 @@ class OptionChainServiceTest {
 		assertThat(chain.putOiChange()).isEqualTo(1_190_000);
 
 		previous.remove("NFO:NIFTY26D3123900PE");
-		Chain partly = chains.build(w, ticks, previous);
+		Chain partly = chains.build(1, w, ticks);
 		assertThat(partly.putOiChange()).isNull();
 		assertThat(partly.callOiChange()).isEqualTo(300_000);
 		assertThat(chains.build(w, ticks).rows()).allSatisfy(r -> assertThat(r.call().oiChange()).isNull());
@@ -147,6 +151,7 @@ class OptionChainServiceTest {
 		}
 		Chain chain = chains.build(w, ticks);
 		assertThat(chain.forward()).isEqualByComparingTo("6050");
+		assertThat(chain.contractSize()).isEqualTo(w.legs().getFirst().contractSize());
 		assertThat(chain.rows().getFirst().call().iv()).isCloseTo(35, within(0.3));
 	}
 

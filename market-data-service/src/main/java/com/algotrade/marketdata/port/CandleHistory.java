@@ -12,7 +12,7 @@ public interface CandleHistory {
 	 * Candles starting in [from, to) (exchange time), oldest first; {@code to} null or later than now: up to now.
 	 *
 	 * @param continuous a future's continuous series
-	 * @throws com.algotrade.marketdata.kite.MarketDataException INVALID for a bad range, NOT_FOUND for an unknown
+	 * @throws com.algotrade.marketdata.broker.MarketDataException INVALID for a bad range, NOT_FOUND for an unknown
 	 *                                                           instrument
 	 */
 	Candles candles(long userId, String name, Interval interval, LocalDateTime from, LocalDateTime to, boolean continuous);

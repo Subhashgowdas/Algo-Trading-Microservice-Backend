@@ -70,7 +70,8 @@ class DisciplineEnginePropertyTest {
 		assertThat(risk).as(label + " daily loss").isLessThanOrEqualTo(l.dailyRemaining);
 		assertThat(risk).as(label + " weekly loss").isLessThanOrEqualTo(l.weeklyRemaining);
 		assertThat(value).as(label + " position").isLessThanOrEqualTo(l.positionCap);
-		assertThat(value).as(label + " funds").isLessThanOrEqualTo(c.state.cash());
+		assertThat(value).as(label + " capital used").isLessThanOrEqualTo(l.utilizationCap);
+		assertThat(value).as(label + " funds").isLessThanOrEqualTo(l.availableMargin);
 		assertThat(c.state.openPositions()).as(label).isLessThan(c.rules.maxOpenPositions());
 		assertThat(c.state.entriesToday()).as(label).isLessThan(c.rules.maxEntriesPerDay());
 		assertThat(c.state.lossStreakToday()).as(label).isLessThan(c.rules.consecutiveLossesStop());
@@ -87,7 +88,7 @@ class DisciplineEnginePropertyTest {
 		BigDecimal value = d.entryPrice().multiply(one);
 		boolean breaks = risk.compareTo(l.riskPerTrade) > 0 || risk.compareTo(l.dailyRemaining) > 0
 				|| risk.compareTo(l.weeklyRemaining) > 0 || value.compareTo(l.positionCap) > 0
-				|| value.compareTo(c.state.cash()) > 0;
+				|| value.compareTo(l.utilizationCap) > 0 || value.compareTo(l.availableMargin) > 0;
 		assertThat(breaks).as(label + ": " + (d.quantity() + 1) + " units would still fit").isTrue();
 	}
 
@@ -96,8 +97,8 @@ class DisciplineEnginePropertyTest {
 	}
 
 	/** The money limits, computed here from the rules (not by the engine). */
-	private record Limits(BigDecimal riskPerTrade, BigDecimal positionCap, BigDecimal dailyRemaining,
-			BigDecimal weeklyRemaining) {
+	private record Limits(BigDecimal availableMargin, BigDecimal riskPerTrade, BigDecimal positionCap, BigDecimal utilizationCap,
+			BigDecimal dailyRemaining, BigDecimal weeklyRemaining) {
 
 		static Limits of(Case c) {
 			BigDecimal deployable = pct(c.state.capital(), c.rules.deployablePercent());
@@ -106,8 +107,10 @@ class DisciplineEnginePropertyTest {
 					.subtract(openRisk);
 			BigDecimal weekly = pct(deployable, c.rules.weeklyLossPercent()).subtract(loss(c.state.realizedThisWeek()))
 					.subtract(openRisk);
-			return new Limits(pct(deployable, c.rules.riskPerTradePercent()), pct(deployable, c.rules.maxPositionPercent()),
-					daily, weekly);
+			BigDecimal inUse = c.state.capital().subtract(c.state.cash());
+			BigDecimal available = deployable.subtract(inUse).min(c.state.cash()).max(BigDecimal.ZERO);
+			return new Limits(available, pct(deployable, c.rules.riskPerTradePercent()), pct(deployable, c.rules.maxPositionPercent()),
+					pct(deployable, c.rules.maxUtilizationPercent()), daily, weekly);
 		}
 
 		private static BigDecimal pct(BigDecimal amount, BigDecimal percent) {
@@ -125,14 +128,17 @@ class DisciplineEnginePropertyTest {
 
 		static Case random(Random r) {
 			TradingRules rules = new TradingRules(
-					dec(r, 0.1, 5), r.nextBoolean(), dec(r, 0.5, 10), dec(r, 1, 15), dec(r, 20, 100), dec(r, 5, 50),
-					1 + r.nextInt(10), 1 + r.nextInt(10), r.nextInt(60), 1 + r.nextInt(5), r.nextInt(60),
-					dec(r, 0.5, 3), 1 + r.nextInt(10), dec(r, 0.5, 5));
+					dec(r, 0.1, 5), r.nextBoolean(), dec(r, 0.5, 10), dec(r, 1, 15), dec(r, 20, 100), dec(r, 5, 50), dec(r, 5, 50),
+					1 + r.nextInt(10), dec(r, 5, 100), dec(r, 1, 50), r.nextBoolean(), 1 + r.nextInt(10), r.nextInt(60),
+					1 + r.nextInt(5), r.nextInt(60),
+					dec(r, 0.5, 3), 1 + r.nextInt(10), 1 + r.nextInt(10), dec(r, 0.5, 5));
 
 			BigDecimal capital = dec(r, 10_000, 5_000_000);
-			BigDecimal cash = capital.multiply(dec(r, 0.05, 1)).setScale(2, RoundingMode.HALF_UP);
 			boolean dailyUsedUp = r.nextInt(10) == 0;
 			BigDecimal deployable = capital.multiply(rules.deployablePercent()).divide(HUNDRED, 2, RoundingMode.HALF_UP);
+			// In use: from nothing to a little more than the deployable capital (into the reserve).
+			BigDecimal cash = capital.subtract(deployable.multiply(dec(r, 0, 1.1))).setScale(2, RoundingMode.HALF_UP)
+					.max(BigDecimal.ZERO);
 			BigDecimal dailyLimit = deployable.multiply(rules.dailyLossPercent()).divide(HUNDRED, 2, RoundingMode.HALF_UP);
 			BigDecimal realizedToday = dailyUsedUp ? dailyLimit.negate().subtract(BigDecimal.ONE)
 					: dailyLimit.multiply(dec(r, -0.8, 0.5)).setScale(2, RoundingMode.HALF_UP);

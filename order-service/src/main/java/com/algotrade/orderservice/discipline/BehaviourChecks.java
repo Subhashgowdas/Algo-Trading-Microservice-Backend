@@ -10,6 +10,17 @@ final class BehaviourChecks {
 	private BehaviourChecks() {}
 
 	static void add(List<Check> checks, PlanRequest plan, TradingRules rules, AccountState state, Instant now) {
+		habits(checks, rules, state, now);
+		if (state.heldOn(plan.side()).any()) {
+			checks.add(Check.pass(CheckCode.REENTRY_WAIT, "Adds to the position you hold in " + plan.instrument() + "."));
+			return;
+		}
+		checks.add(wait(CheckCode.REENTRY_WAIT, state.lastExitOfInstrument(), rules.reentryMinutes(), now,
+				"No recent position in " + plan.instrument() + ".", "Wait before re-entering " + plan.instrument()));
+	}
+
+	/** The trader's day so far, whatever is traded next. */
+	static void habits(List<Check> checks, TradingRules rules, AccountState state, Instant now) {
 		checks.add(state.entriesToday() < rules.maxEntriesPerDay()
 				? Check.pass(CheckCode.ENTRIES_PER_DAY,
 						state.entriesToday() + " of " + rules.maxEntriesPerDay() + " entries used today.")
@@ -21,8 +32,6 @@ final class BehaviourChecks {
 						+ " losing trades in a row: trading is stopped for today."));
 		checks.add(wait(CheckCode.LOSS_COOLDOWN, state.lastLossAt(), rules.cooldownAfterLossMinutes(), now,
 				"No recent loss.", "Pause after a loss"));
-		checks.add(wait(CheckCode.REENTRY_WAIT, state.lastExitOfInstrument(), rules.reentryMinutes(), now,
-				"No recent position in " + plan.instrument() + ".", "Wait before re-entering " + plan.instrument()));
 	}
 
 	/** {@code minutes} must have passed since {@code since} (null: nothing to wait for). */

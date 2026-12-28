@@ -6,6 +6,7 @@ import static com.algotrade.orderservice.trading.ScriptedBroker.Next.TIMEOUT_PLA
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
 
@@ -64,7 +65,7 @@ class ConvertFlowTest {
 	void anIntradayPositionBecomesCncAndIsProtectedByAGtt() {
 		long id = open(MIS);
 
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 
 		assertThat(h.ordersOf(id).stream().filter(o -> o.getRole() != OrderRole.ENTRY))
 				.allSatisfy(o -> assertThat(o.getStatus()).isEqualTo(OrderStatus.CANCELLED));
@@ -86,11 +87,33 @@ class ConvertFlowTest {
 	}
 
 	@Test
+	void theConvertedPositionSetsAsideItsNewProductsMargin() {
+		long id = open(MIS);
+
+		h.convert(id, Product.CNC, new BigDecimal("1000"));
+		assertThat(h.plan(id).getBlockedAmount()).isEqualByComparingTo("1000");
+
+		h.convert(id, Product.MIS, new BigDecimal("200"));
+		assertThat(h.plan(id).getBlockedAmount()).isEqualByComparingTo("200");
+	}
+
+	@Test
+	void aRefusedConversionKeepsTheOldMargin() {
+		long id = open(MIS);
+		BigDecimal before = h.plan(id).getBlockedAmount();
+		broker.thenConvert(REJECT);
+
+		h.convert(id, Product.CNC, before.add(new BigDecimal("5000")));
+
+		assertThat(h.plan(id).getBlockedAmount()).isEqualByComparingTo(before);
+	}
+
+	@Test
 	void aCncPositionBecomesIntradayAfterItsGttIsDeleted() {
 		long id = open(CNC);
 		GttTrigger gtt = h.gtt(id, GttTrigger.Role.PROTECT);
 
-		h.manager.convert(TradingHarness.USER, id, Product.MIS);
+		h.convert(id, Product.MIS);
 
 		assertThat(broker.gttDeletes).containsExactly(gtt.getBrokerGttId());
 		assertThat(gtt.getState()).isEqualTo(GttTrigger.State.DELETED);
@@ -106,7 +129,7 @@ class ConvertFlowTest {
 		long id = open(CNC);
 		h.clock.advance(Duration.ofDays(1));
 
-		h.manager.convert(TradingHarness.USER, id, Product.MIS);
+		h.convert(id, Product.MIS);
 
 		assertThat(broker.converts.getFirst().overnight()).isTrue();
 	}
@@ -116,7 +139,7 @@ class ConvertFlowTest {
 		long id = open(MIS);
 		broker.thenConvert(REJECT);
 
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 
 		assertThat(h.plan(id).getProduct()).isEqualTo(Product.MIS);
 		assertThat(h.plan(id).isConvertRequested()).isFalse();
@@ -131,7 +154,7 @@ class ConvertFlowTest {
 		long id = open(MIS);
 		broker.thenConvert(TIMEOUT_PLACED);
 
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 
 		TradePlan plan = h.plan(id);
 		assertThat(plan.isConvertSent()).isTrue();
@@ -152,7 +175,7 @@ class ConvertFlowTest {
 		long id = open(MIS);
 		broker.thenConvert(TIMEOUT_LOST);
 
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 		TradePlan plan = h.plan(id);
 		for (int i = 0; i < OrderManager.LOOKUPS.size() - 1; i++) {
 			verify(id);
@@ -171,7 +194,7 @@ class ConvertFlowTest {
 	void onStartUpAConversionNotInThePositionsIsGivenUpAtOnce() {
 		long id = open(MIS);
 		broker.thenConvert(TIMEOUT_LOST);
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 
 		h.manager.verifyConvert(id, true);
 
@@ -183,7 +206,7 @@ class ConvertFlowTest {
 	void unreadablePositionsAreAskedAgainLater() {
 		long id = open(MIS);
 		broker.thenConvert(TIMEOUT_LOST);
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 		broker.positionsFail = true;
 
 		verify(id);
@@ -197,7 +220,7 @@ class ConvertFlowTest {
 	void anExitAskedForWhileTheConversionIsUnsettledWaitsForIt() {
 		long id = open(MIS);
 		broker.thenConvert(TIMEOUT_PLACED);
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 
 		h.manager.exit(TradingHarness.USER, id);
 
@@ -213,7 +236,7 @@ class ConvertFlowTest {
 		long id = open(MIS);
 		broker.cancelsTimeOut = true; // the stop and target are still coming off
 
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 		h.manager.exit(TradingHarness.USER, id);
 
 		TradePlan plan = h.plan(id);
@@ -227,7 +250,7 @@ class ConvertFlowTest {
 	void aStopThatFillsAsItComesOffClosesThePositionAndDropsTheConversion() {
 		long id = open(MIS);
 		broker.cancelsTimeOut = true;
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 
 		broker.fill(h.order(id, OrderRole.STOP).getTag(), "98");
 
@@ -241,11 +264,11 @@ class ConvertFlowTest {
 	void aPositionCannotChangeOrConvertAgainWhileConverting() {
 		long id = open(MIS);
 		broker.thenConvert(TIMEOUT_PLACED);
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 
 		assertThatThrownBy(() -> h.change(id, null, "99", null, "k1"))
 				.hasFieldOrPropertyWithValue("code", "CONVERT_IN_PROGRESS");
-		assertThatThrownBy(() -> h.manager.convert(TradingHarness.USER, id, Product.CNC))
+		assertThatThrownBy(() -> h.convert(id, Product.CNC))
 				.hasFieldOrPropertyWithValue("code", "CONVERT_IN_PROGRESS");
 	}
 
@@ -253,7 +276,7 @@ class ConvertFlowTest {
 	void aConversionAskedForAgainOnStartUpGoesOn() {
 		long id = open(MIS);
 		broker.cancelsTimeOut = true;
-		h.manager.convert(TradingHarness.USER, id, Product.CNC);
+		h.convert(id, Product.CNC);
 		broker.cancelsTimeOut = false;
 		// the cancels were lost; on start-up they are asked again and the conversion goes once they are done
 		for (BrokerOrder o : h.ordersOf(id)) {

@@ -54,7 +54,7 @@ class MarketServiceTest {
 	void setUp() {
 		when(zerodha.read(anyLong(), any())).thenCallRealMethod(); // the port's own read over these day quotes
 		market = new MarketService(TestBrokers.registry(TestBrokers.live("ZERODHA", zerodha),
-				TestBrokers.paper(PAPER, paperPrices(zerodha))));
+				TestBrokers.paper(PAPER, paperPrices(zerodha))), new MarketProperties(60));
 	}
 
 	/** Paper priced by this feed for Zerodha; null: Zerodha is switched off here. */
@@ -128,7 +128,7 @@ class MarketServiceTest {
 
 	@Test
 	void namesAreCheckedAndCounted() {
-		assertThatThrownBy(() -> market.quotes(7, "ZERODHA", List.of("NSE:NIFTY 51")))
+		assertThatThrownBy(() -> market.quotes(7, "ZERODHA", List.of("NSE:NIFTY <50>")))
 				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("INVALID_INSTRUMENT"));
 		assertThatThrownBy(() -> market.quotes(7, "ZERODHA", List.of("INFY")))
 				.isInstanceOfSatisfying(TradingException.class, e -> assertThat(e.getCode()).isEqualTo("INVALID_INSTRUMENT"));
@@ -149,7 +149,7 @@ class MarketServiceTest {
 
 	@Test
 	void withTheFeedOffPaperHasTypedPricesOnly() {
-		MarketService paperOnly = new MarketService(TestBrokers.registry(TestBrokers.paper(PAPER, paperPrices(null))));
+		MarketService paperOnly = new MarketService(TestBrokers.registry(TestBrokers.paper(PAPER, paperPrices(null))), new MarketProperties(60));
 		book.typed(7, "NSE:INFY", new BigDecimal("1500"));
 
 		MarketQuotes quotes = paperOnly.quotes(7, "PAPER", List.of("NSE:INFY"));

@@ -7,15 +7,18 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import com.algotrade.orderservice.broker.Broker;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.algotrade.orderservice.broker.model.SettlementPrice;
 import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.charges.ChargeAdjustment;
 import com.algotrade.orderservice.charges.ChargesService;
+import com.algotrade.orderservice.charges.HoldingCost;
 import com.algotrade.orderservice.discipline.Check;
 import com.algotrade.orderservice.discipline.Decision;
-import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.discipline.PlanRequest;
+import com.algotrade.orderservice.discipline.Quote;
 import com.algotrade.orderservice.mode.ModeContext;
 import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.paper.PaperAccount;
@@ -27,12 +30,14 @@ import com.algotrade.orderservice.paper.PaperAccount;
  */
 final class PlanLifecycle extends OrderPart {
 
+	private static final Logger log = LoggerFactory.getLogger(PlanLifecycle.class);
+
 	PlanLifecycle(OrderTools tools) {
 		super(tools);
 	}
 
-	long submit(long userId, PlanRequest request, String clientKey, BigDecimal judgedPrice, BigDecimal tickSize,
-			InstrumentSnapshot snapshot, Function<PaperAccount, Decision> decider) {
+	long submit(long userId, PlanRequest request, String clientKey, PlanFacts facts,
+			Function<PaperAccount, Decision> decider) {
 		TradingMode mode = TradingMode.of(request.brokerCode());
 		// Binds the plan's side, or refuses when the other side is bound: a plan never crosses over.
 		return ModeContext.call(mode, () -> drive(() -> {
@@ -48,8 +53,7 @@ final class PlanLifecycle extends OrderPart {
 			Decision decision = decider.apply(account);
 			Instant now = clock.instant();
 			TradePlan decided = TradePlan.decided(userId, request, decision, clientKey, now);
-			decided.marketAt(judgedPrice, tickSize);
-			decided.snapshot(snapshot);
+			decided.keep(facts);
 			TradePlan plan = plans.save(decided);
 			if (!decision.approved()) {
 				journal.plan(plan, JournalEvent.PLAN_REJECTED,
@@ -60,14 +64,14 @@ final class PlanLifecycle extends OrderPart {
 					+ ", risk " + plan.getRiskAmount() + ".");
 			events.publishEvent(new PlanMoney.Blocked(plan, plan.getBlockedAmount(), now));
 			if (plan.isGttEntry()) {
-				if (judgedPrice == null) {
+				if (facts.judgedPrice() == null) {
 					throw new IllegalStateException("A GTT entry needs the last price it was decided at");
 				}
-				protection.newGtt(plan, GttTrigger.entry(plan, judgedPrice, now));
+				protection.newGtt(plan, GttTrigger.entry(plan, facts.judgedPrice(), now));
 				return plan.getId();
 			}
-			OrderType type = plan.getEntryType() == EntryType.MARKET ? OrderType.MARKET : OrderType.LIMIT;
-			dispatcher.newOrder(plan, OrderRole.ENTRY, plan.entrySide(), type, plan.getEntryPrice(), null, plan.entryOptions());
+			dispatcher.newOrder(plan, OrderRole.ENTRY, plan.entrySide(), OrderType.of(plan.getEntryType()), plan.getEntryPrice(),
+					plan.getEntryTrigger(), plan.entryOptions());
 			return plan.getId();
 		}));
 	}
@@ -86,6 +90,10 @@ final class PlanLifecycle extends OrderPart {
 			locks.lock(userId);
 			requireReady();
 			TradePlan plan = find(userId, planId);
+			if (plan.isLeg()) {
+				return strategy.closeWhole(plan, ExitReason.SQUARE_OFF, "Closed before the broker squares the intraday"
+						+ " positions off.");
+			}
 			if (plan.getStatus() == PlanStatus.OPEN && !plan.isExitRequested()) {
 				if (plan.isConvertSent()) {
 					return false; // the broker may have re-booked it already: its answer is waited for
@@ -116,6 +124,10 @@ final class PlanLifecycle extends OrderPart {
 				throw new TradingException(TradingError.NOT_PENDING,
 						"Only a plan waiting for its entry can be cancelled; this one is " + plan.getStatus() + ".");
 			}
+			if (plan.isLeg()) {
+				strategy.closeWhole(plan, ExitReason.MANUAL, "Cancelled before every leg had filled.");
+				return null;
+			}
 			journal.plan(plan, JournalEvent.CANCEL_REQUESTED, "Cancel asked for.");
 			live(plan, EnumSet.of(OrderRole.ENTRY)).forEach(dispatcher::requestCancel);
 			liveGtts(plan).forEach(protection::requestGttDelete);
@@ -130,6 +142,10 @@ final class PlanLifecycle extends OrderPart {
 			List<TradePlan> waiting = plans.findByUserIdAndStatus(userId, PlanStatus.PENDING_ENTRY).stream()
 					.filter(p -> brokerCode == null || brokerCode.equals(p.getBrokerCode())).toList();
 			for (TradePlan plan : waiting) {
+				if (plan.isLeg()) {
+					strategy.closeWhole(plan, ExitReason.UNWOUND, "Stopped before every leg had filled: " + why);
+					continue;
+				}
 				journal.plan(plan, JournalEvent.KILL_SWITCH, "Waiting entry cancelled: " + why);
 				live(plan, EnumSet.of(OrderRole.ENTRY)).forEach(dispatcher::requestCancel);
 				liveGtts(plan).forEach(protection::requestGttDelete);
@@ -201,6 +217,7 @@ final class PlanLifecycle extends OrderPart {
 			}
 			live(plan, EnumSet.allOf(OrderRole.class)).forEach(dispatcher::requestCancel);
 			liveGtts(plan).forEach(protection::requestGttDelete);
+			strategy.legMoved(plan);
 			return true;
 		});
 	}
@@ -242,6 +259,7 @@ final class PlanLifecycle extends OrderPart {
 				plan.cancel(clock.instant());
 				release(plan, BigDecimal.ZERO);
 				journal.plan(plan, JournalEvent.PLAN_CANCELLED, "The contract expired before the entry filled.");
+				strategy.legMoved(plan);
 				return true;
 			}
 			List<BrokerOrder> entries = live.stream().filter(o -> o.getCancelRequestedAt() == null).toList();
@@ -258,14 +276,19 @@ final class PlanLifecycle extends OrderPart {
 	}
 
 	/** The plan takes new prices; paper gives back money no longer set aside. */
-	void changePlan(TradePlan plan, BigDecimal entry, BigDecimal stop, BigDecimal target, Instant now) {
-		BigDecimal freed = plan.changePrices(entry, stop, target, now);
+	void changePlan(TradePlan plan, PlanPrices asked, Instant now) {
+		BigDecimal freed = plan.changePrices(asked, now);
 		if (freed.signum() > 0) {
 			events.publishEvent(new PlanMoney.Released(plan, freed, BigDecimal.ZERO, now));
 		}
-		journal.plan(plan, JournalEvent.PLAN_CHANGED, (plan.getEntryType() == EntryType.LIMIT && plan.getStatus() == PlanStatus.PENDING_ENTRY
-				? "Entry " + plan.getEntryPrice() + ", stop " : "Stop ") + plan.getStopPrice() + ", target "
-				+ plan.getTargetPrice() + ", risk " + plan.getRiskAmount() + ".");
+		journal.plan(plan, JournalEvent.PLAN_CHANGED, (plan.getStatus() == PlanStatus.PENDING_ENTRY ? describeEntry(plan) : "")
+				+ "stop " + plan.getStopPrice() + ", target " + plan.getTargetPrice() + ", risk " + plan.getRiskAmount() + ".");
+	}
+
+	/** "Entry 101, trigger 100, ": a waiting entry's own prices, empty for a market entry. */
+	private static String describeEntry(TradePlan plan) {
+		return (plan.getEntryPrice() == null ? "" : "entry " + plan.getEntryPrice() + ", ")
+				+ (plan.getEntryTrigger() == null ? "" : "trigger " + plan.getEntryTrigger() + ", ");
 	}
 
 	/** Moves the order if allowed, then what that means for its plan. */
@@ -287,6 +310,7 @@ final class PlanLifecycle extends OrderPart {
 		journal.order(order, JournalEvent.orderMovedTo(next), describe(order, message));
 		if (next == OrderStatus.OPEN) {
 			dispatcher.afterOpen(order);
+			opened(order);
 			return;
 		}
 		TradePlan plan = plans.findById(order.getPlanId()).orElseThrow();
@@ -297,6 +321,55 @@ final class PlanLifecycle extends OrderPart {
 			onEntry(plan, order);
 		} else {
 			onExitSide(plan, order);
+		}
+	}
+
+	/** The order is at the broker: a stop there protects its position in time. */
+	void opened(BrokerOrder order) {
+		if (order.getRole() == OrderRole.STOP) {
+			stopPlaced(plans.findById(order.getPlanId()).orElseThrow());
+		}
+	}
+
+	/** The position's stop (an order, or a GTT) is at the broker. */
+	void stopPlaced(TradePlan plan) {
+		if (plan.getStopDueAt() != null) {
+			plan.stopPlaced(clock.instant());
+		}
+	}
+
+	/** The stop of a position just opened did not reach the broker in the time the trader's rules give it. */
+	void stopOverdue(long planId) {
+		drive(() -> {
+			TradePlan plan = lockedPlan(planId);
+			if (plan == null || plan.getStatus() != PlanStatus.OPEN || plan.isExitRequested() || plan.getStopDueAt() == null
+					|| clock.instant().isBefore(plan.getStopDueAt())) {
+				return null;
+			}
+			journal.alert(plan.getUserId(), plan.getId(), null, JournalEvent.STOP_LATE, "The stop was not at the broker within "
+					+ plan.getStopWithinSeconds() + " s of the entry, as your rules ask: closing the position at market.");
+			startExit(plan, ExitReason.NO_STOP);
+			return null;
+		});
+	}
+
+	/** Charges what holding the plan's shares has cost by now and was not charged yet (MTF). */
+	void chargeHolding(long planId) {
+		drive(() -> {
+			TradePlan plan = lockedPlan(planId);
+			if (plan != null) {
+				chargeHolding(plan);
+			}
+			return null;
+		});
+	}
+
+	private void chargeHolding(TradePlan plan) {
+		Instant now = clock.instant();
+		for (HoldingCost cost : charges.recordHolding(plan)) {
+			plan.addCharges(cost.getTotal(), now);
+			pay(plan, cost.getTotal(), now);
+			journal.plan(plan, JournalEvent.HOLDING_COST, cost.describe(), cost.getTotal());
 		}
 	}
 
@@ -333,6 +406,18 @@ final class PlanLifecycle extends OrderPart {
 		}
 	}
 
+	/** The waiting entry of a leg whose strategy closes: cancelled at the broker, or dropped when it was never sent. */
+	void dropEntry(TradePlan leg, String why) {
+		List<BrokerOrder> entries = live(leg, EnumSet.of(OrderRole.ENTRY));
+		if (!entries.isEmpty()) {
+			entries.forEach(dispatcher::requestCancel);
+			return;
+		}
+		leg.cancel(clock.instant());
+		release(leg, BigDecimal.ZERO);
+		journal.plan(leg, JournalEvent.PLAN_CANCELLED, "Its entry was not sent: " + why);
+	}
+
 	void onEntry(TradePlan plan, BrokerOrder entry) {
 		Instant now = clock.instant();
 		if (plan.getStatus() != PlanStatus.PENDING_ENTRY) {
@@ -362,6 +447,7 @@ final class PlanLifecycle extends OrderPart {
 				// not reached: OPEN is handled before
 			}
 		}
+		strategy.legMoved(plan);
 	}
 
 	private void onExitSide(TradePlan plan, BrokerOrder order) {
@@ -385,10 +471,12 @@ final class PlanLifecycle extends OrderPart {
 			}
 			BigDecimal pnl = plan.close(order.getFillPrice(), why, now);
 			release(plan, pnl);
+			chargeHolding(plan);
 			journal.plan(plan, JournalEvent.POSITION_CLOSED, why + " at " + order.getFillPrice() + ", profit " + pnl + ".",
 					order.getFillPrice());
 			live(plan, EnumSet.allOf(OrderRole.class)).forEach(dispatcher::requestCancel);
 			liveGtts(plan).forEach(protection::requestGttDelete);
+			strategy.legMoved(plan);
 			return;
 		}
 		if (plan.getStatus() != PlanStatus.OPEN) {
@@ -412,7 +500,14 @@ final class PlanLifecycle extends OrderPart {
 								+ " refused (" + order.getStatusMessage() + "); the stop still protects the position.");
 					}
 				}
-				case EXIT -> reprotect(plan, order, "The exit was refused (" + order.getStatusMessage() + ")");
+				case EXIT -> {
+					String why = "The exit was refused (" + order.getStatusMessage() + ")";
+					if (order.getType() == OrderType.MARKET) {
+						exitAtLimit(plan, order, why); // the exchange may take no market order for this instrument
+					} else {
+						reprotect(plan, order, why);
+					}
+				}
 				default -> {
 				}
 			}
@@ -420,7 +515,9 @@ final class PlanLifecycle extends OrderPart {
 		}
 		// CANCELLED
 		if (plan.isExitRequested()) {
-			if (order.getRole() == OrderRole.EXIT) {
+			if (order.getRole() == OrderRole.EXIT && order.getCancelRequestedAt() != null) {
+				exitAtLimit(plan, order, "The exit did not fill"); // ours: see exitOverdue
+			} else if (order.getRole() == OrderRole.EXIT) {
 				reprotect(plan, order, "The exit was cancelled by the broker");
 			} else {
 				exitIfClear(plan);
@@ -472,10 +569,92 @@ final class PlanLifecycle extends OrderPart {
 		}
 	}
 
-	/** The exit failed: the position is still open, so its stop and target go back. */
+	/** An exit asked for before a restart whose order was not sent yet goes on (on start-up). */
+	void resumeExit(long planId) {
+		drive(() -> {
+			TradePlan plan = lockedPlan(planId);
+			if (plan != null && plan.getStatus() == PlanStatus.OPEN && plan.isExitRequested()) {
+				exitIfClear(plan);
+			}
+			return null;
+		});
+	}
+
+	/**
+	 * A stop whose trigger was reached, or an exit, has not filled in time (the price moved past its limit): it
+	 * is cancelled and the position closed at the price of now.
+	 */
+	void overdue(long orderId) {
+		drive(() -> {
+			BrokerOrder order = lockedOrder(orderId);
+			if (order == null || order.getStatus() != OrderStatus.OPEN || order.getCancelRequestedAt() != null) {
+				return null;
+			}
+			TradePlan plan = plans.findById(order.getPlanId()).orElseThrow();
+			if (plan.getStatus() != PlanStatus.OPEN) {
+				return null;
+			}
+			boolean stop = order.getRole() == OrderRole.STOP;
+			journal.alert(plan.getUserId(), plan.getId(), order.getId(), stop ? JournalEvent.STOP_UNFILLED
+					: JournalEvent.EXIT_UNFILLED, (stop ? "The stop was reached, but its order" : "The exit order")
+							+ (order.getLimitPrice() == null ? "" : " at " + order.getLimitPrice()) + " has not filled in "
+							+ protectionSettings.fillWait().toSeconds() + " s: cancelling it and closing the position at the"
+							+ " price of now.");
+			if (plan.isExitRequested()) {
+				dispatcher.requestCancel(order);
+			} else {
+				startExit(plan, ExitReason.STOP);
+			}
+			return null;
+		});
+	}
+
+	/**
+	 * Closes the position with a limit order a little beyond the last price, where a market order was refused
+	 * (stock options, for one) or did not fill. The price is read from the broker first, outside any
+	 * transaction; without one the position's stop and target go back.
+	 */
+	private void exitAtLimit(TradePlan plan, BrokerOrder failed, String why) {
+		long planId = plan.getId();
+		long failedId = failed.getId();
+		later(() -> {
+			BigDecimal last = lastPrice(planId);
+			inTransaction(() -> {
+				TradePlan current = lockedPlan(planId);
+				if (current.getStatus() != PlanStatus.OPEN || !current.isExitRequested()) {
+					return null;
+				}
+				if (last == null) {
+					reprotect(current, orders.findById(failedId).orElseThrow(), why);
+					return null;
+				}
+				BigDecimal limit = beyond(current, last);
+				journal.plan(current, JournalEvent.EXIT_AT_LIMIT, why + ": closing with a limit order at " + limit + ", the last"
+						+ " price being " + last + ".");
+				dispatcher.newOrder(current, OrderRole.EXIT, current.entrySide().opposite(), OrderType.LIMIT, limit, null,
+						current.closingOptions());
+				return null;
+			});
+		});
+	}
+
+	/** The broker's last price of the plan's instrument; null when it cannot be read. */
+	private BigDecimal lastPrice(long planId) {
+		TradePlan plan = inTransaction(() -> plans.findById(planId).orElseThrow());
+		try {
+			return brokers.find(plan.getBrokerCode()).flatMap(b -> b.prices().quote(plan.getUserId(), plan.getInstrument()))
+					.map(Quote::lastPrice).orElse(null);
+		} catch (RuntimeException e) {
+			log.warn("No last price of {} for the exit of plan {}: {}", plan.getInstrument(), planId, e.toString());
+			return null;
+		}
+	}
+
+	/** The exit failed: the position is still open, so its stop and target go back (a leg's exit is tried again). */
 	private void reprotect(TradePlan plan, BrokerOrder exit, String what) {
 		journal.alert(plan.getUserId(), plan.getId(), exit.getId(), JournalEvent.EXIT_FAILED,
-				what + "; the position is still open. Its stop and target are placed again.");
+				what + "; the position is still open. " + (plan.isLeg() ? "It has no stop of its own."
+						: "Its stop and target are placed again."));
 		plan.exitFailed(clock.instant());
 		protect(plan, plan.getEntryFillPrice());
 	}
@@ -483,11 +662,15 @@ final class PlanLifecycle extends OrderPart {
 	/**
 	 * Protects an open position. Held overnight (not MIS) at a broker with GTTs: one two-leg GTT, so
 	 * the stop and target last past today's close. Otherwise, or if that GTT cannot be placed: a stop
-	 * (SL-M) and target (LIMIT) order for the day.
+	 * (SL-M, or SL where the exchange takes no SL-M) and target (LIMIT) order for the day.
 	 */
 	void protect(TradePlan plan, BigDecimal lastPrice) {
+		if (plan.isLeg()) {
+			return; // one stop-loss for all legs, watched on their combined profit (StrategyWatch)
+		}
 		if (plan.getProduct() != Product.MIS && gttBroker(plan.getBrokerCode()).isPresent()) {
-			protection.newGtt(plan, GttTrigger.protect(plan, lastPrice, gttSettings.stopLimitPercent(), clock.instant()));
+			protection.newGtt(plan, GttTrigger.protect(plan, openQuantity(plan), lastPrice, protectionSettings.limitPercent(),
+					clock.instant()));
 			return;
 		}
 		dayProtection(plan);
@@ -495,7 +678,9 @@ final class PlanLifecycle extends OrderPart {
 
 	void dayProtection(TradePlan plan) {
 		OrderSide closing = plan.entrySide().opposite();
-		dispatcher.newOrder(plan, OrderRole.STOP, closing, OrderType.SL_M, null, plan.getStopPrice(), plan.closingOptions());
+		OrderType stopType = stopType(plan);
+		dispatcher.newOrder(plan, OrderRole.STOP, closing, stopType, stopLimit(plan, stopType, plan.getStopPrice()),
+				plan.getStopPrice(), plan.closingOptions());
 		dispatcher.newOrder(plan, OrderRole.TARGET, closing, OrderType.LIMIT, plan.getTargetPrice(), null, plan.closingOptions());
 	}
 

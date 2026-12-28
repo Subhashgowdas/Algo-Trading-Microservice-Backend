@@ -27,13 +27,18 @@ import com.algotrade.orderservice.broker.Broker;
 import com.algotrade.orderservice.broker.BrokerRegistry;
 import com.algotrade.orderservice.broker.OrderRateGate;
 import com.algotrade.orderservice.broker.model.EntryChoices;
+import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.broker.port.OrderUpdates;
 import com.algotrade.orderservice.charges.ChargesService;
-import com.algotrade.orderservice.config.GttProperties;
+import com.algotrade.orderservice.config.ProtectionProperties;
+import com.algotrade.orderservice.config.StrategyProperties;
 import com.algotrade.orderservice.discipline.Decision;
 import com.algotrade.orderservice.discipline.EntryType;
+import com.algotrade.orderservice.discipline.PlanPrices;
 import com.algotrade.orderservice.discipline.PlanRequest;
 import com.algotrade.orderservice.discipline.Side;
+import com.algotrade.orderservice.mode.ModeContext;
+import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.paper.PaperAccount;
 import com.algotrade.orderservice.paper.PaperAccounts;
 import com.algotrade.orderservice.paper.PaperBroker;
@@ -61,12 +66,16 @@ public class TradingHarness {
 	public final List<BrokerOrder> orders = new ArrayList<>();
 	public final List<OrderChange> changes = new ArrayList<>();
 	public final List<GttTrigger> gtts = new ArrayList<>();
+	public final List<OptionStrategy> strategies = new ArrayList<>();
 	public final List<OrderEvent> events = new ArrayList<>();
+	/** What the journal told those who follow the trading live. */
+	public final List<Object> changesSeen = new ArrayList<>();
 	public final List<PaperOrder> paperBook = new ArrayList<>();
 	public final PaperPriceBook prices = new PaperPriceBook(clock);
 	public final PaperAccount account;
 	public final OrderManager manager;
 	public final PaperExchange paper;
+	public final Journal journal;
 	public final BrokerRegistry registry;
 	/** The charges engine, mocked: no charges unless a test says otherwise. */
 	public final ChargesService charges = mock(ChargesService.class);
@@ -94,7 +103,7 @@ public class TradingHarness {
 
 		OrderEventRepository eventRepo = mock(OrderEventRepository.class);
 		when(eventRepo.save(any(OrderEvent.class))).thenAnswer(call -> saved(events, call.getArgument(0)));
-		Journal journal = new Journal(eventRepo, clock);
+		journal = new Journal(eventRepo, changesSeen::add, clock);
 
 		@SuppressWarnings("unchecked")
 		ObjectProvider<OrderUpdates> listener = mock(ObjectProvider.class);
@@ -115,7 +124,8 @@ public class TradingHarness {
 		registry = new BrokerRegistry(brokers);
 		PaperLedger ledger = new PaperLedger(accounts);
 		manager = new OrderManager(registry, planRepository(), orderRepository(), changeRepository(),
-				gttRepository(), GttProperties.defaults(), accounts, mock(AccountLocks.class), journal, clock, transactions, charges,
+				gttRepository(), strategyRepository(), ProtectionProperties.defaults(), StrategyProperties.defaults(), accounts,
+				mock(AccountLocks.class), journal, clock, transactions, charges,
 				event -> {
 					if (event instanceof PlanMoney money) {
 						ledger.on(money); // as Spring delivers it: on this thread, in the plan's transaction
@@ -137,11 +147,37 @@ public class TradingHarness {
 	public long submit(String broker, Side side, EntryType type, String entry, String stop, String target, int quantity,
 			String clientKey, EntryChoices choices) {
 		PlanRequest request = new PlanRequest(broker, "NSE:INFY", side, type,
-				type == EntryType.LIMIT ? new BigDecimal(entry) : null, new BigDecimal(stop), new BigDecimal(target),
-				quantity, choices);
+				new BigDecimal(entry), new BigDecimal(stop), new BigDecimal(target), quantity, choices);
 		BigDecimal risk = new BigDecimal(entry).subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
-		return manager.submit(USER, request, clientKey, new BigDecimal(entry), new BigDecimal("0.05"),
+		return manager.submit(USER, request, clientKey, judgedAt(new BigDecimal(entry), null),
 				a -> new Decision(true, quantity, new BigDecimal(entry), risk, List.of()));
+	}
+
+	/** Judged at {@code last}, on a ₹0.05 tick; {@code snapshot} null: shares. */
+	private static PlanFacts judgedAt(BigDecimal last, InstrumentSnapshot snapshot) {
+		return new PlanFacts(last, new BigDecimal("0.05"), snapshot, null, null);
+	}
+
+	/** The same as {@link #submit}, for a trader whose stop must be at the broker {@code seconds} after the fill. */
+	public long submitWithStopWithin(int seconds, String broker, String entry, String stop, String target, int quantity) {
+		PlanRequest request = new PlanRequest(broker, "NSE:INFY", Side.LONG, EntryType.MARKET, new BigDecimal(entry),
+				new BigDecimal(stop), new BigDecimal(target), quantity, EntryChoices.NONE);
+		BigDecimal risk = new BigDecimal(entry).subtract(new BigDecimal(stop)).multiply(BigDecimal.valueOf(quantity));
+		return manager.submit(USER, request, null,
+				new PlanFacts(new BigDecimal(entry), new BigDecimal("0.05"), null, null, seconds),
+				a -> new Decision(true, quantity, new BigDecimal(entry), risk, List.of()));
+	}
+
+	/** An approved stop-loss entry: SL with its {@code limit}, or SL_M (null). */
+	public long submitStopEntry(String broker, Side side, String trigger, String limit, String stop, String target,
+			int quantity) {
+		EntryType type = limit == null ? EntryType.SL_M : EntryType.SL;
+		PlanRequest request = new PlanRequest(broker, "NSE:INFY", side, type, decimal(limit), new BigDecimal(trigger),
+				new BigDecimal(stop), new BigDecimal(target), quantity, EntryChoices.NONE);
+		BigDecimal judged = request.judgedPrice(null);
+		BigDecimal risk = judged.subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
+		return manager.submit(USER, request, null, judgedAt(judged, null),
+				a -> new Decision(true, quantity, judged, risk, List.of()));
 	}
 
 	/**
@@ -154,8 +190,18 @@ public class TradingHarness {
 		PlanRequest request = new PlanRequest(broker, instrument, side, EntryType.MARKET, null, new BigDecimal(stop),
 				new BigDecimal(target), quantity, choices);
 		BigDecimal risk = new BigDecimal(last).subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
-		return manager.submit(USER, request, null, new BigDecimal(last), new BigDecimal("0.05"), snapshot,
+		return manager.submit(USER, request, null, judgedAt(new BigDecimal(last), snapshot),
 				a -> new Decision(true, quantity, new BigDecimal(last), risk, List.of()));
+	}
+
+	/** Converts the open position; it sets aside the same money in the new product. */
+	public void convert(long planId, Product to) {
+		convert(planId, to, plan(planId).getBlockedAmount());
+	}
+
+	/** Converts the open position, which sets aside {@code margin} in the new product. */
+	public void convert(long planId, Product to, BigDecimal margin) {
+		manager.convert(USER, planId, to, (plan, account) -> margin);
 	}
 
 	/** Sets the paper price of {@code instrument}, which fills what it reaches. */
@@ -170,7 +216,7 @@ public class TradingHarness {
 		PlanRequest request = new PlanRequest(broker, "NSE:INFY", side, EntryType.LIMIT, new BigDecimal(entry),
 				new BigDecimal(stop), new BigDecimal(target), quantity, choices);
 		BigDecimal risk = new BigDecimal(entry).subtract(new BigDecimal(stop)).abs().multiply(BigDecimal.valueOf(quantity));
-		return manager.submit(USER, request, null, new BigDecimal(last), new BigDecimal("0.05"),
+		return manager.submit(USER, request, null, judgedAt(new BigDecimal(last), null),
 				a -> new Decision(true, quantity, new BigDecimal(entry), risk, List.of()));
 	}
 
@@ -241,13 +287,57 @@ public class TradingHarness {
 				.filter(p -> p.getProduct() == call.getArgument(0)
 						&& ((java.util.Collection<?>) call.getArgument(1)).contains(p.getStatus()))
 				.toList());
+		when(repo.findByStrategyIdOrderById(anyLong())).thenAnswer(call -> legsOf(call.getArgument(0)));
+		when(repo.findByStrategyIdInOrderById(any())).thenAnswer(call -> plans.stream().filter(p -> p.isLeg()
+				&& ((Collection<?>) call.getArgument(0)).contains(p.getStrategyId())).toList());
+		when(repo.recentAndActive(anyLong(), any(), any())).thenAnswer(call -> List.copyOf(plans));
 		return repo;
+	}
+
+	public List<TradePlan> legsOf(long strategyId) {
+		return plans.stream().filter(p -> Long.valueOf(strategyId).equals(p.getStrategyId())).toList();
+	}
+
+	public OptionStrategy strategy(long id) {
+		return strategies.stream().filter(s -> s.getId() == id).findFirst().orElseThrow();
+	}
+
+	/** The strategies table, as the order manager and the watcher read it. */
+	public OptionStrategyRepository strategyRepository() {
+		OptionStrategyRepository repo = mock(OptionStrategyRepository.class);
+		when(repo.save(any(OptionStrategy.class))).thenAnswer(call -> saved(strategies, call.getArgument(0)));
+		when(repo.findById(anyLong())).thenAnswer(call -> find(strategies, call.getArgument(0)));
+		when(repo.findByIdAndUserId(anyLong(), anyLong())).thenAnswer(call -> find(strategies, call.getArgument(0))
+				.filter(s -> s.getUserId() == (long) call.getArgument(1)));
+		when(repo.userIdOf(anyLong())).thenAnswer(call -> find(strategies, call.getArgument(0)).map(OptionStrategy::getUserId));
+		when(repo.findByUserIdAndClientKey(anyLong(), anyString())).thenAnswer(call -> strategies.stream()
+				.filter(s -> s.getClientKey().equals(call.getArgument(1))).findFirst());
+		when(repo.findByStatusOrderById(any())).thenAnswer(call -> strategies.stream()
+				.filter(s -> s.getStatus() == call.getArgument(0) && side(s) == ModeContext.require()).toList());
+		when(repo.due(any(), any())).thenAnswer(call -> strategies.stream().filter(s -> s.getDueAt() != null
+				&& !s.getDueAt().isAfter(call.getArgument(0)) && side(s) == ModeContext.require())
+				.map(OptionStrategy::getId).toList());
+		when(repo.findByUserIdAndStatusInOrderByIdDesc(anyLong(), any())).thenAnswer(call -> strategies.reversed().stream()
+				.filter(s -> ((Collection<?>) call.getArgument(1)).contains(s.getStatus())).toList());
+		return repo;
+	}
+
+	/** Each side has a table of its own. */
+	private static TradingMode side(OptionStrategy strategy) {
+		return TradingMode.of(strategy.getBrokerCode());
 	}
 
 	/** Asks for new prices, with a review that passes (the engine's rules are tested on their own). */
 	public void change(long planId, String entry, String stop, String target, String clientKey) {
-		manager.change(USER, planId, entry == null ? null : new BigDecimal(entry), stop == null ? null : new BigDecimal(stop),
-				target == null ? null : new BigDecimal(target), clientKey, plan -> List.of());
+		change(planId, new PlanPrices(decimal(entry), null, decimal(stop), decimal(target)), clientKey);
+	}
+
+	public void change(long planId, PlanPrices asked, String clientKey) {
+		manager.change(USER, planId, asked, clientKey, null, plan -> List.of());
+	}
+
+	private static BigDecimal decimal(String value) {
+		return value == null ? null : new BigDecimal(value);
 	}
 
 	public List<OrderChange> changesOf(long planId) {

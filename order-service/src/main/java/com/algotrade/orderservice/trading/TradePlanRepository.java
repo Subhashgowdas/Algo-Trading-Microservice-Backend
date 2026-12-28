@@ -43,6 +43,32 @@ public interface TradePlanRepository extends JpaRepository<TradePlan, Long> {
 	@Query("select p.id from TradePlan p where p.convertRequestedAt is not null order by p.id")
 	List<Long> converting();
 
+	/** Open positions whose exit was asked for (on start-up). */
+	@Query("""
+			select p.id from TradePlan p
+			where p.status = com.algotrade.orderservice.trading.PlanStatus.OPEN and p.exitRequestedAt is not null
+			order by p.id
+			""")
+	List<Long> closing();
+
+	/** Open positions whose stop should be at the broker by now and is not known to be. */
+	@Query("""
+			select p.id from TradePlan p
+			where p.stopDueAt <= :now and p.status = com.algotrade.orderservice.trading.PlanStatus.OPEN
+			  and p.exitRequestedAt is null
+			order by p.stopDueAt
+			""")
+	List<Long> stopsOverdue(Instant now, Limit limit);
+
+	/** Positions in {@code product} open now, or closed since {@code since}: what may still owe for being held. */
+	@Query("""
+			select p.id from TradePlan p
+			where p.product = :product and p.entryFilledAt is not null
+			  and (p.status = com.algotrade.orderservice.trading.PlanStatus.OPEN or p.closedAt >= :since)
+			order by p.id
+			""")
+	List<Long> held(com.algotrade.orderservice.broker.model.Product product, Instant since);
+
 	/** Checks load lazily, in batches (hibernate.default_batch_fetch_size), not joined: a join would page in memory. */
 	List<TradePlan> findByUserIdOrderByIdDesc(long userId, Limit limit);
 
@@ -69,6 +95,11 @@ public interface TradePlanRepository extends JpaRepository<TradePlan, Long> {
 			Instant from, Instant to);
 
 	List<TradePlan> findByStatus(PlanStatus status);
+
+	/** The legs of a strategy, in the order they were given. */
+	List<TradePlan> findByStrategyIdOrderById(long strategyId);
+
+	List<TradePlan> findByStrategyIdInOrderById(Collection<Long> strategyIds);
 
 	/**
 	 * Plans in these states whose contract expires on or before {@code day}, oldest first: the ones an expiry

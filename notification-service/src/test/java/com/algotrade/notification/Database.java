@@ -30,6 +30,7 @@ final class Database {
 	static void asDelivered() {
 		execute(POSTGRES, "TRUNCATE email_messages, email_suppressions, email_preferences, report_runs, journal_cursors, email_templates");
 		run(POSTGRES, "03_seed_templates.sql");
+		run(POSTGRES, "05_26-12-26_price_alert_email.sql");
 	}
 
 	private static EmbeddedPostgres start() {

@@ -20,6 +20,7 @@ import com.algotrade.orderservice.broker.model.Product;
 import com.algotrade.orderservice.broker.model.Validity;
 import com.algotrade.orderservice.broker.model.Variety;
 import com.algotrade.orderservice.broker.port.BrokerAccount;
+import com.algotrade.orderservice.broker.port.BrokerMarket;
 import com.algotrade.orderservice.broker.port.BrokerOrders;
 import com.algotrade.orderservice.broker.port.BrokerPrices;
 import com.algotrade.orderservice.broker.port.BrokerRules;
@@ -83,6 +84,11 @@ public final class TestBrokers {
 	public static Broker paper(PaperProperties properties, PaperPrices prices) {
 		return PaperBroker.create(properties, mock(PaperExchange.class), prices, mock(PaperMargins.class), mock(PaperAccounts.class),
 				mock(TransactionTemplate.class));
+	}
+
+	/** Paper that goes by {@code market}, the brokers its traders are logged in to. */
+	public static Broker paper(String feed, BrokerMarket market) {
+		return paper(feed).toBuilder().market(market).build();
 	}
 
 	public static BrokerRegistry registry(Broker... brokers) {

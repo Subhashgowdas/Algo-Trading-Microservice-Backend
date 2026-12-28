@@ -2,7 +2,6 @@ package com.algotrade.orderservice.instruments;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -83,25 +82,30 @@ class InstrumentControllerTest {
 
 	@Test
 	void searchingNeedsBrokerRead() throws Exception {
-		when(instruments.search(anyLong(), any(), anyString(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
+		when(instruments.search(anyLong(), any(), any(), any(), any(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
 
 		mockMvc.perform(get("/api/instruments/search?q=infy").header("Authorization", token("profile")))
 				.andExpect(status().isForbidden());
 		mockMvc.perform(get("/api/instruments/search?q=infy&exchange=NSE").header("Authorization", token("broker:read")))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.list.loading").value(true));
-		verify(instruments).search(7L, "ZERODHA", "infy", "NSE", null);
+		verify(instruments).search(7L, "ZERODHA", "infy", "NSE", null, null, null);
+		mockMvc.perform(get("/api/instruments/search?kind=ETF&kind=STOCK&group=IT&limit=9").header("Authorization", token("broker:read")))
+				.andExpect(status().isOk());
+		verify(instruments).search(7L, "ZERODHA", null, null, java.util.Set.of(InstrumentKind.ETF, InstrumentKind.STOCK), "IT", 9);
+		mockMvc.perform(get("/api/instruments/groups").header("Authorization", token("broker:read"))).andExpect(status().isOk());
+		mockMvc.perform(get("/api/instruments/groups").header("Authorization", token("profile"))).andExpect(status().isForbidden());
 	}
 
 	@Test
 	void theAccountNamedPicksWhoseListIsSearched() throws Exception {
 		when(trading.listBroker("PAPER")).thenReturn("ZERODHA"); // paper searches its price feed's list
 		when(trading.listBroker("FYERS")).thenThrow(new TradingException(TradingError.MODE_MISMATCH, "Switch to live first."));
-		when(instruments.search(anyLong(), any(), anyString(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
+		when(instruments.search(anyLong(), any(), any(), any(), any(), any(), any())).thenReturn(new SearchResult(List.of(), STATUS));
 
 		mockMvc.perform(get("/api/instruments/search?q=infy&broker=PAPER").header("Authorization", token("broker:read")))
 				.andExpect(status().isOk());
-		verify(instruments).search(7L, "ZERODHA", "infy", null, null);
+		verify(instruments).search(7L, "ZERODHA", "infy", null, null, null, null);
 		mockMvc.perform(get("/api/instruments/status?broker=FYERS").header("Authorization", token("broker:read")))
 				.andExpect(status().isConflict())
 				.andExpect(jsonPath("$.code").value("MODE_MISMATCH"));
@@ -120,7 +124,7 @@ class InstrumentControllerTest {
 
 	@Test
 	void refusalsCarryTheirCode() throws Exception {
-		when(instruments.search(anyLong(), any(), anyString(), any(), any()))
+		when(instruments.search(anyLong(), any(), any(), any(), any(), any(), any()))
 				.thenThrow(new TradingException(TradingError.INVALID_QUERY, "Type a symbol"));
 
 		mockMvc.perform(get("/api/instruments/search?q=%25").header("Authorization", token("broker:read")))

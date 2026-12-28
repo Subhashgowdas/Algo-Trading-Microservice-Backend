@@ -9,6 +9,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.algotrade.orderservice.alerts.PriceAlertDtos.ToldPage;
+import com.algotrade.orderservice.alerts.PriceAlertService;
 import com.algotrade.orderservice.mode.ModeContext;
 import com.algotrade.orderservice.mode.TradingMode;
 import com.algotrade.orderservice.reports.TradeAudit;
@@ -30,10 +32,12 @@ public class InternalReportsController {
 
 	private final TradeAudits audits;
 	private final JournalFeed journal;
+	private final PriceAlertService priceAlerts;
 
-	public InternalReportsController(TradeAudits audits, JournalFeed journal) {
+	public InternalReportsController(TradeAudits audits, JournalFeed journal, PriceAlertService priceAlerts) {
 		this.audits = audits;
 		this.journal = journal;
+		this.priceAlerts = priceAlerts;
 	}
 
 	/** The audit of everyone who traded in these days. */
@@ -47,5 +51,11 @@ public class InternalReportsController {
 	public JournalFeed.Page journal(@RequestParam TradingMode mode, @RequestParam Set<JournalEvent> type,
 			@RequestParam(required = false) Long after) {
 		return ModeContext.call(mode, () -> journal.after(after, type));
+	}
+
+	/** Price alerts crossed after {@code after}; without it, only where they end now. */
+	@GetMapping("/price-alerts")
+	public ToldPage priceAlerts(@RequestParam TradingMode mode, @RequestParam(required = false) Long after) {
+		return ModeContext.call(mode, () -> priceAlerts.toldAfter(after));
 	}
 }
