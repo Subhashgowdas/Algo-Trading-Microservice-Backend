@@ -1,0 +1,10 @@
+# Local development profile: the default when SPRING_PROFILES_ACTIVE is not set.
+
+algotrade:
+  security:
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
+
+springdoc:
+  api-docs:
+    enabled: true                                # http://localhost:8083/v3/api-docs

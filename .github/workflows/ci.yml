@@ -1,0 +1,43 @@
+name: CI
+
+# Builds every module in dependency order (scripts/build-all.sh) and runs all tests.
+# A failing test fails the run, so a pull request with a red check must not be merged.
+on:
+  push:
+    branches: [master, development, feature]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      # Starters install to ~/.m2 first, then each service builds and runs its tests.
+      # Tests that need a real database skip themselves when BROKER_DB_PASSWORD is not set.
+      - name: Build and test all modules
+        run: scripts/build-all.sh
+        env:
+          ENV_FILE: /dev/null # no .env in CI; services must not read a developer's file
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: '**/target/surefire-reports/'
+          retention-days: 7

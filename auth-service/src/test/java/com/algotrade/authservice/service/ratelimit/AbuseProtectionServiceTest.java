@@ -117,4 +117,22 @@ class AbuseProtectionServiceTest {
 		assertThatCode(() -> failOpen.checkLoginAllowed("owner@example.com", OWNER_IP)).doesNotThrowAnyException();
 		assertThatCode(() -> failOpen.recordLoginFailure("owner@example.com", OWNER_IP)).doesNotThrowAnyException();
 	}
+
+	@Test
+	void attemptsLeftAreShownFromTheThirdFailureAndTheFifthLocks() {
+		AbuseProtectionService deployed = new AbuseProtectionService(new InMemoryRateLimiter(),
+				new AbuseProtectionProperties(20, Duration.ofMinutes(5), 5, 20, Duration.ofMinutes(15), 5,
+						Duration.ofMinutes(15), 30, Duration.ofMinutes(15)));
+
+		assertThat(deployed.recordLoginFailure("owner@example.com", OWNER_IP).attemptsLeft()).isNull();
+		assertThat(deployed.recordLoginFailure("owner@example.com", OWNER_IP).attemptsLeft()).isNull();
+		assertThat(deployed.recordLoginFailure("owner@example.com", OWNER_IP).attemptsLeft()).isEqualTo(2);
+		assertThat(deployed.recordLoginFailure("owner@example.com", OWNER_IP).attemptsLeft()).isEqualTo(1);
+		AbuseProtectionService.LoginFailure fifth = deployed.recordLoginFailure("owner@example.com", OWNER_IP);
+
+		assertThat(fifth.locked()).isTrue();
+		assertThat(fifth.lockedFor()).isEqualTo(Duration.ofMinutes(15));
+		assertThatThrownBy(() -> deployed.checkLoginAllowed("owner@example.com", OWNER_IP))
+				.isInstanceOf(com.algotrade.authservice.exception.AccountLockedException.class);
+	}
 }

@@ -47,8 +47,9 @@ class RefreshTokenServiceTest {
 
 	@BeforeEach
 	void setUp() {
-		service = new RefreshTokenService(tokens, users, generator, new JwtProperties(), cache, Duration.ofSeconds(10));
-		user = User.builder().email("owner@example.com").password("hash").role("ROLE_USER").build();
+		service = new RefreshTokenService(tokens, users, generator, new JwtProperties(), cache, Duration.ofSeconds(10),
+				SessionCutoff.none());
+		user = User.builder().email("owner@example.com").password("hash").build();
 		user.setId(7L);
 		when(users.findById(7L)).thenReturn(Optional.of(user));
 		when(generator.generate()).thenReturn("new-token");
@@ -71,8 +72,20 @@ class RefreshTokenServiceTest {
 	void secondRefreshWithinGraceWindowSucceedsWithoutLoggingOut() {
 		storedToken(true, Instant.now().plusSeconds(3600));
 		when(cache.exists(ROTATED_MARKER)).thenReturn(true);
+		when(tokens.existsBySessionIdAndRevokedFalse(SESSION)).thenReturn(true);
 
 		assertThat(service.rotate(RAW, CLIENT)).isPresent();
+		verify(tokens, never()).revokeAllByUser(any(), any());
+	}
+
+	@Test
+	void graceWindowDoesNotRestartASessionEndedMeanwhile() {
+		storedToken(true, Instant.now().plusSeconds(3600));
+		when(cache.exists(ROTATED_MARKER)).thenReturn(true);
+		when(tokens.existsBySessionIdAndRevokedFalse(SESSION)).thenReturn(false); // e.g. password reset
+
+		assertThat(service.rotate(RAW, CLIENT)).isEmpty();
+		verify(generator, never()).generate();
 		verify(tokens, never()).revokeAllByUser(any(), any());
 	}
 

@@ -27,6 +27,7 @@ import org.springframework.security.oauth2.jwt.JwtException;
 import com.algotrade.authservice.auth.config.JwtProperties;
 import com.algotrade.authservice.controller.JwksController;
 import com.algotrade.authservice.entity.User;
+import com.algotrade.authservice.service.access.UserAccess;
 import com.algotrade.security.AlgoTradeSecurityProperties;
 import com.algotrade.security.token.AccessTokenDecoders;
 import com.nimbusds.jose.jwk.JWKSet;
@@ -42,12 +43,18 @@ class AccessTokenIssuerTest {
 
 	private static final Instant NOW = Instant.parse("2026-12-06T10:00:00Z");
 
+	private static final UserAccess USER =
+			new UserAccess(List.of("ROLE_USER"), List.of("profile", "broker:read", "broker:trade"));
+
+	private static final UserAccess ADMIN = new UserAccess(List.of("ROLE_ADMIN", "ROLE_USER"),
+			List.of("profile", "broker:admin", "broker:read", "broker:trade", "roles:manage"));
+
 	@TempDir Path dir;
 
 	@Test
 	void tokenCarriesTheUserIdAsSubjectAndThePlatformClaims() throws Exception {
 		SigningKeys keys = new SigningKeys(properties(writePrivateKey("a", 2048)));
-		String token = issuer(keys).issue(user(42, "ROLE_USER"), SESSION);
+		String token = issuer(keys).issue(user(42), USER, SESSION);
 
 		Jwt jwt = decoderFor("broker-service", publishedKeys(keys)).decode(token);
 
@@ -83,32 +90,42 @@ class AccessTokenIssuerTest {
 	@Test
 	void serviceNotInTheAudienceRejectsTheToken() throws Exception {
 		SigningKeys keys = new SigningKeys(properties(writePrivateKey("a", 2048)));
-		String token = issuer(keys).issue(user(42, "ROLE_USER"), SESSION);
+		String token = issuer(keys).issue(user(42), USER, SESSION);
 
 		assertThatThrownBy(() -> decoderFor("prediction-service", publishedKeys(keys)).decode(token))
 				.isInstanceOf(JwtException.class).hasMessageContaining("aud");
 	}
 
 	@Test
-	void unknownRoleGetsOnlyTheProfileScope() throws Exception {
+	void userWithoutRolesGetsOnlyTheProfileScope() throws Exception {
 		SigningKeys keys = new SigningKeys(properties(writePrivateKey("a", 2048)));
-		String token = issuer(keys).issue(user(42, "ROLE_SUPPORT"), SESSION);
+		String token = issuer(keys).issue(user(42), new UserAccess(List.of(), List.of("profile")), SESSION);
 
 		assertThat(decoderFor("auth-service", publishedKeys(keys)).decode(token).getClaimAsString("scope"))
 				.isEqualTo("profile");
 	}
 
 	@Test
+	void tokenCarriesEveryRoleAndTheirPermissions() throws Exception {
+		SigningKeys keys = new SigningKeys(properties(writePrivateKey("a", 2048)));
+		String token = issuer(keys).issue(user(42), ADMIN, SESSION);
+
+		Jwt jwt = decoderFor("auth-service", publishedKeys(keys)).decode(token);
+		assertThat(jwt.getClaimAsStringList("roles")).containsExactly("ROLE_ADMIN", "ROLE_USER");
+		assertThat(jwt.getClaimAsString("scope")).isEqualTo("profile broker:admin broker:read broker:trade roles:manage");
+	}
+
+	@Test
 	void keyRotationKeepsIssuedTokensValidUntilTheOldKeyIsRemoved() throws Exception {
 		Path keyA = writePrivateKey("a", 2048);
 		SigningKeys before = new SigningKeys(properties(keyA));
-		String oldToken = issuer(before).issue(user(7, "ROLE_USER"), SESSION);
+		String oldToken = issuer(before).issue(user(7), USER, SESSION);
 
 		// Rotate: new private key B; A's public key stays published.
 		JwtProperties rotated = properties(writePrivateKey("b", 2048));
 		rotated.setPreviousPublicKeyPaths(List.of(new FileSystemResource(writePublicKey(keyA))));
 		SigningKeys during = new SigningKeys(rotated);
-		String newToken = issuer(during).issue(user(7, "ROLE_USER"), SESSION);
+		String newToken = issuer(during).issue(user(7), USER, SESSION);
 
 		JWKSet published = publishedKeys(during);
 		assertThat(published.getKeys()).hasSize(2);
@@ -161,8 +178,8 @@ class AccessTokenIssuerTest {
 		return properties;
 	}
 
-	private static User user(long id, String role) {
-		User user = User.builder().email("owner@example.com").password("hash").role(role).build();
+	private static User user(long id) {
+		User user = User.builder().email("owner@example.com").password("hash").build();
 		user.setId(id);
 		user.setCreatedAt(NOW);
 		return user;

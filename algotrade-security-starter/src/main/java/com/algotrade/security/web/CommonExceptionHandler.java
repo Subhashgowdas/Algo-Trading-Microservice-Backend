@@ -87,6 +87,10 @@ public class CommonExceptionHandler extends ResponseEntityExceptionHandler {
 
 	@ExceptionHandler(Exception.class)
 	public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
+		return unexpected(ex);
+	}
+
+	static ResponseEntity<ProblemDetail> unexpected(Exception ex) {
 		log.error("Unhandled exception", ex);
 		return ProblemDetails.response(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "An unexpected error occurred");
 	}

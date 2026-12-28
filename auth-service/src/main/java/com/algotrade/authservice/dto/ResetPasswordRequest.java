@@ -1,20 +1,10 @@
 package com.algotrade.authservice.dto;
 
-import com.algotrade.authservice.util.EmailAddresses;
-
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
+/** {@code resetToken}: from POST /api/auth/reset-password/verify-code. */
 public record ResetPasswordRequest(
-        @NotBlank @Email String email,
-        @NotBlank @Pattern(regexp = "\\d{6}", message = "Code must be 6 digits") String token,
-        @NotBlank @Size(min = 8, message = "Password must be at least 8 characters")
-        String newPassword
-) {
-
-	public ResetPasswordRequest {
-		email = EmailAddresses.normalize(email);
-	}
-}
+        @NotBlank @Size(max = 100) String resetToken,
+        @NotBlank @Size(max = 128, message = "Use at most 128 characters") String newPassword
+) {}
